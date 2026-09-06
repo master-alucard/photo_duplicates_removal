@@ -124,6 +124,58 @@ def test_calibration_detection_is_unchanged(name):
     )
 
 
+# ── the pre-pass gate ─────────────────────────────────────────────────────────
+#
+# scan_and_score() loads the real library cache, and the byte-identical pre-pass
+# deliberately skips files the cache already answers for. On a developer machine
+# that cache is warm, so the tests above run the pre-pass over almost nothing and
+# would not notice it breaking. This one drives collect_images directly with an
+# empty cache, which is the only configuration where the pre-pass does real work
+# on real photos.
+
+@pytest.mark.slow
+def test_exact_prepass_does_not_change_a_cold_scan():
+    """Records and groups must be identical with the pre-pass on and off."""
+    from scanner import collect_images, find_groups
+
+    name = "RAW"   # the smallest corpus that contains RAW/JPEG pairs
+    folder = _folder_for(name)
+    if not folder.exists():
+        pytest.skip(f"calibration corpus not present: {folder}")
+
+    def _run(prepass: bool):
+        settings = _settings_for(name)
+        settings.exact_duplicate_prepass = prepass
+        records = collect_images(folder, set(), settings,
+                                 library_cache={}, trust_library=False)
+        groups, _ = find_groups(records, settings)
+        record_shape = sorted(
+            (str(r.path), r.width, r.height, r.file_size, str(r.phash),
+             str(r.dhash), round(r.brightness, 6), r.metadata_count,
+             round(r.mtime, 6))
+            for r in records
+        )
+        group_shape = sorted(
+            (tuple(sorted(str(r.path) for r in g.originals)),
+             tuple(sorted(str(r.path) for r in g.previews)))
+            for g in groups
+        )
+        return record_shape, group_shape
+
+    off_records, off_groups = _run(prepass=False)
+    on_records, on_groups = _run(prepass=True)
+
+    assert on_records == off_records, (
+        "the pre-pass changed a record. It reuses one file's hashes for its "
+        "byte-identical copies, so any difference means it clustered two files "
+        "that are not actually identical, or copied a per-file field it should "
+        "not have (path, mtime, companions)."
+    )
+    assert on_groups == off_groups, (
+        "the pre-pass changed the grouping. It is a speed optimisation only."
+    )
+
+
 @pytest.mark.slow
 def test_all_corpora_present_or_all_skipped():
     """Guard against a half-configured machine silently testing only part of
