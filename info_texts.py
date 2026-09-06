@@ -169,6 +169,19 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Useful when you intentionally keep a PNG for editing and a JPEG for sharing.\n\n"
         "Recommended: ON (default)."
     ),
+    "exact_duplicate_prepass": (
+        "Skip re-hashing exact copies",
+        "On by default.\n\n"
+        "Literal copies of a file - a folder duplicated onto a second "
+        "drive, an import run twice, \"IMG_2201 (1).jpg\" - are found by "
+        "comparing the files themselves, and only one of each set is "
+        "decoded and hashed. The rest reuse that result.\n\n"
+        "This changes speed, not results: identical bytes produce identical "
+        "hashes either way.\n\n"
+        "Files whose size is unique are never opened, so the check costs "
+        "nothing on a library without copies. Turn it off only to rule it "
+        "out while diagnosing a scan."
+    ),
     "apply_remembered_nonduplicates": (
         "Remembered non-duplicates",
         "On by default.\n\n"

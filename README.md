@@ -187,6 +187,10 @@ photo_duplicates_removal/
 
 1. **Scan** — discovers all image files in the source folder (optionally recursive).
 2. **Hash** — computes perceptual hashes (pHash + optional dHash) for each image.
+   Literal copies are found first by comparing the files themselves, and only
+   one member of each byte-identical set is decoded; the rest reuse its
+   result. This changes speed, not results. Files with a unique size are
+   never opened, so a library without copies pays nothing for the check.
 3. **Compare** — groups images whose hashes are within the similarity threshold.
 4. **Review** — opens the result viewer where you inspect each group, confirm
    correct matches, mark wrong ones, and select which duplicates to trash.

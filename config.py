@@ -63,6 +63,10 @@ class Settings:
     # user asked for.  Turning it off shows every match again without
     # discarding anything already remembered.
     apply_remembered_nonduplicates: bool = True
+    # Detect byte-identical files before hashing and reuse one result for
+    # the whole cluster (exact_dupes.py).  Speed only: identical bytes
+    # produce identical hashes, so the reported groups do not change.
+    exact_duplicate_prepass: bool = True
     details_visible: bool = False
     ambiguous_detection: bool = False
     ambiguous_threshold_factor: float = 1.5

@@ -848,6 +848,8 @@ class App:
         self.os_trash_var       = tk.BooleanVar(value=getattr(s, "use_os_trash", False))
         self.remember_nondup_var = tk.BooleanVar(
             value=getattr(s, "apply_remembered_nonduplicates", True))
+        self.exact_prepass_var  = tk.BooleanVar(
+            value=getattr(s, "exact_duplicate_prepass", True))
 
         # ── Organize by Date (standalone tab) — own state, decoupled from scan tabs ──
         self.date_org_src_var          = tk.StringVar(value=s.date_org_src)
@@ -960,7 +962,7 @@ class App:
             self.prefer_meta_var, self.meta_csv_var,
             self.ext_report_var,
             self.recursive_var, self.dry_var, self.os_trash_var,
-            self.remember_nondup_var,
+            self.remember_nondup_var, self.exact_prepass_var,
             self.include_videos_var, self.video_use_thumb_var,
             self.video_match_format_var, self.video_match_size_var,
         ):
@@ -2186,6 +2188,11 @@ class App:
         self._slider_row(det, "Preview Size Ratio (per-dimension)", self.ratio_var,
                          0.50, 0.99, 0.85, 0.95, 0.90, "preview_ratio", 0.01,
                          lambda v: f"{v:.2f}")
+
+        r = _row(det)
+        ttk.Checkbutton(r, text="Skip re-hashing exact copies",
+                        variable=self.exact_prepass_var).pack(side=tk.LEFT)
+        _info_btn(r, "exact_duplicate_prepass").pack(side=tk.LEFT, padx=2)
 
         r = _row(det)
         ttk.Checkbutton(r, text="Ambiguous Match Detection",
@@ -4199,6 +4206,7 @@ class App:
         s.dry_run                  = self.dry_var.get()
         s.use_os_trash             = self.os_trash_var.get()
         s.apply_remembered_nonduplicates = self.remember_nondup_var.get()
+        s.exact_duplicate_prepass  = self.exact_prepass_var.get()
         s.date_folder_format       = self.date_fmt_var.get() or "%Y-%m-%d"
         # Organize-by-Date tab — fully decoupled from the duplicate-removal pipeline
         s.date_org_src             = self.date_org_src_var.get()
@@ -5296,6 +5304,7 @@ class App:
         self.os_trash_var.set(getattr(d, "use_os_trash", False))
         self.remember_nondup_var.set(
             getattr(d, "apply_remembered_nonduplicates", True))
+        self.exact_prepass_var.set(getattr(d, "exact_duplicate_prepass", True))
         import os as _os
         self.scan_threads_var.set(str(max(1, _os.cpu_count() or 1)))
         new_fmt = d.date_folder_format

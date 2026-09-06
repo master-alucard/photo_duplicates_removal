@@ -411,6 +411,12 @@ def scan_skip_paths(out_folder: Path) -> "set[Path]":
 _HASH_BATCH_SIZE = 500
 
 
+def _clone_record(rep: ImageRecord, path: Path) -> ImageRecord:
+    """Record for a byte-identical copy of *rep* (see exact_dupes.py)."""
+    from exact_dupes import clone_record
+    return clone_record(rep, path)
+
+
 def collect_images(
     folder: Path,
     skip_paths: set[Path],
@@ -502,6 +508,34 @@ def collect_images(
     # cache) so we can write them back into library_cache after collection.
     _freshly_hashed: "list[tuple[str, ImageRecord]]" = []
 
+    # ── byte-identical pre-pass ──────────────────────────────────────────
+    # Literal copies are common in photo libraries and cost a full decode each
+    # to rediscover.  Hash one member of every byte-identical cluster and copy
+    # the result to the rest; see exact_dupes.py for why this cannot change
+    # which groups are reported.  Files already in the library cache are left
+    # out: there is no decode to save there, so reading them would be a pure
+    # loss on a warm scan.
+    clone_map: "dict[int, int]" = {}
+    if getattr(settings, "exact_duplicate_prepass", True) and total > 1:
+        try:
+            from exact_dupes import find_clone_map
+            _prepass_candidates = [
+                i for i in range(total)
+                if library_cache is None or resolved_strs[i] not in library_cache
+            ]
+            if len(_prepass_candidates) > 1:
+                if progress_cb:
+                    progress_cb("Checking for exact copies\u2026", 0, total,
+                                "Hashing")
+                clone_map = find_clone_map(
+                    all_image_paths,
+                    candidates=_prepass_candidates,
+                    stop_flag=stop_flag,
+                )
+        except Exception:
+            clone_map = {}   # optimisation only: never fail a scan over it
+
+
     def _hash_one(args: tuple) -> "tuple[int, Path, Optional[ImageRecord], Optional[Exception], bool]":
         """Hash worker.
 
@@ -591,7 +625,10 @@ def collect_images(
             _last_cb: float = 0.0
             _CB_INTERVAL: float = 0.05  # seconds between progress updates
 
-            indexed_paths = list(enumerate(all_image_paths))
+            indexed_paths = [
+                (i, p) for i, p in enumerate(all_image_paths)
+                if i not in clone_map
+            ]
             for batch_start in range(0, len(indexed_paths), _HASH_BATCH_SIZE):
                 if _interrupted:
                     break
@@ -652,6 +689,27 @@ def collect_images(
             # Idempotent — drains the (now empty or fast-exiting) queue.
             pool.shutdown(wait=True)
 
+        # Materialise the clones from their representatives.  Done before the
+        # assembly loop below so they take part in record order, RAW companion
+        # matching and library write-back exactly as hashed records do.
+        for _clone_i, _rep_i in clone_map.items():
+            _rep = ordered.get(_rep_i)
+            if _rep is None:
+                # The representative failed or was cancelled; its byte-identical
+                # copies would fail the same way, so report them rather than
+                # dropping them silently.
+                if failed_paths is not None and not _interrupted:
+                    failed_paths.append(all_image_paths[_clone_i])
+                continue
+            ordered[_clone_i] = _clone_record(
+                _rep, all_image_paths[_clone_i])
+            ordered_cache_hit[_clone_i] = False   # not yet in the cache
+
+        if clone_map and progress_cb and not _interrupted:
+            # Clones were never submitted, so ``completed`` stopped short of
+            # ``total``; report the files that were genuinely accounted for.
+            progress_cb("Hashing complete", total, total, "Hashing")
+
         for idx in sorted(ordered):
             rec = ordered[idx]
             if rec is None:
@@ -664,6 +722,7 @@ def collect_images(
     else:
         _last_cb_seq: float = 0.0
         _CB_INTERVAL_SEQ: float = 0.05
+        _seq_by_index: "dict[int, ImageRecord]" = {}
         for i, path in enumerate(all_image_paths):
             if stop_flag and stop_flag[0]:
                 break
@@ -675,6 +734,21 @@ def collect_images(
                 if _now_seq - _last_cb_seq >= _CB_INTERVAL_SEQ or i + 1 == total:
                     progress_cb(f"Hashing {path.name}", i + 1, total, "Hashing")
                     _last_cb_seq = _now_seq
+
+            # A byte-identical copy of an earlier file: find_clone_map always
+            # names the lowest index as representative, so it is already done.
+            if i in clone_map:
+                _rep = _seq_by_index.get(clone_map[i])
+                if _rep is None:
+                    if failed_paths is not None:
+                        failed_paths.append(path)
+                    continue
+                rec = _clone_record(_rep, path)
+                records.append(rec)
+                _seq_by_index[i] = rec
+                stem_to_record[(parent_resolved[i], path.stem.lower())] = rec
+                _freshly_hashed.append((resolved_strs[i], rec))
+                continue
 
             try:
                 rec = None
@@ -714,6 +788,7 @@ def collect_images(
                     continue
 
                 records.append(rec)
+                _seq_by_index[i] = rec
                 stem_key = (parent_resolved[i], path.stem.lower())
                 stem_to_record[stem_key] = rec
                 if not was_cache_hit:
