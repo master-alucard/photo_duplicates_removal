@@ -60,6 +60,10 @@ a = Analysis(
         'imageio_ffmpeg',
         # optional OS Recycle Bin support
         'send2trash',
+        # Imported inside functions, so the analyser can miss them
+        'exact_dupes',
+        'false_positives',
+        'selection_rules',
         # scipy / numpy sub-modules sometimes missed by the auto-analyser
         'scipy.special._ufuncs_cxx',
         'scipy.linalg.cython_blas',
