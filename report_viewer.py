@@ -1670,6 +1670,7 @@ class ReportViewer(tk.Frame):
             return
 
         dry = False  # Move Duplicates always performs the real move
+        _use_os_trash = bool(getattr(self._settings, "use_os_trash", False))
 
         self._apply_btn.configure(state=tk.DISABLED)
         self._status_lbl.configure(text="Moving to trash…")
@@ -1678,7 +1679,9 @@ class ReportViewer(tk.Frame):
         def _do() -> None:
             from mover import trash_files
             try:
-                moved, errors = trash_files(paths_to_trash, trash_dir, dry_run=dry)
+                moved, errors = trash_files(
+                    paths_to_trash, trash_dir, dry_run=dry,
+                    use_os_trash=_use_os_trash)
             except Exception as exc:
                 moved, errors = 0, [str(exc)]
             kept = len(paths_to_trash) - moved - len(errors)
@@ -2612,6 +2615,7 @@ class ReportViewer(tk.Frame):
             return
         trash_dir = Path(out) / "trash" if out else paths[0].parent / "trash"
         dry = bool(self._settings.dry_run) if self._settings else False
+        _use_os_trash = bool(getattr(self._settings, "use_os_trash", False))
 
         self._trash_sel_btn.configure(state=tk.DISABLED)
         self._status_lbl.configure(text="Moving selected to trash…")
@@ -2620,7 +2624,8 @@ class ReportViewer(tk.Frame):
         def _do() -> None:
             from mover import trash_files
             try:
-                moved, errors = trash_files(paths, trash_dir, dry_run=dry)
+                moved, errors = trash_files(
+                    paths, trash_dir, dry_run=dry, use_os_trash=_use_os_trash)
             except Exception as exc:
                 moved, errors = 0, [str(exc)]
             # Build items list for the duplicates card

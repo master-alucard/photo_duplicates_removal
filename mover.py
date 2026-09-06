@@ -66,19 +66,59 @@ def _ensure_trash_dir(trash_dir: Path) -> None:
         raise
 
 
+def os_trash_available() -> bool:
+    """True when the optional send2trash dependency is importable.
+
+    The Recycle Bin path is optional: the app's own trash/ folder remains the
+    default and works with no third-party package.
+    """
+    try:
+        import send2trash  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _send_to_os_trash(path: Path) -> None:
+    """Send one file to the OS Recycle Bin / Trash. Raises on failure."""
+    import send2trash
+    send2trash.send2trash(str(path))
+
+
 def trash_files(
     paths: List[Path],
     trash_dir: Path,
     dry_run: bool = False,
+    use_os_trash: bool = False,
 ) -> tuple[int, list]:
     """
-    Move explicit file paths to trash_dir.
+    Move explicit file paths to trash_dir, or to the OS Recycle Bin.
     Originals are never touched — only the caller-selected paths are moved.
     Returns (moved_count, error_list).
     Appends operations to operations_log.json in trash_dir.parent.
+
+    Args:
+        use_os_trash: send files to the OS Recycle Bin instead of trash_dir.
+            NOTE: operations logged this way record ``to: "<os-trash>"`` and are
+            deliberately NOT revertable by revert_operations -- the app cannot
+            know where the OS put the file. Recovery is through the Recycle Bin.
+            Falls back to the trash_dir behaviour when send2trash is missing, so
+            a missing optional dependency can never silently skip the move.
     """
+    if use_os_trash and not os_trash_available():
+        use_os_trash = False   # degrade to the folder move rather than failing
+
     if not dry_run:
-        _ensure_trash_dir(trash_dir)
+        if use_os_trash:
+            # No trash/ folder is needed, but the operations log still lives in
+            # its parent and that directory may not exist yet. Without this the
+            # log is silently dropped and the run leaves no audit trail.
+            try:
+                trash_dir.parent.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+        else:
+            _ensure_trash_dir(trash_dir)
 
     moved = 0
     errors: list[str] = []
@@ -88,6 +128,24 @@ def trash_files(
         if not _safe_exists(p):
             errors.append(f"{p.name}: file not found")
             continue
+
+        if use_os_trash:
+            op = {"type": "trash", "from": str(p), "to": "<os-trash>",
+                  "os_trash": True}
+            if not dry_run:
+                try:
+                    _send_to_os_trash(p)
+                    moved += 1
+                    op["status"] = "moved"
+                except Exception as exc:
+                    errors.append(f"{p.name}: {exc}")
+                    op["status"] = f"error: {exc}"
+            else:
+                moved += 1
+                op["status"] = "dry_run"
+            operations.append(op)
+            continue
+
         dest = _unique_path(trash_dir / p.name)
         op = {"type": "trash", "from": str(p), "to": str(dest)}
         if not dry_run:
@@ -483,6 +541,12 @@ def revert_operations(
         if op.get("status") != "moved":
             continue
         if group_ids is not None and op.get("group_id") not in group_ids:
+            continue
+        if op.get("os_trash"):
+            # Sent to the OS Recycle Bin: there is no destination path to move
+            # back from. Skip rather than count as an error -- this is a known
+            # limitation of that mode, not a failure, and reporting it as an
+            # error would make a successful revert look broken.
             continue
 
         src = Path(op["to"])    # where it currently is

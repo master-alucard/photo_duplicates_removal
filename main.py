@@ -845,6 +845,7 @@ class App:
         self.scan_threads_var = tk.StringVar(value=str(_default_threads))
         self.scan_threads_var.trace_add("write", self._on_setting_change)
         self.dry_var            = tk.BooleanVar(value=s.dry_run)
+        self.os_trash_var       = tk.BooleanVar(value=getattr(s, "use_os_trash", False))
 
         # ── Organize by Date (standalone tab) — own state, decoupled from scan tabs ──
         self.date_org_src_var          = tk.StringVar(value=s.date_org_src)
@@ -956,7 +957,7 @@ class App:
             self.disable_series_var, self.rawpy_var, self.all_formats_var,
             self.prefer_meta_var, self.meta_csv_var,
             self.ext_report_var,
-            self.recursive_var, self.dry_var,
+            self.recursive_var, self.dry_var, self.os_trash_var,
             self.include_videos_var, self.video_use_thumb_var,
             self.video_match_format_var, self.video_match_size_var,
         ):
@@ -2262,6 +2263,12 @@ class App:
         ttk.Checkbutton(r, text="Prefer image with richer EXIF metadata",
                         variable=self.prefer_meta_var).pack(side=tk.LEFT)
         _info_btn(r, "prefer_rich_metadata").pack(side=tk.LEFT, padx=2)
+
+        r = _row(keep)
+        ttk.Checkbutton(
+            r, text="Send removed files to the Recycle Bin instead of the trash folder",
+            variable=self.os_trash_var).pack(side=tk.LEFT)
+        _info_btn(r, "use_os_trash").pack(side=tk.LEFT, padx=2)
 
         # ── Filters ──────────────────────────────────────────────────────
         filt = _section(body, "Filters")
@@ -4171,6 +4178,7 @@ class App:
         s.recursive                = self.recursive_var.get()
         s.skip_names               = self.skip_names_var.get()
         s.dry_run                  = self.dry_var.get()
+        s.use_os_trash             = self.os_trash_var.get()
         s.date_folder_format       = self.date_fmt_var.get() or "%Y-%m-%d"
         # Organize-by-Date tab — fully decoupled from the duplicate-removal pipeline
         s.date_org_src             = self.date_org_src_var.get()
@@ -5261,6 +5269,7 @@ class App:
         self.recursive_var.set(d.recursive)
         self.skip_names_var.set(d.skip_names)
         self.dry_var.set(d.dry_run)
+        self.os_trash_var.set(getattr(d, "use_os_trash", False))
         import os as _os
         self.scan_threads_var.set(str(max(1, _os.cpu_count() or 1)))
         new_fmt = d.date_folder_format

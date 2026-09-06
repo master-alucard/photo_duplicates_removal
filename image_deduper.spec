@@ -38,6 +38,7 @@ a = Analysis(
         *ttkb_datas,
         *ffmpeg_datas,
         ('assets/app.ico', 'assets'),   # app icon used by the About tab / installer
+        ('LICENSE', '.'),               # MIT requires the licence to ship with the binary
     ],
     hiddenimports=[
         # Pillow internals that PyInstaller misses on some builds
@@ -57,6 +58,8 @@ a = Analysis(
         'ttkbootstrap',
         # imageio-ffmpeg — resolves the bundled ffmpeg.exe for video frames
         'imageio_ffmpeg',
+        # optional OS Recycle Bin support
+        'send2trash',
         # scipy / numpy sub-modules sometimes missed by the auto-analyser
         'scipy.special._ufuncs_cxx',
         'scipy.linalg.cython_blas',

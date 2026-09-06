@@ -169,7 +169,16 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Useful when you intentionally keep a PNG for editing and a JPEG for sharing.\n\n"
         "Recommended: ON (default)."
     ),
-    "prefer_rich_metadata": (
+    "use_os_trash": (
+        "Send to Recycle Bin",
+        "Off by default.\n\n"
+        "When off, removed files move to <output>/trash/. That is what makes "
+        "Revert work — the app knows exactly where every file went.\n\n"
+        "When on, files go to the operating system Recycle Bin instead. That is "
+        "more familiar, but the app can no longer restore them: Revert skips "
+        "those entries and you recover them from the Recycle Bin yourself."
+    ),
+"prefer_rich_metadata": (
         "Prefer Rich Metadata",
         "When two images have identical resolution and format, prefer the one with "
         "more EXIF metadata fields (camera model, GPS, lens info, etc.).\n\n"

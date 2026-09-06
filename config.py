@@ -53,6 +53,10 @@ class Settings:
     recursive: bool = True
     skip_names: str = ".thumbnails, thumbs, @eaDir, Thumbs"
     dry_run: bool = True
+    # Send trashed files to the OS Recycle Bin instead of <out>/trash/.
+    # Off by default: the folder move is what makes Revert possible, and
+    # Recycle Bin deletions cannot be undone by the operations log.
+    use_os_trash: bool = False
     details_visible: bool = False
     ambiguous_detection: bool = False
     ambiguous_threshold_factor: float = 1.5
