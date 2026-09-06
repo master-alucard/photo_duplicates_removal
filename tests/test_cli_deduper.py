@@ -65,6 +65,29 @@ class _CliTestBase(unittest.TestCase):
         self.addCleanup(setattr, deduper, "_load_library_cache",
                         self._orig_cache_loader)
 
+        # Isolate from the user's persistent "not a duplicate" list, which the
+        # scan now consults.  Without this a decision made in the developer's
+        # own GUI would change what these tests see.
+        import false_positives
+        self.fp_store_path = self.tmp / "not_duplicates.json"
+        self._orig_fp_path = false_positives.default_store_path
+        false_positives.default_store_path = lambda: self.fp_store_path
+        self.addCleanup(setattr, false_positives, "default_store_path",
+                        self._orig_fp_path)
+
+    def remember_pair(self, a, b) -> None:
+        """Record *a* and *b* as not duplicates, as the review screen would."""
+        import false_positives
+
+        class _R:
+            def __init__(self, p):
+                self.path = p
+                self.file_size = p.stat().st_size
+
+        store = false_positives.FalsePositiveStore()
+        store.remember(_R(a), _R(b))
+        store.save(self.fp_store_path)
+
     def run_cli(self, *argv: str) -> tuple[int, str]:
         """Run deduper.main() in-process, capturing stdout."""
         buf = io.StringIO()
@@ -220,6 +243,56 @@ class TestDryRunAndAutoMove(_CliTestBase):
         self.assertEqual(code, 0)
         self.assertIn("No duplicates found", out)
         self.assertFalse((clean / "trash").exists())
+
+
+class TestRememberedNonDuplicates(_CliTestBase):
+    """The CLI honours decisions made in the GUI review screen.
+
+    A scripted run that proposed a different set from the GUI would be worse
+    than no CLI at all: whichever one the user trusted would be wrong half the
+    time.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.original = self.tmp / "photo_a.jpg"
+        self.duplicate = self.tmp / "photo_a_copy.jpg"
+        _make_photo(self.original, seed=3)
+        shutil.copy2(self.original, self.duplicate)
+
+    def test_a_remembered_pair_is_not_proposed_again(self):
+        self.remember_pair(self.original, self.duplicate)
+
+        code, out = self.run_cli("--scan", str(self.tmp), "--threshold", "90")
+
+        self.assertEqual(code, 0)
+        self.assertIn("No duplicates found", out)
+
+    def test_no_remembered_shows_it_again(self):
+        self.remember_pair(self.original, self.duplicate)
+
+        code, out = self.run_cli("--scan", str(self.tmp), "--threshold", "90",
+                                 "--no-remembered")
+
+        self.assertEqual(code, 0)
+        self.assertIn("Duplicate groups  : 1", out)
+
+    def test_an_empty_store_changes_nothing(self):
+        code, out = self.run_cli("--scan", str(self.tmp), "--threshold", "90")
+
+        self.assertEqual(code, 0)
+        self.assertIn("Duplicate groups  : 1", out)
+
+    def test_a_remembered_pair_is_not_moved_either(self):
+        """Suppression must reach the move, not only the report."""
+        self.remember_pair(self.original, self.duplicate)
+
+        code, _out = self.run_cli("--scan", str(self.tmp), "--threshold", "90",
+                                  "--auto-move-trash")
+
+        self.assertEqual(code, 0)
+        self.assertFalse((self.tmp / "trash").exists())
+        self.assertTrue(self.duplicate.exists())
 
 
 if __name__ == "__main__":

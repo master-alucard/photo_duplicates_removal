@@ -25,6 +25,7 @@ try:
 except ImportError:
     _PIL_AVAILABLE = False
 
+import false_positives
 import selection_rules
 from scanner import DuplicateGroup, ImageRecord
 import error_handler
@@ -1488,6 +1489,13 @@ class ReportViewer(tk.Frame):
             w.destroy()
 
         has_deselected = self._group_has_deselected(idx)
+        if has_deselected:
+            # Appears exactly when the user has unticked something, which
+            # is the moment they have said "these two are not the same".
+            _mat_btn(container, "\U0001f6ab  Not a duplicate",
+                     lambda i=idx: self._remember_not_duplicates(i),
+                     bg=_M_SURFACE, fg=_M_TEXT2, font_size=8,
+                     ).pack(side=tk.RIGHT, padx=4)
         if has_deselected or idx in self._fp_calib_groups:
             if idx in self._fp_calib_groups:
                 _mat_btn(container, "✗  Remove from Calibration",
@@ -1626,6 +1634,15 @@ class ReportViewer(tk.Frame):
                          command=self._invert_groups)
         menu.add_command(label="Reset to scan result",
                          command=self._reset_scan_split)
+        menu.add_separator()
+        try:
+            _n_remembered = len(false_positives.load_default())
+        except Exception:
+            _n_remembered = 0
+        menu.add_command(
+            label=f"Forget remembered non-duplicates ({_n_remembered})",
+            state=(tk.NORMAL if _n_remembered else tk.DISABLED),
+            command=self._forget_remembered_nonduplicates)
         try:
             menu.tk_popup(widget.winfo_rootx(),
                           widget.winfo_rooty() + widget.winfo_height())
@@ -1719,6 +1736,85 @@ class ReportViewer(tk.Frame):
             pass
         self._refresh_page_keep_scroll()
         return restored
+
+    def _remember_not_duplicates(self, idx: int) -> int:
+        """Persist this group's unticked previews as "not a duplicate".
+
+        Records each unticked file against every file on the keep side, so a
+        later scan can tell the difference between "not a duplicate of this
+        original" and "not a duplicate of anything".  Returns the number of new
+        pairs recorded.
+
+        The rescue is applied to the live view as well, so the effect is
+        visible immediately rather than only on the next scan.
+        """
+        if idx >= len(self._groups):
+            return 0
+        grp = self._groups[idx]
+        unticked = [
+            rec for i, rec in enumerate(grp.previews)
+            if not self._image_vars.get((idx, "prev", i), _TRUE_STUB).get()
+        ]
+        if not unticked:
+            return 0
+
+        unticked_ids = {id(r) for r in unticked}
+        others = list(grp.originals) or [
+            r for r in grp.previews if id(r) not in unticked_ids
+        ]
+        if not others:
+            # Nothing to be "not a duplicate of" -- recording the pair would be
+            # meaningless and would rescue the file on every future scan.
+            try:
+                self._status_lbl.configure(
+                    text="Nothing to compare against in this group.")
+            except Exception:
+                pass
+            return 0
+
+        store = false_positives.load_default()
+        new_pairs = 0
+        for rec in unticked:
+            for other in others:
+                if store.remember(rec, other):
+                    new_pairs += 1
+        saved = false_positives.save_default(store)
+
+        # Rescue in place: move the unticked files to the keep side.
+        self._snapshot_pristine_split()
+        grp.originals = list(grp.originals) + unticked
+        grp.previews = [r for r in grp.previews if id(r) not in unticked_ids]
+        self._reset_group_vars(idx)
+
+        if saved:
+            msg = (f"Remembered {new_pairs} pair(s) as not duplicates. "
+                   f"They will stay on the keep side in future scans.")
+        else:
+            msg = ("Could not save the remembered pairs; they apply to this "
+                   "review only.")
+        try:
+            self._status_lbl.configure(text=msg)
+        except Exception:
+            pass
+        self._refresh_page_keep_scroll()
+        return new_pairs
+
+    def _forget_remembered_nonduplicates(self) -> int:
+        """Clear the whole remembered "not a duplicate" list.
+
+        Deliberately all-or-nothing: a per-pair editor would need a screen of
+        its own, and the list is cheap to rebuild by unticking again.
+        """
+        store = false_positives.load_default()
+        n = store.clear()
+        false_positives.save_default(store)
+        try:
+            self._status_lbl.configure(
+                text=f"Forgot {n} remembered non-duplicate pair(s). "
+                     f"They reappear on the next scan.")
+        except Exception:
+            pass
+        return n
 
     def _on_group_toggle(self, group_idx: int) -> None:
         checked = self._group_vars[group_idx].get()

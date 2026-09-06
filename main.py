@@ -846,6 +846,8 @@ class App:
         self.scan_threads_var.trace_add("write", self._on_setting_change)
         self.dry_var            = tk.BooleanVar(value=s.dry_run)
         self.os_trash_var       = tk.BooleanVar(value=getattr(s, "use_os_trash", False))
+        self.remember_nondup_var = tk.BooleanVar(
+            value=getattr(s, "apply_remembered_nonduplicates", True))
 
         # ── Organize by Date (standalone tab) — own state, decoupled from scan tabs ──
         self.date_org_src_var          = tk.StringVar(value=s.date_org_src)
@@ -958,6 +960,7 @@ class App:
             self.prefer_meta_var, self.meta_csv_var,
             self.ext_report_var,
             self.recursive_var, self.dry_var, self.os_trash_var,
+            self.remember_nondup_var,
             self.include_videos_var, self.video_use_thumb_var,
             self.video_match_format_var, self.video_match_size_var,
         ):
@@ -2270,6 +2273,17 @@ class App:
             variable=self.os_trash_var).pack(side=tk.LEFT)
         _info_btn(r, "use_os_trash").pack(side=tk.LEFT, padx=2)
 
+        r = _row(keep)
+        ttk.Checkbutton(
+            r, text="Remember \"Not a duplicate\" decisions between scans",
+            variable=self.remember_nondup_var).pack(side=tk.LEFT)
+        _info_btn(r, "apply_remembered_nonduplicates").pack(side=tk.LEFT, padx=2)
+        self._forget_nondup_btn = ttk.Button(
+            r, text="Forget all", width=12,
+            command=self._forget_remembered_nonduplicates)
+        self._forget_nondup_btn.pack(side=tk.LEFT, padx=8)
+        self._refresh_forget_nondup_btn()
+
         # ── Filters ──────────────────────────────────────────────────────
         filt = _section(body, "Filters")
 
@@ -3213,6 +3227,9 @@ class App:
                     "Compare Scan paused (comparing).", success=False, paused=True))
                 return
 
+            # Honour "Not a duplicate" decisions from earlier reviews.
+            all_groups = self._apply_remembered_nonduplicates(all_groups, settings)
+
             # Reclassify: main = originals (never moved), check = duplicates (candidates for trash)
             cross_groups, within_check_groups = reclassify_compare_groups(
                 all_groups, main_path, check_path)
@@ -3253,6 +3270,8 @@ class App:
                     if not self._custom_stop_flag[0] and _all_videos:
                         cb("Finding video duplicates…", 0, 1, "Comparing")
                         _video_groups_raw = find_video_duplicates(_all_videos, settings)
+                        _video_groups_raw = self._apply_remembered_nonduplicates(
+                            _video_groups_raw, settings)
 
                         # Reclassify same as image groups: main → originals,
                         # check → previews.  Drop main-only or check-only-singleton.
@@ -4179,6 +4198,7 @@ class App:
         s.skip_names               = self.skip_names_var.get()
         s.dry_run                  = self.dry_var.get()
         s.use_os_trash             = self.os_trash_var.get()
+        s.apply_remembered_nonduplicates = self.remember_nondup_var.get()
         s.date_folder_format       = self.date_fmt_var.get() or "%Y-%m-%d"
         # Organize-by-Date tab — fully decoupled from the duplicate-removal pipeline
         s.date_org_src             = self.date_org_src_var.get()
@@ -4628,6 +4648,10 @@ class App:
             progress_cb=lambda m, d, t, p="Comparing": _prog_cb(m, d, t, p),
             stop_flag=self._merge_stop_flag,
         )
+
+        # Honour "Not a duplicate" decisions here too: a pair the user has
+        # already separated must not be quietly merged away instead.
+        groups = self._apply_remembered_nonduplicates(groups, settings)
 
         if self._merge_stop_flag[0]:
             return
@@ -5270,6 +5294,8 @@ class App:
         self.skip_names_var.set(d.skip_names)
         self.dry_var.set(d.dry_run)
         self.os_trash_var.set(getattr(d, "use_os_trash", False))
+        self.remember_nondup_var.set(
+            getattr(d, "apply_remembered_nonduplicates", True))
         import os as _os
         self.scan_threads_var.set(str(max(1, _os.cpu_count() or 1)))
         new_fmt = d.date_folder_format
@@ -6025,6 +6051,9 @@ class App:
             # Merge video groups with image groups
             groups = groups + _video_groups
 
+            # Honour "Not a duplicate" decisions from earlier reviews.
+            groups = self._apply_remembered_nonduplicates(groups, settings)
+
             if self._stop_flag[0]:
                 self.root.after(0, lambda: self._on_done("Stopped by user.", success=False))
                 return
@@ -6184,6 +6213,63 @@ class App:
                         pass
 
     # ── done / error callbacks ────────────────────────────────────────────
+
+    def _refresh_forget_nondup_btn(self) -> None:
+        """Label the Forget button with how many pairs are remembered."""
+        btn = getattr(self, "_forget_nondup_btn", None)
+        if btn is None:
+            return
+        try:
+            import false_positives
+            n = len(false_positives.load_default())
+        except Exception:
+            n = 0
+        try:
+            btn.configure(text=f"Forget all ({n})" if n else "Forget all",
+                          state=("normal" if n else "disabled"))
+        except Exception:
+            pass
+
+    def _forget_remembered_nonduplicates(self) -> None:
+        """Clear every remembered "not a duplicate" pair, after confirming.
+
+        All-or-nothing on purpose: a per-pair editor needs a screen of its own,
+        and the list is cheap to rebuild by unticking again.
+        """
+        import false_positives
+        store = false_positives.load_default()
+        n = len(store)
+        if not n:
+            return
+        if not messagebox.askyesno(
+            "Forget remembered non-duplicates",
+            f"Forget {n} remembered \"not a duplicate\" pair(s)?\n\n"
+            "Those matches will be proposed again on the next scan. "
+            "No file is changed.",
+            parent=self.root,
+        ):
+            return
+        store.clear()
+        false_positives.save_default(store)
+        self._refresh_forget_nondup_btn()
+
+    def _apply_remembered_nonduplicates(self, groups, settings):
+        """Drop matches the user already rejected in an earlier review.
+
+        Returns *groups* untouched when the feature is off or nothing is
+        remembered, and never raises: failing to read the ignore list must not
+        cost the user a completed scan.
+        """
+        if not getattr(settings, "apply_remembered_nonduplicates", True):
+            return groups
+        try:
+            import false_positives
+            store = false_positives.load_default()
+            if not store:
+                return groups
+            return false_positives.filter_groups(groups, store)
+        except Exception:
+            return groups
 
     def _on_done(
         self, msg: str, success: bool = True,

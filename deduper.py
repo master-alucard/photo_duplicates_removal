@@ -29,6 +29,10 @@ Behaviour:
       lists, summary totals) as a JSON document; "-" means stdout, and then
       the human-readable report goes to stderr so stdout stays pipeable.
       Exporting never moves anything by itself.
+    * Remembered "not a duplicate" decisions made in the GUI review screen
+      are applied here too, so a scripted run proposes what a GUI run
+      would.  --no-remembered ignores them for one run without erasing
+      them.
     * Image formats only — video duplicate detection stays GUI-only.
 
 Exit codes:
@@ -45,6 +49,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import false_positives
 from config import Settings, load_settings
 from mover import move_groups, ops_log_path
 from scanner import DuplicateGroup, collect_images, find_groups, scan_skip_paths
@@ -231,6 +236,13 @@ def build_parser() -> argparse.ArgumentParser:
              "(default: the --scan folder).",
     )
     parser.add_argument(
+        "--no-remembered", action="store_true",
+        help="Ignore the review screen's remembered \"not a duplicate\" "
+             "decisions for this run. They stay recorded; this only stops "
+             "them being applied, which is useful when checking whether a "
+             "past decision is still right.",
+    )
+    parser.add_argument(
         "--json", default=None, metavar="FILE",
         help="Write the full scan result to FILE as JSON. Use '-' for stdout "
              "(the human-readable report then goes to stderr so the JSON stays "
@@ -311,6 +323,16 @@ def main(argv: "list[str] | None" = None) -> int:
     except Exception as exc:
         print(f"ERROR: scan failed: {exc}", file=sys.stderr)
         return 1
+
+    # Apply the review screen's remembered "not a duplicate" decisions so a
+    # scripted run proposes the same set a GUI run would.
+    if not args.no_remembered:
+        _fp_store = false_positives.load_default()
+        if _fp_store:
+            _before = len(groups)
+            groups = false_positives.filter_groups(groups, _fp_store)
+            print(f"[info] remembered non-duplicates: {len(_fp_store)} pair(s), "
+                  f"{_before - len(groups)} group(s) suppressed", file=sys.stderr)
 
     # ── report ───────────────────────────────────────────────────────────
     # JSON export runs before the human report so a write failure cannot be

@@ -57,6 +57,12 @@ class Settings:
     # Off by default: the folder move is what makes Revert possible, and
     # Recycle Bin deletions cannot be undone by the operations log.
     use_os_trash: bool = False
+    # Apply the persistent "not a duplicate" list (false_positives.py) to
+    # scan results.  On by default: the list is only ever written by an
+    # explicit decision in the review screen, so honouring it is what the
+    # user asked for.  Turning it off shows every match again without
+    # discarding anything already remembered.
+    apply_remembered_nonduplicates: bool = True
     details_visible: bool = False
     ambiguous_detection: bool = False
     ambiguous_threshold_factor: float = 1.5

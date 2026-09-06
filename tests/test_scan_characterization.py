@@ -121,6 +121,16 @@ class _WorkerStub:
     def _save_pause_state(self, *a, **kw):
         return None
 
+    def _apply_remembered_nonduplicates(self, groups, settings):
+        """Both workers filter their results through this App method.
+
+        The real one is borrowed rather than stubbed out, so these tests keep
+        characterising what the workers actually return.  The ``_isolated_library``
+        fixture below already redirects the store it reads.
+        """
+        import main
+        return main.App._apply_remembered_nonduplicates(self, groups, settings)
+
 
 @pytest.fixture(autouse=True)
 def _isolated_library(tmp_path, monkeypatch):

@@ -98,6 +98,9 @@ python deduper.py --scan "D:\Photos" --json - | jq '.summary'
 - Without `--auto-move-trash` nothing is moved — the run is a report-only
   dry run. With it, duplicates go to `<out>/trash/` and the move is logged
   to `operations_log.json` so it can be reverted. Originals are never touched.
+- Remembered "not a duplicate" decisions apply to CLI runs too, so a script
+  proposes the same set the GUI would. `--no-remembered` ignores them for a
+  single run without erasing anything.
 - `--json FILE` writes the full result (the settings that produced it,
   per-group keep/trash lists, summary totals) as JSON. `--json -` writes
   it to stdout and pushes the human-readable report to stderr, so the
@@ -194,6 +197,14 @@ photo_duplicates_removal/
    *Move Duplicates*, and *Reset to scan result* always brings back the
    scanner's own choice. With **Keep all formats** on, a rule keeps one copy
    per file format, so a RAW is never traded away for its JPEG.
+   Unticking a match and pressing **Not a duplicate** records that pair as
+   unrelated. Later scans keep the decision: the file stays on the keep side
+   instead of being proposed again. A decision is about the *pair*, so
+   "A is not a duplicate of B" leaves A and C matched normally, and it is
+   dropped automatically if either file is replaced by one of a different
+   size. Clear the list from Settings (*Forget all*) or from the **Keep…**
+   menu; turn it off entirely with *Remember "Not a duplicate" decisions
+   between scans*.
 5. **Trash** — moves only the selected duplicate files to a `trash/` subfolder
    inside your output folder. Originals are never touched.
 6. **Revert** — every operation is logged; you can restore files at any time

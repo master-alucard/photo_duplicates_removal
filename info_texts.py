@@ -169,6 +169,21 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Useful when you intentionally keep a PNG for editing and a JPEG for sharing.\n\n"
         "Recommended: ON (default)."
     ),
+    "apply_remembered_nonduplicates": (
+        "Remembered non-duplicates",
+        "On by default.\n\n"
+        "In the review screen, \"Not a duplicate\" records a pair of files as "
+        "unrelated. Later scans keep that decision: the file stays on the keep "
+        "side instead of being proposed for the trash again.\n\n"
+        "A decision is about the pair, not the file. Saying A is not a "
+        "duplicate of B says nothing about A and C, so C is still matched "
+        "normally.\n\n"
+        "If a remembered file is replaced by one of a different size the "
+        "decision is dropped and the pair is shown again, because it was made "
+        "about different content.\n\n"
+        "Turning this off shows every match again without forgetting anything. "
+        "Use Forget all to clear the list."
+    ),
     "use_os_trash": (
         "Send to Recycle Bin",
         "Off by default.\n\n"
