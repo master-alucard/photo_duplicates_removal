@@ -92,7 +92,10 @@ def find_clone_map(
     is an optimisation, and a file that cannot be opened here will be reported
     properly by the hasher a moment later.
     """
-    idxs = list(range(len(paths))) if candidates is None else list(candidates)
+    # Sorted so the representative is always the lowest index, regardless of
+    # the order a caller happens to list *candidates* in -- the contract this
+    # docstring promises, not an accident of the current caller's ordering.
+    idxs = list(range(len(paths))) if candidates is None else sorted(candidates)
     if len(idxs) < 2:
         return {}
 

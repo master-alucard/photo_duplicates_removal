@@ -147,7 +147,6 @@ def _print_groups(groups: list[DuplicateGroup], stream=None) -> tuple[int, int, 
     return movable_files, movable_bytes, ambiguous
 
 
-
 def _groups_to_dict(groups: "list[DuplicateGroup]", scan_folder: Path,
                     out_folder: Path, settings, records_scanned: int) -> dict:
     """Build the JSON-serialisable result document.

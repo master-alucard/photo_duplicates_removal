@@ -101,8 +101,9 @@ python deduper.py --scan "D:\Photos" --json - | jq '.summary'
 - Remembered "not a duplicate" decisions apply to CLI runs too, so a script
   proposes the same set the GUI would. `--no-remembered` ignores them for a
   single run without erasing anything.
-- `--json FILE` writes the full result (the settings that produced it,
-  per-group keep/trash lists, summary totals) as JSON. `--json -` writes
+- `--json FILE` writes the full result (the key settings behind it --
+  threshold, RAW handling, keep-all-formats, recursive -- plus per-group
+  keep/trash lists and summary totals) as JSON. `--json -` writes
   it to stdout and pushes the human-readable report to stderr, so the
   JSON pipes cleanly. Exporting JSON never moves a file on its own;
   combine it with `--auto-move-trash` if a move is wanted.

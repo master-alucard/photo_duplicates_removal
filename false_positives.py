@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -90,7 +91,9 @@ def load_default() -> "FalsePositiveStore":
     """
     try:
         return FalsePositiveStore.load(default_store_path())
-    except Exception:
+    except Exception as exc:
+        print(f"[false_positives] could not load the store: {exc}",
+              file=sys.stderr)
         return FalsePositiveStore()
 
 
@@ -99,7 +102,9 @@ def save_default(store: "FalsePositiveStore") -> bool:
     try:
         store.save(default_store_path())
         return True
-    except Exception:
+    except Exception as exc:
+        print(f"[false_positives] could not save the store: {exc}",
+              file=sys.stderr)
         return False
 
 
@@ -125,7 +130,9 @@ class FalsePositiveStore:
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
             pairs = raw.get("pairs", [])
-        except Exception:
+        except Exception as exc:
+            print(f"[false_positives] {p} is unreadable, ignoring it: {exc}",
+                  file=sys.stderr)
             return cls()
 
         entries: "dict[tuple[str, str], dict]" = {}

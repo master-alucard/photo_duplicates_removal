@@ -206,7 +206,7 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "more familiar, but the app can no longer restore them: Revert skips "
         "those entries and you recover them from the Recycle Bin yourself."
     ),
-"prefer_rich_metadata": (
+    "prefer_rich_metadata": (
         "Prefer Rich Metadata",
         "When two images have identical resolution and format, prefer the one with "
         "more EXIF metadata fields (camera model, GPS, lens info, etc.).\n\n"

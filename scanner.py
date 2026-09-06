@@ -535,7 +535,6 @@ def collect_images(
         except Exception:
             clone_map = {}   # optimisation only: never fail a scan over it
 
-
     def _hash_one(args: tuple) -> "tuple[int, Path, Optional[ImageRecord], Optional[Exception], bool]":
         """Hash worker.
 

@@ -68,6 +68,7 @@ from mover import move_groups, ops_log_path
 from reporter import generate_report
 from report_viewer import ReportViewer
 from about_tab import build_about_tab
+import false_positives
 from library_tab import build_library_tab
 import error_handler
 
@@ -1368,6 +1369,9 @@ class App:
             for w in self._results_viewer_host.winfo_children():
                 w.destroy()
             self._results_summary_frame.pack(fill=tk.BOTH, expand=True)
+            # The review screen's Keep… menu can remember/forget "not a
+            # duplicate" pairs; keep the Settings tab's count in sync.
+            self._refresh_forget_nondup_btn()
 
         viewer = ReportViewer(
             self._results_viewer_host,
@@ -3581,6 +3585,9 @@ class App:
             for w in self._custom_results_viewer_host.winfo_children():
                 w.destroy()
             self._custom_results_summary_frame.pack(fill=tk.BOTH, expand=True)
+            # The review screen's Keep… menu can remember/forget "not a
+            # duplicate" pairs; keep the Settings tab's count in sync.
+            self._refresh_forget_nondup_btn()
 
         viewer = ReportViewer(
             self._custom_results_viewer_host,
@@ -5238,6 +5245,9 @@ class App:
             for w in self._merge_viewer_host.winfo_children():
                 w.destroy()
             self._merge_form_outer.pack(fill=tk.BOTH, expand=True)
+            # The review screen's Keep… menu can remember/forget "not a
+            # duplicate" pairs; keep the Settings tab's count in sync.
+            self._refresh_forget_nondup_btn()
 
         viewer = ReportViewer(
             self._merge_viewer_host,
@@ -6229,7 +6239,6 @@ class App:
         if btn is None:
             return
         try:
-            import false_positives
             n = len(false_positives.load_default())
         except Exception:
             n = 0
@@ -6245,7 +6254,6 @@ class App:
         All-or-nothing on purpose: a per-pair editor needs a screen of its own,
         and the list is cheap to rebuild by unticking again.
         """
-        import false_positives
         store = false_positives.load_default()
         n = len(store)
         if not n:
@@ -6272,7 +6280,6 @@ class App:
         if not getattr(settings, "apply_remembered_nonduplicates", True):
             return groups
         try:
-            import false_positives
             store = false_positives.load_default()
             if not store:
                 return groups

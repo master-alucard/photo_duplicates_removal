@@ -7,6 +7,7 @@ from __future__ import annotations
 import copy
 import os
 import shutil
+import sys
 import tempfile
 import threading
 from collections import OrderedDict
@@ -1494,7 +1495,7 @@ class ReportViewer(tk.Frame):
             # is the moment they have said "these two are not the same".
             _mat_btn(container, "\U0001f6ab  Not a duplicate",
                      lambda i=idx: self._remember_not_duplicates(i),
-                     bg=_M_SURFACE, fg=_M_TEXT2, font_size=8,
+                     bg=_RV_SELECT_BG, fg=_RV_SELECT_FG, font_size=8,
                      ).pack(side=tk.RIGHT, padx=4)
         if has_deselected or idx in self._fp_calib_groups:
             if idx in self._fp_calib_groups:
@@ -1669,7 +1670,9 @@ class ReportViewer(tk.Frame):
                 continue
             try:
                 keep, trash = splitter(grp)
-            except Exception:
+            except Exception as exc:
+                print(f"[bulk-select] rule failed on group {getattr(grp, 'group_id', idx)}: "
+                      f"{exc}", file=sys.stderr)
                 continue
             if not keep or not trash:
                 continue
@@ -1682,10 +1685,10 @@ class ReportViewer(tk.Frame):
             changed += 1
 
         total = len(self._groups)
-        msg = f"{description}: {changed} of {total} group(s) re-picked"
+        msg = f"{description}: {changed}/{total} re-picked"
         if locked:
-            msg += f", {locked} already moved and left alone"
-        msg += ".  Nothing has moved yet."
+            msg += f", {locked} locked"
+        msg += "."
         try:
             self._status_lbl.configure(text=msg)
         except Exception:
@@ -1731,7 +1734,7 @@ class ReportViewer(tk.Frame):
             restored += 1
         try:
             self._status_lbl.configure(
-                text=f"Reset to scan result: {restored} group(s) restored.")
+                text=f"Reset: {restored} restored.")
         except Exception:
             pass
         self._refresh_page_keep_scroll()
@@ -1787,11 +1790,9 @@ class ReportViewer(tk.Frame):
         self._reset_group_vars(idx)
 
         if saved:
-            msg = (f"Remembered {new_pairs} pair(s) as not duplicates. "
-                   f"They will stay on the keep side in future scans.")
+            msg = f"Remembered {new_pairs} pair(s)."
         else:
-            msg = ("Could not save the remembered pairs; they apply to this "
-                   "review only.")
+            msg = "Not saved -- this review only."
         try:
             self._status_lbl.configure(text=msg)
         except Exception:
@@ -1807,11 +1808,13 @@ class ReportViewer(tk.Frame):
         """
         store = false_positives.load_default()
         n = store.clear()
-        false_positives.save_default(store)
+        saved = false_positives.save_default(store)
+        if saved:
+            msg = f"Forgot {n} pair(s)."
+        else:
+            msg = "Not saved -- list unchanged on disk."
         try:
-            self._status_lbl.configure(
-                text=f"Forgot {n} remembered non-duplicate pair(s). "
-                     f"They reappear on the next scan.")
+            self._status_lbl.configure(text=msg)
         except Exception:
             pass
         return n
