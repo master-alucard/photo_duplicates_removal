@@ -7,7 +7,7 @@ scanner.find_groups) and, optionally, the exact same trash move
 
 Usage:
     python deduper.py --scan <folder> [--threshold 0-100] [--auto-move-trash]
-                      [--out <folder>]
+                      [--out <folder>] [--json FILE|-]
 
 Behaviour:
     * Without --auto-move-trash the run is a DRY RUN: duplicate groups are
@@ -25,6 +25,10 @@ Behaviour:
       settings.json is used unchanged.
     * All other tuning comes from settings.json, exactly like the GUI, and
       the persistent library hash cache is reused when available.
+    * --json writes the whole result (settings used, per-group keep/trash
+      lists, summary totals) as a JSON document; "-" means stdout, and then
+      the human-readable report goes to stderr so stdout stays pipeable.
+      Exporting never moves anything by itself.
     * Image formats only — video duplicate detection stays GUI-only.
 
 Exit codes:
@@ -35,8 +39,10 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 from config import Settings, load_settings
@@ -100,13 +106,14 @@ def _fmt_size(nbytes: int) -> str:
         value /= 1024
 
 
-def _print_groups(groups: list[DuplicateGroup]) -> tuple[int, int, int]:
+def _print_groups(groups: list[DuplicateGroup], stream=None) -> tuple[int, int, int]:
     """Print every duplicate group to stdout.
 
     Returns (movable_files, movable_bytes, ambiguous_groups) where "movable"
     counts the previews of non-ambiguous groups — exactly the set
     mover.move_groups would move.
     """
+    stream = stream if stream is not None else sys.stdout
     movable_files = 0
     movable_bytes = 0
     ambiguous = 0
@@ -120,18 +127,76 @@ def _print_groups(groups: list[DuplicateGroup]) -> tuple[int, int, int]:
             ambiguous += 1
         tag_str = f"  [{', '.join(tags)}]" if tags else ""
         n_files = len(group.originals) + len(group.previews)
-        print(f"\nGroup {group.group_id or '?'} ({n_files} files){tag_str}")
+        print(f"\nGroup {group.group_id or '?'} ({n_files} files){tag_str}",
+              file=stream)
         for rec in group.originals:
             print(f"  keep : {rec.path}  ({rec.width}x{rec.height}, "
-                  f"{_fmt_size(rec.file_size)})")
+                  f"{_fmt_size(rec.file_size)})", file=stream)
         for rec in group.previews:
             print(f"  trash: {rec.path}  ({rec.width}x{rec.height}, "
-                  f"{_fmt_size(rec.file_size)})")
+                  f"{_fmt_size(rec.file_size)})", file=stream)
             if not group.is_ambiguous:
                 movable_files += 1
                 movable_bytes += rec.file_size
 
     return movable_files, movable_bytes, ambiguous
+
+
+
+def _groups_to_dict(groups: "list[DuplicateGroup]", scan_folder: Path,
+                    out_folder: Path, settings, records_scanned: int) -> dict:
+    """Build the JSON-serialisable result document.
+
+    Deliberately records the settings that produced the result: a grouping is
+    only meaningful alongside the threshold it came from, and support tickets
+    are unanswerable without it.
+    """
+    def _rec(r) -> dict:
+        return {
+            "path": str(r.path),
+            "width": r.width,
+            "height": r.height,
+            "file_size": r.file_size,
+            "phash": str(r.phash) if r.phash is not None else None,
+            "is_video": bool(getattr(r, "is_video", False)),
+        }
+
+    out_groups = []
+    for g in groups:
+        out_groups.append({
+            "group_id": g.group_id,
+            "is_series": bool(g.is_series),
+            "is_ambiguous": bool(g.is_ambiguous),
+            "keep": [_rec(r) for r in g.originals],
+            "trash": [_rec(r) for r in g.previews],
+        })
+
+    movable = sum(len(g["trash"]) for g in out_groups if not g["is_ambiguous"])
+    reclaimable = sum(
+        r["file_size"]
+        for g in out_groups if not g["is_ambiguous"] for r in g["trash"]
+    )
+
+    return {
+        "schema": 1,
+        "generated": datetime.now().isoformat(timespec="seconds"),
+        "scan_folder": str(scan_folder),
+        "output_folder": str(out_folder),
+        "settings": {
+            "threshold": settings.threshold,
+            "use_rawpy": bool(getattr(settings, "use_rawpy", False)),
+            "keep_all_formats": bool(getattr(settings, "keep_all_formats", True)),
+            "recursive": bool(getattr(settings, "recursive", True)),
+        },
+        "summary": {
+            "files_scanned": records_scanned,
+            "groups": len(out_groups),
+            "movable_files": movable,
+            "reclaimable_bytes": reclaimable,
+            "ambiguous_groups": sum(1 for g in out_groups if g["is_ambiguous"]),
+        },
+        "groups": out_groups,
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -165,6 +230,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output folder for trash/ and operations_log.json "
              "(default: the --scan folder).",
     )
+    parser.add_argument(
+        "--json", default=None, metavar="FILE",
+        help="Write the full scan result to FILE as JSON. Use '-' for stdout "
+             "(the human-readable report then goes to stderr so the JSON stays "
+             "machine-readable).",
+    )
     return parser
 
 
@@ -187,12 +258,17 @@ def main(argv: "list[str] | None" = None) -> int:
     if args.threshold is not None:
         settings.threshold = similarity_to_hamming(args.threshold)
 
-    print("Image Deduper - CLI mode")
-    print(f"  scan folder : {scan_folder}")
+    # With --json -, stdout must carry nothing but the JSON document, or the
+    # caller cannot pipe it. Everything human-readable goes to stderr instead.
+    _banner = sys.stderr if args.json == "-" else sys.stdout
+    print("Image Deduper - CLI mode", file=_banner)
+    print(f"  scan folder : {scan_folder}", file=_banner)
     print(f"  threshold   : {settings.threshold} bits (pHash Hamming distance)"
           + (f" (from --threshold {args.threshold}%)"
-             if args.threshold is not None else " (from settings.json)"))
-    print(f"  mode        : {'AUTO-MOVE to ' + str(trash_dir) if args.auto_move_trash else 'dry run (report only)'}")
+             if args.threshold is not None else " (from settings.json)"),
+          file=_banner)
+    print(f"  mode        : {'AUTO-MOVE to ' + str(trash_dir) if args.auto_move_trash else 'dry run (report only)'}",
+          file=_banner)
 
     # Guard the percent-vs-Hamming confusion trap: someone typing the GUI's
     # Hamming value (e.g. 2) as --threshold gets 2% similarity = 63 bits of
@@ -237,24 +313,47 @@ def main(argv: "list[str] | None" = None) -> int:
         return 1
 
     # ── report ───────────────────────────────────────────────────────────
-    print(f"\nScanned images    : {len(records):,}")
+    # JSON export runs before the human report so a write failure cannot be
+    # mistaken for a scan failure, and so "-" can push the human report to
+    # stderr while stdout stays pure JSON.
+    if args.json:
+        doc = _groups_to_dict(groups, scan_folder, out_folder, settings,
+                              len(records))
+        payload = json.dumps(doc, indent=2, ensure_ascii=False)
+        if args.json == "-":
+            print(payload)
+            _report = sys.stderr
+        else:
+            try:
+                Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.json).write_text(payload, encoding="utf-8")
+                print(f"JSON written      : {args.json}", file=sys.stderr)
+            except Exception as exc:
+                print(f"ERROR: could not write JSON to {args.json}: {exc}",
+                      file=sys.stderr)
+                return 1
+            _report = sys.stdout
+    else:
+        _report = sys.stdout
+
+    print(f"\nScanned images    : {len(records):,}", file=_report)
     if not groups:
-        print("Duplicate groups  : 0")
-        print("\nNo duplicates found.")
+        print("Duplicate groups  : 0", file=_report)
+        print("\nNo duplicates found.", file=_report)
         return 0
 
-    movable_files, movable_bytes, ambiguous = _print_groups(groups)
+    movable_files, movable_bytes, ambiguous = _print_groups(groups, _report)
 
     print(f"\nDuplicate groups  : {len(groups):,}"
           + (f" ({ambiguous:,} ambiguous, skipped from auto-move)"
-             if ambiguous else ""))
-    print(f"Duplicate files   : {movable_files:,}")
-    print(f"Reclaimable space : {_fmt_size(movable_bytes)}")
+             if ambiguous else ""), file=_report)
+    print(f"Duplicate files   : {movable_files:,}", file=_report)
+    print(f"Reclaimable space : {_fmt_size(movable_bytes)}", file=_report)
 
     # ── move (optional) ──────────────────────────────────────────────────
     if not args.auto_move_trash:
         print("\nDry run: nothing was moved. "
-              "Re-run with --auto-move-trash to move duplicates to trash/.")
+              "Re-run with --auto-move-trash to move duplicates to trash/.", file=_report)
         return 0
 
     try:
@@ -264,8 +363,9 @@ def main(argv: "list[str] | None" = None) -> int:
         return 1
 
     print(f"\nMoved {moved:,} duplicate file(s) to {trash_dir}"
-          + (f" ({errors:,} errors)" if errors else ""))
-    print(f"Operations log    : {ops_log_path(out_folder)} (revertable from the GUI)")
+          + (f" ({errors:,} errors)" if errors else ""), file=_report)
+    print(f"Operations log    : {ops_log_path(out_folder)} (revertable from the GUI)",
+          file=_report)
     return 1 if errors else 0
 
 

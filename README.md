@@ -85,6 +85,10 @@ python deduper.py --scan "D:\Photos" --threshold 90
 
 # Move detected duplicates to D:\Photos\trash\ (revertable from the GUI)
 python deduper.py --scan "D:\Photos" --threshold 90 --auto-move-trash
+
+# Machine-readable report for scripting (pipe it to jq, feed another tool)
+python deduper.py --scan "D:\Photos" --json result.json
+python deduper.py --scan "D:\Photos" --json - | jq '.summary'
 ```
 
 - The CLI scans **images only** — video duplicate detection is available in
@@ -94,6 +98,11 @@ python deduper.py --scan "D:\Photos" --threshold 90 --auto-move-trash
 - Without `--auto-move-trash` nothing is moved — the run is a report-only
   dry run. With it, duplicates go to `<out>/trash/` and the move is logged
   to `operations_log.json` so it can be reverted. Originals are never touched.
+- `--json FILE` writes the full result (the settings that produced it,
+  per-group keep/trash lists, summary totals) as JSON. `--json -` writes
+  it to stdout and pushes the human-readable report to stderr, so the
+  JSON pipes cleanly. Exporting JSON never moves a file on its own;
+  combine it with `--auto-move-trash` if a move is wanted.
 - `--out FOLDER` changes where `trash/` and the log are created
   (default: the scan folder). To revert a CLI run made with `--out`, first
   point the GUI's Output folder field at that same folder — the GUI's Revert

@@ -72,6 +72,9 @@ class _CliTestBase(unittest.TestCase):
             code = deduper.main(list(argv))
         return code, buf.getvalue()
 
+    def _files_in(self, folder: Path) -> set[str]:
+        return {p.name for p in folder.rglob("*") if p.is_file()}
+
 
 class TestThresholdConversion(unittest.TestCase):
 
@@ -116,9 +119,6 @@ class TestDryRunAndAutoMove(_CliTestBase):
         _make_photo(self.original, seed=3)
         shutil.copy2(self.original, self.duplicate)
         _make_photo(self.distinct, seed=44)
-
-    def _files_in(self, folder: Path) -> set[str]:
-        return {p.name for p in folder.rglob("*") if p.is_file()}
 
     def test_dry_run_reports_but_moves_nothing(self):
         before = self._files_in(self.tmp)
@@ -224,3 +224,75 @@ class TestDryRunAndAutoMove(_CliTestBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestJsonExport(_CliTestBase):
+    """--json makes results machine-readable (competitor comparison 2026-09-06:
+    rmlint/fclones/jdupes all emit JSON; ours had no scriptable output)."""
+
+    def setUp(self):
+        super().setUp()
+        self.original = self.tmp / "photo_a.jpg"
+        self.duplicate = self.tmp / "photo_a_copy.jpg"
+        _make_photo(self.original, seed=3)
+        shutil.copy2(self.original, self.duplicate)
+        _make_photo(self.tmp / "photo_b.jpg", seed=44)
+
+    def _run_json(self, *extra):
+        out_file = self.tmp / "result.json"
+        code, _ = self.run_cli("--scan", str(self.tmp), "--threshold", "90",
+                               "--json", str(out_file), *extra)
+        self.assertEqual(code, 0)
+        return json.loads(out_file.read_text(encoding="utf-8"))
+
+    def test_writes_valid_json_with_expected_shape(self):
+        doc = self._run_json()
+        self.assertEqual(doc["schema"], 1)
+        for key in ("generated", "scan_folder", "settings", "summary", "groups"):
+            self.assertIn(key, doc)
+
+    def test_records_the_settings_that_produced_the_result(self):
+        """A grouping is meaningless without the threshold behind it."""
+        doc = self._run_json()
+        self.assertIn("threshold", doc["settings"])
+        self.assertIsInstance(doc["settings"]["threshold"], int)
+
+    def test_group_contents_match_the_scan(self):
+        doc = self._run_json()
+        self.assertEqual(len(doc["groups"]), 1)
+        g = doc["groups"][0]
+        self.assertEqual(len(g["keep"]), 1)
+        self.assertEqual(len(g["trash"]), 1)
+        names = {Path(r["path"]).name for r in g["keep"] + g["trash"]}
+        self.assertEqual(names, {"photo_a.jpg", "photo_a_copy.jpg"})
+
+    def test_summary_totals_are_consistent_with_groups(self):
+        doc = self._run_json()
+        expected = sum(len(g["trash"]) for g in doc["groups"]
+                       if not g["is_ambiguous"])
+        self.assertEqual(doc["summary"]["movable_files"], expected)
+        self.assertEqual(doc["summary"]["groups"], len(doc["groups"]))
+
+    def test_dash_writes_json_to_stdout_and_report_to_stderr(self):
+        """Piping must yield parseable JSON, not JSON mixed with a report."""
+        buf, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+            code = deduper.main(["--scan", str(self.tmp), "--threshold", "90",
+                                 "--json", "-"])
+        self.assertEqual(code, 0)
+        doc = json.loads(buf.getvalue())      # must parse with nothing else in it
+        self.assertEqual(doc["schema"], 1)
+        self.assertIn("Scanned images", err.getvalue())
+
+    def test_json_export_moves_nothing(self):
+        before = self._files_in(self.tmp)
+        self._run_json()
+        after = {n for n in self._files_in(self.tmp) if n != "result.json"}
+        self.assertEqual(after, before)
+
+    def test_unwritable_path_fails_loudly(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code, _ = self.run_cli("--scan", str(self.tmp),
+                                   "--json", str(self.tmp / "photo_a.jpg" / "x.json"))
+        self.assertEqual(code, 1)
+        self.assertIn("could not write JSON", err.getvalue())
