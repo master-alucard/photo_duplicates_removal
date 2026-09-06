@@ -25,6 +25,7 @@ try:
 except ImportError:
     _PIL_AVAILABLE = False
 
+import selection_rules
 from scanner import DuplicateGroup, ImageRecord
 import error_handler
 
@@ -559,6 +560,10 @@ class ReportViewer(tk.Frame):
         # Groups flagged for false-positive calibration
         self._fp_calib_groups: set[int] = set()
 
+        # The scanner's own keep/trash split per group index, captured the
+        # first time a bulk rule runs so "Reset to scan result" can undo it.
+        self._pristine_split: dict[int, tuple[list, list]] = {}
+
         # Manual calibration groups (list of path lists, created by user in the review)
         self._manual_calib_groups: list[list[Path]] = []
         self._manual_group_vars: dict[int, tk.BooleanVar] = {}    # per-manual-group include checkbox
@@ -718,6 +723,13 @@ class ReportViewer(tk.Frame):
                  ).pack(side=tk.RIGHT, padx=6, pady=4)
         _mat_btn(nav, "Select All", self._select_all, _RV_SELECT_BG, fg=_RV_SELECT_FG,
                  ).pack(side=tk.RIGHT, padx=2, pady=4)
+
+        # Bulk keep-rules ("keep newest" and friends).  A menu rather than a
+        # row of buttons: six more buttons would crowd the nav bar out.
+        self._bulk_btn = _mat_btn(nav, "Keep\u2026  \u25be",
+                                  lambda: self._post_bulk_menu(self._bulk_btn),
+                                  _RV_SELECT_BG, fg=_RV_SELECT_FG)
+        self._bulk_btn.pack(side=tk.RIGHT, padx=2, pady=4)
 
         # ── Divider between nav bar and scroll area ────────────────────────
         _tkframe(self, bg=_M_DIVIDER, height=1).pack(fill=tk.X)
@@ -1561,6 +1573,152 @@ class ReportViewer(tk.Frame):
         # Update calibration buttons for visible groups only
         for idx in list(self._group_calib_containers):
             self._populate_calib_area(idx)
+
+    # ── bulk keep-rules ───────────────────────────────────────────────────────
+
+    def _snapshot_pristine_split(self) -> None:
+        """Remember the scanner's keep/trash split once, so Reset can restore it."""
+        if self._pristine_split:
+            return
+        for i, g in enumerate(self._groups):
+            self._pristine_split[i] = (list(g.originals), list(g.previews))
+
+    def _reset_group_vars(self, idx: int) -> None:
+        """Rebuild one group's checkbox vars after its split changed.
+
+        The old vars are keyed by position, so reusing them after a re-split
+        would apply the previous run's un-ticks to unrelated files.  Everything
+        the rule put on the trash side starts checked, which is what the user
+        just asked for.
+        """
+        for key in [k for k in self._image_vars if k[0] == idx]:
+            del self._image_vars[key]
+        grp = self._groups[idx]
+        self._group_vars[idx] = tk.BooleanVar(value=True)
+        self._group_status[idx] = ""
+        for img_idx in range(len(grp.originals)):
+            self._image_vars[(idx, "orig", img_idx)] = tk.BooleanVar(value=True)
+        for img_idx in range(len(grp.previews)):
+            self._image_vars[(idx, "prev", img_idx)] = tk.BooleanVar(value=True)
+
+    def _group_is_locked(self, grp: DuplicateGroup) -> bool:
+        """True when a group holds files that were already moved to trash.
+
+        Re-labelling a file that is no longer where the group says it is would
+        produce a keep/trash split the user cannot act on, so those groups are
+        left exactly as they are.
+        """
+        if not self._trashed_paths:
+            return False
+        for rec in list(grp.originals) + list(grp.previews):
+            if rec.path in self._trashed_paths:
+                return True
+        return False
+
+    def _post_bulk_menu(self, widget: tk.Widget) -> None:
+        """Drop the keep-rule menu under the nav-bar button."""
+        menu = tk.Menu(self, tearoff=0)
+        for rule, label in selection_rules.RULES.items():
+            menu.add_command(label=label,
+                             command=lambda r=rule: self._apply_keep_rule(r))
+        menu.add_separator()
+        menu.add_command(label="Invert keep / trash in every group",
+                         command=self._invert_groups)
+        menu.add_command(label="Reset to scan result",
+                         command=self._reset_scan_split)
+        try:
+            menu.tk_popup(widget.winfo_rootx(),
+                          widget.winfo_rooty() + widget.winfo_height())
+        finally:
+            try:
+                menu.grab_release()
+            except Exception:
+                pass
+
+    def _apply_bulk_split(self, splitter, description: str) -> int:
+        """Re-split every eligible group with *splitter*; return groups changed.
+
+        *splitter* takes a group and returns ``(keep, trash)``.  A split that
+        empties either side is discarded: a rule with nothing to say about a
+        group must not be read as an instruction to clear it.  Nothing is moved
+        here -- this only changes what is proposed, and Reset undoes it.
+        """
+        self._snapshot_pristine_split()
+        changed = 0
+        locked = 0
+        for idx, grp in enumerate(self._groups):
+            if self._group_is_locked(grp):
+                locked += 1
+                continue
+            try:
+                keep, trash = splitter(grp)
+            except Exception:
+                continue
+            if not keep or not trash:
+                continue
+            if ([id(r) for r in keep] == [id(r) for r in grp.originals]
+                    and [id(r) for r in trash] == [id(r) for r in grp.previews]):
+                continue
+            grp.originals = list(keep)
+            grp.previews = list(trash)
+            self._reset_group_vars(idx)
+            changed += 1
+
+        total = len(self._groups)
+        msg = f"{description}: {changed} of {total} group(s) re-picked"
+        if locked:
+            msg += f", {locked} already moved and left alone"
+        msg += ".  Nothing has moved yet."
+        try:
+            self._status_lbl.configure(text=msg)
+        except Exception:
+            pass
+        self._refresh_page_keep_scroll()
+        return changed
+
+    def _apply_keep_rule(self, rule: str) -> int:
+        """Apply one of selection_rules.RULES across every group."""
+        # keep_all_formats is a promise the scan made to the user; a bulk rule
+        # must not quietly break it by trashing the RAW next to the JPEG.
+        respect = bool(getattr(self._settings, "keep_all_formats", False))
+        return self._apply_bulk_split(
+            lambda g: selection_rules.apply_rule(g, rule, respect),
+            selection_rules.rule_label(rule),
+        )
+
+    def _invert_groups(self) -> int:
+        """Swap keep and trash in every group -- for when the scan chose wrong."""
+        return self._apply_bulk_split(selection_rules.invert_split, "Inverted")
+
+    def _reset_scan_split(self) -> int:
+        """Restore the split the scan produced, discarding any bulk rule."""
+        if not self._pristine_split:
+            try:
+                self._status_lbl.configure(text="Already showing the scan result.")
+            except Exception:
+                pass
+            return 0
+        restored = 0
+        for idx, (orig, prev) in self._pristine_split.items():
+            if idx >= len(self._groups):
+                continue
+            grp = self._groups[idx]
+            if self._group_is_locked(grp):
+                continue
+            if ([id(r) for r in grp.originals] == [id(r) for r in orig]
+                    and [id(r) for r in grp.previews] == [id(r) for r in prev]):
+                continue
+            grp.originals = list(orig)
+            grp.previews = list(prev)
+            self._reset_group_vars(idx)
+            restored += 1
+        try:
+            self._status_lbl.configure(
+                text=f"Reset to scan result: {restored} group(s) restored.")
+        except Exception:
+            pass
+        self._refresh_page_keep_scroll()
+        return restored
 
     def _on_group_toggle(self, group_idx: int) -> None:
         checked = self._group_vars[group_idx].get()

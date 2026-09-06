@@ -42,6 +42,7 @@ def _publish_master_root(root: tk.Tk) -> None:
             continue
         if not (modname.endswith("test_app")
                 or modname.endswith("test_report_viewer")
+                or modname.endswith("test_bulk_keep_rules")
                 or modname.endswith("test_library")
                 or modname.endswith("test_rotation_detection")
                 or modname.endswith("test_cache_merge")

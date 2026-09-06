@@ -187,6 +187,13 @@ photo_duplicates_removal/
 3. **Compare** — groups images whose hashes are within the similarity threshold.
 4. **Review** — opens the result viewer where you inspect each group, confirm
    correct matches, mark wrong ones, and select which duplicates to trash.
+   The **Keep…** menu in the review toolbar re-picks the copy to keep across
+   every group at once — newest, oldest, largest file, highest resolution, or
+   shortest path — plus *Invert keep / trash* and *Reset to scan result*.
+   These only change what is proposed; nothing moves until you press
+   *Move Duplicates*, and *Reset to scan result* always brings back the
+   scanner's own choice. With **Keep all formats** on, a rule keeps one copy
+   per file format, so a RAW is never traded away for its JPEG.
 5. **Trash** — moves only the selected duplicate files to a `trash/` subfolder
    inside your output folder. Originals are never touched.
 6. **Revert** — every operation is logged; you can restore files at any time
