@@ -188,6 +188,11 @@ class TestSharedIntroDivergingContent:
         target = max(a.stat().st_size, b.stat().st_size)
         _pad_to_size(a, target)
         _pad_to_size(b, target)
+        assert a.stat().st_size == b.stat().st_size, (
+            "the pair must land in the same size bucket, or this test "
+            "would pass without ever reaching the confirmation logic it "
+            "exists to exercise"
+        )
 
         records, groups = _scan(tmp_path)
 
@@ -341,3 +346,100 @@ def test_very_short_same_size_clips_do_not_crash(tmp_path):
     # confident match (there is too little material to have confirmed one).
     if groups:
         assert groups[0].is_ambiguous is True
+
+
+# ── 10. transitivity through byte-identity (a second bug, found reviewing
+# the first fix) ─────────────────────────────────────────────────────────────
+
+class TestByteIdentityTransitivityFix:
+    """A subtler version of TestTransitivityFix's bug, found on a follow-up
+    review of the fix itself rather than the original report.
+
+    A and C are byte-identical copies of the same clip (so they union via
+    exact digest, independent of any perceptual extraction).  C's OWN
+    duration/frame-hash extraction is then made to fail (simulating a file
+    whose digest is fine but whose ffmpeg decode has some independent
+    problem).  D is unrelated content padded to the same size, with its own
+    extraction also failed.  Before this fix, the "both extraction failed"
+    fallback did not know C was already resolved via byte-identity, so it
+    unioned C with D anyway -- pulling an unrelated file into an otherwise
+    CERTAIN group and demoting that group from confirmed to merely
+    ambiguous in the process.
+    """
+
+    def test_byte_identical_member_does_not_bridge_an_unrelated_file(self, tmp_path):
+        a = _make_clip(tmp_path / "A.mp4", "testsrc", duration=2.0)
+        size = a.stat().st_size
+        shutil.copy2(a, tmp_path / "C.mp4")
+        (tmp_path / "D_unrelated.mp4").write_bytes(b"\x00" * size)
+
+        s = _settings()
+        records = collect_videos(tmp_path, set(), s)
+        by_name = {r.path.name: r for r in records}
+        # C is byte-identical to A, but simulate its OWN perceptual
+        # extraction having failed independently of that fact.
+        by_name["C.mp4"]._video_duration = None
+        by_name["C.mp4"]._video_frame_hashes = []
+
+        groups = find_video_duplicates(list(by_name.values()), s)
+
+        assert len(groups) == 1
+        assert _names(groups[0].originals + groups[0].previews) == {"A.mp4", "C.mp4"}
+        assert groups[0].is_ambiguous is False, (
+            "a byte-identical pair must stay confirmed even when one side's "
+            "own perceptual extraction failed, and must not be diluted into "
+            "an ambiguous group by an unrelated third file"
+        )
+
+
+# ── 11. two independent buckets processed in the same call ─────────────────
+
+def test_two_independent_confirmed_pairs_do_not_cross_contaminate(tmp_path):
+    """Two separate (extension, size) buckets, each holding a genuine
+    confirmed pair, processed in one find_video_duplicates call: group_ids
+    must be distinct and members must not leak across buckets."""
+    small_orig = _make_clip(tmp_path / "small_a.mp4", "testsrc", duration=1.0)
+    shutil.copy2(small_orig, tmp_path / "small_b.mp4")
+    big_orig = _make_clip(tmp_path / "big_a.mp4", "testsrc", duration=3.0)
+    shutil.copy2(big_orig, tmp_path / "big_b.mp4")
+    assert small_orig.stat().st_size != big_orig.stat().st_size, (
+        "the two pairs must land in different size buckets for this test "
+        "to be meaningful"
+    )
+
+    records, groups = _scan(tmp_path)
+
+    assert len(records) == 4
+    assert len(groups) == 2
+    assert len({g.group_id for g in groups}) == 2, "group_ids must not collide"
+    member_sets = [_names(g.originals + g.previews) for g in groups]
+    assert {"small_a.mp4", "small_b.mp4"} in member_sets
+    assert {"big_a.mp4", "big_b.mp4"} in member_sets
+    assert all(not g.is_ambiguous for g in groups)
+
+
+# ── 12. the cosmetic thumbnail still works end to end ───────────────────────
+
+def test_video_use_thumb_produces_a_real_nonzero_hash(tmp_path):
+    """video_use_thumb is purely cosmetic now (see find_video_duplicates'
+    docstring) -- confirm it still actually works against a real decoded
+    frame, not just that it doesn't crash."""
+    _make_clip(tmp_path / "clip.mp4", "testsrc", duration=2.0)
+
+    records = collect_videos(tmp_path, set(), _settings(video_use_thumb=True))
+
+    assert len(records) == 1
+    zero = "0" * 16
+    assert str(records[0].phash) != zero, (
+        "a successful real ffmpeg decode must produce a non-zero cosmetic "
+        "thumbnail hash"
+    )
+
+
+def test_video_use_thumb_off_skips_the_cosmetic_extraction(tmp_path):
+    _make_clip(tmp_path / "clip.mp4", "testsrc", duration=2.0)
+
+    records = collect_videos(tmp_path, set(), _settings(video_use_thumb=False))
+
+    assert len(records) == 1
+    assert str(records[0].phash) == "0" * 16

@@ -609,34 +609,26 @@ def test_extract_multi_frame_hashes_short_video_returns_empty():
 
 
 def test_extract_multi_frame_hashes_returns_correct_count():
-    """Returns exactly len(positions) entries when batch extraction succeeds."""
-    from scanner import _extract_video_multi_frame_hashes
+    """Returns exactly len(positions) entries, one individual ffmpeg seek per
+    position, when every seek succeeds.
+
+    This used to try one batched call first (a single ffmpeg process, a
+    `select` filter matching every timestamp in one pass) before falling
+    back to individual seeks. That batch path was removed after it was
+    measured silently returning fewer frames than requested on a real,
+    deterministic test clip (floating-point PTS rounding), which then
+    misaligned every later position -- see
+    _extract_video_multi_frame_hashes' docstring. Individual seeks are the
+    only path now: this test exercises exactly len(positions) subprocess
+    calls, one per requested frame."""
+    from scanner import _extract_video_multi_frame_hashes, _CONTENT_FRAME_POSITIONS
     from PIL import Image as _PIL
 
-    # Return a small valid PNG image for every subprocess call
     import io as _io
     img = _PIL.new("RGB", (32, 32), (128, 64, 32))
     buf = _io.BytesIO()
     img.save(buf, format="PNG")
     png_bytes = buf.getvalue()
-
-    # Simulate ffmpeg returning 5 concatenated PNG images
-    fake_result = MagicMock()
-    fake_result.returncode = 0
-    fake_result.stdout = png_bytes * 5  # 5 copies of the same PNG
-
-    with patch("subprocess.run", return_value=fake_result):
-        result = _extract_video_multi_frame_hashes(Path("clip.mp4"), duration=10.0)
-
-    # Should have extracted 5 non-empty hash strings
-    assert len(result) == 5
-    assert all(isinstance(h, str) for h in result)
-    assert all(h != "" for h in result)
-
-
-def test_extract_multi_frame_hashes_fallback_on_empty_stdout():
-    """When batch ffmpeg returns no bytes, fallback path is tried for each frame."""
-    from scanner import _extract_video_multi_frame_hashes
 
     call_count = [0]
 
@@ -644,16 +636,65 @@ def test_extract_multi_frame_hashes_fallback_on_empty_stdout():
         call_count[0] += 1
         r = MagicMock()
         r.returncode = 0
-        r.stdout = b""  # empty stdout triggers fallback on first call
+        r.stdout = png_bytes
         return r
 
     with patch("subprocess.run", side_effect=_fake_run):
         result = _extract_video_multi_frame_hashes(Path("clip.mp4"), duration=10.0)
 
-    # Batch call + 5 fallback calls = 6 total
-    assert call_count[0] >= 1
-    # All entries are empty strings (no valid PNG data)
+    assert call_count[0] == len(_CONTENT_FRAME_POSITIONS)
+    assert len(result) == 5
+    assert all(isinstance(h, str) for h in result)
+    assert all(h != "" for h in result)
+
+
+def test_extract_multi_frame_hashes_all_seeks_fail_returns_empty_strings():
+    """When every individual seek returns no bytes, the result is 5 empty
+    strings, not a crash -- the caller treats this the same as a failed
+    extraction (see find_video_duplicates' both-failed ambiguous fallback)."""
+    from scanner import _extract_video_multi_frame_hashes, _CONTENT_FRAME_POSITIONS
+
+    call_count = [0]
+
+    def _fake_run(args, **kwargs):
+        call_count[0] += 1
+        r = MagicMock()
+        r.returncode = 0
+        r.stdout = b""  # empty stdout -- nothing decodable
+        return r
+
+    with patch("subprocess.run", side_effect=_fake_run):
+        result = _extract_video_multi_frame_hashes(Path("clip.mp4"), duration=10.0)
+
+    assert call_count[0] == len(_CONTENT_FRAME_POSITIONS)
     assert all(h == "" for h in result)
+
+
+def test_extract_multi_frame_hashes_stops_between_seeks():
+    """Individual per-frame seeks now run on every cache-miss file (not just
+    as a rare fallback), so Stop must still be checked between them --
+    otherwise pressing Stop mid-scan would have no effect until all 5
+    sequential ffmpeg calls finished."""
+    from scanner import _extract_video_multi_frame_hashes
+
+    call_count = [0]
+    stop_flag = [False]
+
+    def _fake_run(args, **kwargs):
+        call_count[0] += 1
+        if call_count[0] == 2:
+            stop_flag[0] = True  # simulate Stop being pressed mid-extraction
+        r = MagicMock()
+        r.returncode = 0
+        r.stdout = b""
+        return r
+
+    with patch("subprocess.run", side_effect=_fake_run):
+        result = _extract_video_multi_frame_hashes(
+            Path("clip.mp4"), duration=10.0, stop_flag=stop_flag)
+
+    assert call_count[0] == 2, "must not run further seeks once Stop is set"
+    assert result == ["", "", "", "", ""], "padded to the requested length regardless"
 
 
 def test_collect_videos_content_fields_attached_to_records(tmp_path):

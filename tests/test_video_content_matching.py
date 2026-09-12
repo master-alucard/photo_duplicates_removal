@@ -333,3 +333,19 @@ def test_failed_extraction_pair_bridging_a_confirmed_pair_stays_separate():
     names = {m.path.name for m in groups[0].originals + groups[0].previews}
     assert names == {"a.mp4", "b.mp4"}
     assert groups[0].is_ambiguous is False
+
+
+def test_content_confirms_across_different_sizes_when_size_match_is_off():
+    """video_match_size=False is a still-supported, still-visible setting --
+    distinct from the removed video_match_content pass. With it off, the
+    bucket key drops size entirely, so two same-format videos of DIFFERENT
+    sizes land in one bucket and can be confirmed via content, same as any
+    other same-bucket pair."""
+    h = _matching_frames(seed=33)
+    recs = [
+        _video_rec("a.mp4", 1000, duration=10.0, frame_hashes=h),
+        _video_rec("b.mp4", 2000, duration=10.0, frame_hashes=h),
+    ]
+    groups = find_video_duplicates(recs, _s(video_match_size=False))
+    assert len(groups) == 1
+    assert groups[0].is_ambiguous is False

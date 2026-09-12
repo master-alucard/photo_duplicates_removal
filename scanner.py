@@ -2383,6 +2383,7 @@ def _extract_video_multi_frame_hashes(
     path: Path,
     duration: float,
     positions: "tuple[float, ...]" = _CONTENT_FRAME_POSITIONS,
+    stop_flag: "Optional[list[bool]]" = None,
 ) -> "list[str]":
     """Extract pHashes for multiple frames sampled across *path*'s timeline.
 
@@ -2420,6 +2421,13 @@ def _extract_video_multi_frame_hashes(
     imagehash.phash on a 32x32 input still returns a 64-bit hash (8x8 DCT
     output) but benefits from the richer input resolution.
 
+    Checks *stop_flag* between each seek and returns whatever was gathered so
+    far (padded to ``len(positions)`` with empty strings) the moment it is
+    set.  This now runs on every cache-miss file rather than only as a rare
+    fallback, so five sequential ffmpeg spawns are the common case, not the
+    exception; without this check Stop would have no effect until all five
+    finished.
+
     Returns ``[]`` if *duration* is too short to sample meaningfully (< 0.5 s).
     """
     import io as _io
@@ -2433,6 +2441,8 @@ def _extract_video_multi_frame_hashes(
 
     result: list[str] = []
     for frac in positions:
+        if stop_flag and stop_flag[0]:
+            break
         seek_s = duration * frac
         ph_str = ""
         try:
@@ -2457,6 +2467,8 @@ def _extract_video_multi_frame_hashes(
             pass
         result.append(ph_str)
 
+    while len(result) < len(positions):
+        result.append("")
     return result
 
 
@@ -2473,6 +2485,16 @@ def _video_content_match(
        of each other (strong guard against false positives from shared intro frames).
     2. At least ``_CONTENT_MATCH_RATIO`` of the paired frame-hash positions must have
        Hamming distance <= ``_CONTENT_FRAME_HAMMING_THR``.
+
+    The ratio in (2) is computed over ``valid`` pairs only (both sides
+    non-empty at that position), not over all 5 requested positions. This
+    means a partial extraction -- one or two positions came back empty --
+    makes the bar effectively stricter, not more lenient: 4 of 5 valid
+    positions need all 4 to match (100%) to clear 0.8, where 5 of 5 needs
+    only 4.  That is intentional, not a rounding artefact to fix: fewer
+    valid samples is inherently less confident evidence, so demanding a
+    higher matching FRACTION of what little is available is the
+    conservative direction to err in, not the lenient one.
     """
     if not dur_a or not dur_b:
         return False
@@ -2717,7 +2739,8 @@ def collect_videos(
                 if stop_flag and stop_flag[0]:
                     return
                 if dur is not None:
-                    fhashes = _extract_video_multi_frame_hashes(slot.path, dur)
+                    fhashes = _extract_video_multi_frame_hashes(
+                        slot.path, dur, stop_flag=stop_flag)
             except Exception:
                 ph = _zero
 
@@ -2914,6 +2937,19 @@ def find_video_duplicates(
         for i, rep_i in clone_map.items():
             _union(i, rep_i)
 
+        # A member reached here is "certain" the moment it takes part in a
+        # byte-identical union, even if its OWN perceptual extraction failed
+        # (both fields are tracked independently -- digest identity says
+        # nothing about whether frame/duration extraction happened to
+        # succeed for that specific file).  This matters below: such a
+        # member must never ALSO enter the weak "both extraction failed"
+        # fallback, or an unrelated third file could ride into its already-
+        # certain group through exactly the failed-extraction side -- the
+        # same transitivity bug this design otherwise fixes, reappearing
+        # through the one path (digest-certain member is content-invalid)
+        # this valid[]-only check does not see.
+        certain_indices = set(clone_map.keys()) | set(clone_map.values())
+
         # ── 2. perceptual confirmation for same-size pairs not already
         # digest-linked, plus the both-failed circumstantial fallback.
         valid = [_has_valid_content(m) for m in members]
@@ -2928,15 +2964,18 @@ def find_video_duplicates(
                     dur_j, fh_j = _content_fields(members[j])
                     if _video_content_match(fh_i, fh_j, dur_i, dur_j):
                         _union(i, j)
-                elif not valid[i] and not valid[j]:
-                    # Neither side could be confirmed. Same extension+size is
-                    # real circumstantial evidence on its own -- surface it,
-                    # but flag it, rather than silently dropping the pair or
+                elif (not valid[i] and not valid[j]
+                      and i not in certain_indices and j not in certain_indices):
+                    # Neither side could be confirmed, and neither is already
+                    # resolved via byte identity. Same extension+size is real
+                    # circumstantial evidence on its own -- surface it, but
+                    # flag it, rather than silently dropping the pair or
                     # (the previous bug) letting it bridge confirmed members
                     # that never actually matched each other.
                     _union(i, j)
                     ambiguous_pairs.add((i, j))
-                # else: one confirmed, one failed -- never union directly.
+                # else: one confirmed (or already digest-certain), one
+                # failed -- never union directly.
 
         buckets: dict[int, list[int]] = defaultdict(list)
         for i in range(n):
