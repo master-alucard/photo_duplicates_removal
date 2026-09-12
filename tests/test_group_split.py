@@ -567,85 +567,100 @@ class TestSameFormatSameDimKeepBoth(unittest.TestCase):
 
 class TestVideoZeroHashFix(unittest.TestCase):
     """
-    Videos whose thumbnail extraction failed (zero pHash) must still be detected
-    as duplicates of same-size videos that have valid thumbnails.
+    Historical note: v1.1.23 fixed a bug where a same-size video whose
+    thumbnail extraction failed (zero pHash) was silently excluded from a
+    group with a video that had a valid thumbnail, because the single-frame
+    pHash comparison rejected the zero hash outright.
 
-    Root cause (v1.1.23): find_video_duplicates set has_thumbs=True when ANY
-    member had a non-zero thumbnail.  Zero-hash members were then compared
-    against real hashes and failed (distance ~32 >> threshold 8), so they were
-    silently excluded from the group.
+    That whole comparison mechanism is gone (2026-09): find_video_duplicates
+    no longer reads `.phash` for grouping decisions at all -- a fixed single
+    frame at a hardcoded offset turned out to be exactly the false-positive
+    source behind a separate, later bug report ("combines unrelated videos"),
+    reproduced with real ffmpeg-generated test clips (see
+    tests/test_real_video_duplicates.py).  Matching now goes through the
+    ``_video_duration`` / ``_video_frame_hashes`` attributes collect_videos
+    attaches (a multi-frame + duration signal, or exact byte content), never
+    the cosmetic single-frame ``.phash``.
 
-    Fix: when comparing thumbnails, a zero hash on either side is treated as
-    "thumbnail unknown" — the pair is grouped by size alone.
+    A deliberate, related design decision this class used to test the
+    opposite of: a video with usable content data and a same-size video with
+    none no longer group.  The old fix's goal (don't miss a real duplicate
+    just because one side's thumbnail failed) is superseded by a stricter
+    one -- a file whose extraction failed only unions with OTHER
+    extraction-failures in its bucket, never directly with a confirmed file
+    -- because the old "either side zero -> union" rule is also exactly what
+    let ONE failed-extraction file transitively bridge together every other
+    file in a same-size bucket regardless of whether those files matched
+    each other.  See tests/test_video_content_matching.py's
+    test_one_confirmed_one_failed_never_bridges and
+    test_failed_extraction_pair_bridging_a_confirmed_pair_stays_separate for
+    the current, superseding regression coverage of this exact concern.
     """
 
-    _ZERO = "0" * 16                  # hash for failed thumbnail extraction
-    _REAL = "f0f0f0f0f0f0f0f0"       # a valid non-zero thumbnail hash
     _SIZE = 500_000_000               # 500 MB — any consistent value
 
-    def _video(self, phash_hex: str, size: int = _SIZE, mtime: float = 0.0) -> ImageRecord:
-        return ImageRecord(
-            path=Path(f"/videos/{phash_hex[:8]}.mp4"),
+    def _video(self, path_stem: str, size: int = _SIZE, mtime: float = 0.0,
+              duration=None, frame_hashes=None) -> ImageRecord:
+        rec = ImageRecord(
+            path=Path(f"/videos/{path_stem}.mp4"),
             width=0, height=0,
             file_size=size,
-            phash=imagehash.hex_to_hash(phash_hex),
-            dhash=imagehash.hex_to_hash(self._ZERO),
+            phash=imagehash.hex_to_hash("0" * 16),
+            dhash=imagehash.hex_to_hash("0" * 16),
             mtime=mtime,
             brightness=128.0,
             histogram=[],
             is_video=True,
         )
+        rec._video_duration = duration              # type: ignore[attr-defined]
+        rec._video_frame_hashes = frame_hashes or [] # type: ignore[attr-defined]
+        return rec
 
     def _settings(self) -> Settings:
         s = Settings()
         s.video_use_thumb = True
         return s
 
-    def test_zero_hash_video_grouped_with_valid_thumbnail(self):
-        """
-        A same-size video with a zero hash (thumbnail failed) must be detected
-        as a duplicate of a video that has a valid thumbnail.
-        """
-        video_ok   = self._video(self._REAL, mtime=1000.0)   # valid thumbnail
-        video_fail = self._video(self._ZERO, mtime=2000.0)   # failed thumbnail
+    def test_confirmed_and_unconfirmed_same_size_video_no_longer_group(self):
+        """The old fix's exact scenario now produces the opposite result,
+        deliberately -- see the class docstring."""
+        video_ok = self._video("ok", mtime=1000.0, duration=10.0,
+                               frame_hashes=["abcd1234abcd1234"] * 5)
+        video_fail = self._video("fail", mtime=2000.0)  # no content data at all
 
         groups = find_video_duplicates([video_ok, video_fail], self._settings())
 
-        self.assertEqual(len(groups), 1, "Same-size videos must form one group")
-        g = groups[0]
-        self.assertEqual(len(g.originals), 1)
-        self.assertEqual(len(g.previews), 1)
-        # Oldest (smallest mtime) is kept as the original
-        self.assertEqual(g.originals[0].mtime, 1000.0)
+        self.assertEqual(groups, [],
+                         "one confirmed + one unconfirmed video must not group")
 
-    def test_two_valid_thumbnails_still_compared_by_phash(self):
-        """
-        Two same-size videos with different valid thumbnails (distance > 8) must
-        NOT be grouped — the fix must not disable thumbnail comparison entirely.
-        """
-        hash_a = "f0f0f0f0f0f0f0f0"
-        hash_b = "0f0f0f0f0f0f0f0f"   # 32 bits differ from hash_a → distance 32 >> 8
-        video_a = self._video(hash_a)
-        video_b = self._video(hash_b)
+    def test_two_content_confirmed_videos_still_require_a_real_match(self):
+        """Two same-size videos with genuinely different content must NOT be
+        grouped -- the multi-frame signal must still discriminate, not just
+        rubber-stamp every same-size pair."""
+        video_a = self._video("a", duration=10.0, frame_hashes=["abcd1234abcd1234"] * 5)
+        video_b = self._video("b", duration=10.0, frame_hashes=["ffff0000ffff0000"] * 5)
 
         groups = find_video_duplicates([video_a, video_b], self._settings())
 
         self.assertEqual(
             len(groups), 0,
-            "Same-size videos with very different thumbnails must not be grouped",
+            "same-size videos with clearly different content must not be grouped",
         )
 
-    def test_two_zero_hash_videos_grouped_by_size(self):
-        """
-        Two same-size videos with zero hashes (both thumbnails failed) must be
-        grouped — fallback to size-only comparison (existing behaviour, unchanged).
-        """
-        video_a = self._video(self._ZERO, mtime=1000.0)
-        video_b = self._video(self._ZERO, mtime=2000.0)
+    def test_two_extraction_failures_grouped_by_size_ambiguously(self):
+        """Two same-size videos with no usable content data at all (both
+        thumbnail and multi-frame extraction failed) are still grouped as a
+        circumstantial, ambiguous match -- same size + format is real
+        evidence, just unconfirmed.  Unchanged in spirit from the original
+        fallback behaviour, now driven by the same content-field check
+        instead of a phash value of exactly zero."""
+        video_a = self._video("a", mtime=1000.0)
+        video_b = self._video("b", mtime=2000.0)
 
         groups = find_video_duplicates([video_a, video_b], self._settings())
 
-        self.assertEqual(len(groups), 1, "Same-size zero-hash videos must be grouped by size")
+        self.assertEqual(len(groups), 1, "same-size, both-unconfirmed videos must still group")
+        self.assertTrue(groups[0].is_ambiguous)
 
 
 class TestGroup24BurstShotChainFix(unittest.TestCase):

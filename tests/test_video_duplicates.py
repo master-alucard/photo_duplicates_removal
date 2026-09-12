@@ -1,7 +1,11 @@
 """Tests for video duplicate detection (issue #300).
 
-Covers the Compare Conditions feature: format match + size match.  Uses synthetic
-``ImageRecord`` instances so no real video files / ffmpeg are needed.
+Covers the Compare Conditions feature: format match + size match, and the
+ambiguous-vs-confirmed classification within a same-size bucket.  Uses
+synthetic ``ImageRecord`` instances so no real video files / ffmpeg are
+needed -- see tests/test_video_content_matching.py for the multi-frame
+content-confirmation logic in more depth, and
+tests/test_real_video_duplicates.py for real-ffmpeg fixtures.
 """
 from __future__ import annotations
 
@@ -160,21 +164,6 @@ def test_size_only_group_marked_ambiguous_when_thumb_disabled():
     assert groups[0].is_ambiguous is True
 
 
-def _video_rec_with_hash(path: str, size: int, hash_val: imagehash.ImageHash,
-                         mtime: float = 0.0) -> ImageRecord:
-    return ImageRecord(
-        path=Path(path),
-        width=0, height=0,
-        file_size=size,
-        phash=hash_val,
-        dhash=_zero_hash(),
-        mtime=mtime,
-        brightness=128.0,
-        histogram=[],
-        is_video=True,
-    )
-
-
 def _nonzero_hash_video() -> imagehash.ImageHash:
     arr = np.zeros((8, 8), dtype=bool)
     arr[0, 0] = True
@@ -182,28 +171,50 @@ def _nonzero_hash_video() -> imagehash.ImageHash:
 
 
 def test_visually_confirmed_group_not_ambiguous():
-    """A group where both thumbnails are non-zero and similar must NOT be ambiguous."""
+    """A same-size pair confirmed via the multi-frame content signal must NOT
+    be ambiguous.
+
+    Grouping decisions no longer read .phash at all (see
+    scanner.find_video_duplicates' docstring for why the single fixed-frame
+    check was removed) -- confirmation goes through the
+    _video_duration / _video_frame_hashes attributes collect_videos attaches.
+    video_use_thumb only controls a cosmetic display thumbnail now and has no
+    bearing on this.
+    """
     s = Settings(video_match_format=True, video_match_size=True,
-                 video_use_thumb=True)
-    h = _nonzero_hash_video()
+                 video_use_thumb=False)
+    h = str(_nonzero_hash_video())
     recs = [
-        _video_rec_with_hash("a.mp4", 1024, h),
-        _video_rec_with_hash("b.mp4", 1024, h),
+        _video_rec("a.mp4", 1024),
+        _video_rec("b.mp4", 1024),
     ]
+    recs[0]._video_duration = recs[1]._video_duration = 10.0
+    recs[0]._video_frame_hashes = recs[1]._video_frame_hashes = [h] * 5
     groups = find_video_duplicates(recs, s)
     assert len(groups) == 1
     assert groups[0].is_ambiguous is False
 
 
-def test_mixed_thumb_group_marked_ambiguous():
-    """If one video in a bucket has a zero hash, the group must be ambiguous."""
+def test_one_confirmed_one_unconfirmed_does_not_group():
+    """If one video in a same-size bucket has usable content data and the
+    other does not, they must NOT be merged into one group at all.
+
+    This replaces the old expectation that such a pair still gets grouped
+    (marked ambiguous) purely on extraction failure: that was the exact
+    transitivity bug that let one broken file drag unrelated same-size files
+    into one "duplicate" group.  With no positive evidence connecting them,
+    the correct result is no group -- see
+    tests/test_video_content_matching.py's
+    test_one_confirmed_one_failed_never_bridges for the case with a real
+    content mismatch made explicit.
+    """
     s = Settings(video_match_format=True, video_match_size=True,
-                 video_use_thumb=True)
-    h = _nonzero_hash_video()
-    recs = [
-        _video_rec_with_hash("a.mp4", 1024, h),            # good thumb
-        _video_rec("b.mp4", 1024),                          # zero hash (failed)
-    ]
-    groups = find_video_duplicates(recs, s)
-    assert len(groups) == 1
-    assert groups[0].is_ambiguous is True
+                 video_use_thumb=False)
+    h = str(_nonzero_hash_video())
+    confirmed = _video_rec("a.mp4", 1024)
+    confirmed._video_duration = 10.0
+    confirmed._video_frame_hashes = [h] * 5
+    failed = _video_rec("b.mp4", 1024)  # no _video_duration / _video_frame_hashes set
+
+    groups = find_video_duplicates([confirmed, failed], s)
+    assert groups == []

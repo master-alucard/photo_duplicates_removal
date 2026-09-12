@@ -1,14 +1,19 @@
 """
-tests/test_video_content_matching.py -- Tests for content-based video duplicate
-detection (multi-frame pHash + duration proximity).
+tests/test_video_content_matching.py -- Tests for the multi-frame content
+check used to confirm same-size video duplicates.
 
-All tests use synthetic data; no real video files or ffmpeg calls needed.
+All tests use synthetic data; no real video files or ffmpeg calls are needed
+here (see tests/test_real_video_duplicates.py for the real-ffmpeg fixtures
+that exercise the extraction path itself).
+
 Covers:
-  - _video_content_match() predicate
-  - find_video_duplicates() Pass B (content mode)
+  - _video_content_match() predicate in isolation
+  - find_video_duplicates() confirming same-(extension,size) pairs via content
   - False-positive guards (duration gate, frame mismatch)
-  - Settings interactions (format, size, content flags)
-  - Pass A + Pass B no double-grouping
+  - The deliberate scope limit: different-size videos are never compared,
+    even when their content would otherwise match (see scanner.py's
+    find_video_duplicates docstring for why the old size-agnostic pass that
+    used to do this was removed)
 """
 from __future__ import annotations
 
@@ -46,8 +51,8 @@ def _video_rec(
     path: str,
     size: int,
     mtime: float = 0.0,
-    duration: float | None = None,
-    frame_hashes: list[str] | None = None,
+    duration: "float | None" = None,
+    frame_hashes: "list[str] | None" = None,
 ) -> ImageRecord:
     rec = ImageRecord(
         path=Path(path), width=0, height=0, file_size=size,
@@ -59,26 +64,31 @@ def _video_rec(
     return rec
 
 
-def _matching_frames(seed: int = 42) -> list[str]:
+def _matching_frames(seed: int = 42) -> "list[str]":
     """5 identical hashes -- simulates same-content pair."""
     h = _phash_str(seed)
     return [h] * 5
 
 
-def _different_frames(base_seed: int = 42) -> list[str]:
+def _different_frames(base_seed: int = 42) -> "list[str]":
     """5 hashes with high pairwise distances -- different content."""
     return [_phash_str(base_seed + i * 100) for i in range(5)]
 
 
 def _s(**kw) -> Settings:
-    """Default settings for content-only matching."""
-    d = dict(video_match_format=False, video_match_size=False,
-             video_match_content=True, video_use_thumb=False)
+    """Default settings: same-size, same-format bucketing (the only mode
+    find_video_duplicates supports now), no cosmetic thumbnail extraction."""
+    d = dict(video_match_format=True, video_match_size=True,
+             video_use_thumb=False)
     d.update(kw)
     return Settings(**d)
 
 
 # ── _video_content_match unit tests ──────────────────────────────────────────
+# These test the predicate directly; it is unchanged in isolation, only its
+# role changed (confirmation within an already-size-matched bucket, instead
+# of discovering matches across an entire library from scratch) -- see the
+# _CONTENT_MATCH_RATIO module constant's comment in scanner.py.
 
 def test_vcm_identical_same_duration():
     h = _matching_frames()
@@ -116,7 +126,7 @@ def test_vcm_different_content_no_match():
 
 
 def test_vcm_mostly_matching_frames():
-    """4/5 matching frames (80%) satisfies the 60% threshold."""
+    """4/5 matching frames (80%) meets the current 0.8 ratio exactly."""
     base = _matching_frames(seed=7)
     modified = list(base)
     modified[-1] = _phash_str(999)
@@ -124,6 +134,23 @@ def test_vcm_mostly_matching_frames():
     if dist > _CONTENT_FRAME_HAMMING_THR:
         # Only assert if the replacement hash is genuinely far enough
         assert _video_content_match(base, modified, 10.0, 10.0) is True
+
+
+def test_vcm_three_of_five_no_longer_matches():
+    """3/5 (60%) used to satisfy the old ratio; it must NOT satisfy the
+    current 0.8 bar, which was raised specifically because this predicate now
+    only has to confirm a match inside an already-size-matched bucket rather
+    than discover one from scratch across an entire library -- a borderline
+    60% inside a size-matched bucket is more likely two unrelated same-size
+    files sharing a couple of generic frames than genuine signal loss."""
+    base = _matching_frames(seed=23)
+    modified = list(base)
+    modified[-1] = _phash_str(1001)
+    modified[-2] = _phash_str(1002)
+    d1 = imagehash.hex_to_hash(base[-1]) - imagehash.hex_to_hash(modified[-1])
+    d2 = imagehash.hex_to_hash(base[-2]) - imagehash.hex_to_hash(modified[-2])
+    if d1 > _CONTENT_FRAME_HAMMING_THR and d2 > _CONTENT_FRAME_HAMMING_THR:
+        assert _video_content_match(base, modified, 10.0, 10.0) is False
 
 
 def test_vcm_single_shared_intro_frame_no_match():
@@ -139,120 +166,105 @@ def test_vcm_single_shared_intro_frame_no_match():
         assert _video_content_match(ha, hb, 10.0, 10.0) is False
 
 
-# ── find_video_duplicates content mode tests ─────────────────────────────────
+# ── find_video_duplicates: content confirmation within a same-size bucket ───
 
-def test_content_dup_different_size_groups():
-    """Two same-content videos with different byte sizes MUST group (the core bug fix)."""
+def test_content_confirms_same_size_pair():
+    """Same size, same format, matching content -> grouped and not ambiguous."""
+    h = _matching_frames(seed=3)
+    recs = [
+        _video_rec("a.mp4", 1024, duration=10.0, frame_hashes=h),
+        _video_rec("b.mp4", 1024, duration=10.0, frame_hashes=h),
+    ]
+    groups = find_video_duplicates(recs, _s())
+    assert len(groups) == 1
+    assert len(groups[0].originals + groups[0].previews) == 2
+    assert groups[0].is_ambiguous is False
+
+
+def test_different_size_never_compared_even_with_matching_content():
+    """The deliberate scope limit: content that would match is irrelevant
+    once the sizes differ.  This is the behaviour the old size-agnostic pass
+    provided and the redesign intentionally removed -- see the user-facing
+    rationale in find_video_duplicates' docstring."""
     h = _matching_frames(seed=3)
     recs = [
         _video_rec("a.mp4", 1024, duration=10.0, frame_hashes=h),
         _video_rec("b.mp4", 2048, duration=10.0, frame_hashes=h),  # different size
     ]
-    groups = find_video_duplicates(recs, _s())
-    assert len(groups) == 1
-    assert len(groups[0].originals + groups[0].previews) == 2
+    assert find_video_duplicates(recs, _s()) == []
 
 
-def test_content_dup_not_ambiguous():
-    """Content-matched groups (multi-frame + duration) must NOT be is_ambiguous."""
-    h = _matching_frames(seed=5)
-    recs = [
-        _video_rec("a.mp4", 1000, duration=12.0, frame_hashes=h),
-        _video_rec("b.mp4", 3000, duration=12.0, frame_hashes=h),
-    ]
-    groups = find_video_duplicates(recs, _s())
-    assert len(groups) == 1
-    assert groups[0].is_ambiguous is False
-
-
-def test_unrelated_videos_no_group():
-    """Three unrelated videos (different frames, different durations) must not group."""
+def test_unrelated_same_size_videos_no_group():
+    """Two same-size videos with genuinely different content must not group."""
     recs = [
         _video_rec("a.mp4", 1000, duration=12.0, frame_hashes=_different_frames(1)),
-        _video_rec("b.mp4", 2000, duration=12.0, frame_hashes=_different_frames(200)),
-        _video_rec("c.mp4", 3000, duration=90.0, frame_hashes=_different_frames(400)),
+        _video_rec("b.mp4", 1000, duration=12.0, frame_hashes=_different_frames(200)),
     ]
     assert find_video_duplicates(recs, _s()) == []
 
 
-def test_duration_gate_prevents_false_positive():
-    """13 s vs 12 s = 8.3% diff -- must not group even if all frame hashes match."""
+def test_duration_gate_prevents_false_positive_within_a_bucket():
+    """Same size and identical frame hashes, but durations 8.3% apart --
+    must not group even though every sampled frame matches (e.g. a short
+    loop repeated to pad two clips to the same byte size)."""
     h = _matching_frames(seed=9)
     recs = [
         _video_rec("a.mp4", 1000, duration=13.0, frame_hashes=h),
-        _video_rec("b.mp4", 2000, duration=12.0, frame_hashes=h),
+        _video_rec("b.mp4", 1000, duration=12.0, frame_hashes=h),
     ]
     assert find_video_duplicates(recs, _s()) == []
 
 
-def test_content_disabled_no_group():
-    """With video_match_content=False, different-size videos must not group."""
-    h = _matching_frames(seed=11)
-    recs = [
-        _video_rec("a.mp4", 1024, duration=10.0, frame_hashes=h),
-        _video_rec("b.mp4", 2048, duration=10.0, frame_hashes=h),
-    ]
-    s = _s(video_match_content=False, video_match_size=False, video_match_format=False)
-    assert find_video_duplicates(recs, s) == []
-
-
-def test_format_restriction_in_content_pass():
-    """When video_match_format=True, .mp4 vs .mov must NOT group in content pass."""
+def test_format_restriction_applies_to_content_confirmation_too():
+    """Same size, matching content, but video_match_format=True and
+    different extensions -- must not group; format and size are independent
+    gates applied together, not just size."""
     h = _matching_frames(seed=13)
     recs = [
         _video_rec("a.mp4", 1000, duration=10.0, frame_hashes=h),
-        _video_rec("b.mov", 2000, duration=10.0, frame_hashes=h),
+        _video_rec("b.mov", 1000, duration=10.0, frame_hashes=h),
     ]
     assert find_video_duplicates(recs, _s(video_match_format=True)) == []
 
 
-def test_format_off_cross_container_match():
-    """When video_match_format=False, .mp4 and .mov with same content group."""
+def test_format_off_still_requires_matching_size():
+    """With video_match_format=False, different containers of the same size
+    and content DO group (format is no longer required), but this never
+    reaches across different sizes -- video_match_size is a separate, still
+    -enforced gate."""
     h = _matching_frames(seed=15)
     recs = [
         _video_rec("a.mp4", 1000, duration=10.0, frame_hashes=h),
-        _video_rec("b.mov", 2000, duration=10.0, frame_hashes=h),
+        _video_rec("b.mov", 1000, duration=10.0, frame_hashes=h),
     ]
     groups = find_video_duplicates(recs, _s(video_match_format=False))
     assert len(groups) == 1
-
-
-def test_no_double_grouping_with_pass_a():
-    """Records caught by Pass A (exact size) must not also appear in Pass B."""
-    h = _matching_frames(seed=17)
-    recs = [
-        _video_rec("a.mp4", 1024, duration=10.0, frame_hashes=h),
-        _video_rec("b.mp4", 1024, duration=10.0, frame_hashes=h),
-    ]
-    s = Settings(video_match_format=True, video_match_size=True,
-                 video_match_content=True, video_use_thumb=False)
-    groups = find_video_duplicates(recs, s)
-    assert len(groups) == 1
+    assert groups[0].is_ambiguous is False
 
 
 def test_three_videos_two_dups_one_unrelated():
-    """Only the duplicate pair groups; the unrelated third video is not included."""
+    """Only the same-size duplicate pair groups; a third, differently-sized
+    unrelated video is not swept in (it is not even in the same bucket)."""
     dup = _matching_frames(seed=19)
     other = _different_frames(500)
     recs = [
         _video_rec("a.mp4", 1000, duration=10.0, frame_hashes=dup),
-        _video_rec("b.mp4", 2000, duration=10.0, frame_hashes=dup),
+        _video_rec("b.mp4", 1000, duration=10.0, frame_hashes=dup),
         _video_rec("c.mp4", 3000, duration=10.0, frame_hashes=other),
     ]
     groups = find_video_duplicates(recs, _s())
     assert len(groups) == 1
     names = {m.path.name for m in groups[0].originals + groups[0].previews}
-    assert "a.mp4" in names
-    assert "b.mp4" in names
-    assert "c.mp4" not in names
+    assert names == {"a.mp4", "b.mp4"}
 
 
 def test_oldest_mtime_is_original():
-    """The record with the smallest mtime is the original in a content group."""
+    """The record with the smallest mtime is the original in a content-
+    confirmed group."""
     h = _matching_frames(seed=21)
     recs = [
         _video_rec("newer.mp4", 1000, mtime=100.0, duration=10.0, frame_hashes=h),
-        _video_rec("older.mp4", 2000, mtime=50.0,  duration=10.0, frame_hashes=h),
+        _video_rec("older.mp4", 1000, mtime=50.0,  duration=10.0, frame_hashes=h),
     ]
     groups = find_video_duplicates(recs, _s())
     assert len(groups) == 1
@@ -260,24 +272,64 @@ def test_oldest_mtime_is_original():
 
 
 def test_missing_content_fields_no_crash():
-    """Records without _video_duration / _video_frame_hashes attrs must not crash."""
+    """Records without _video_duration / _video_frame_hashes attrs (as if
+    collect_videos never attached them) must not crash, and are treated as
+    extraction failures -- grouped only via the same-size+format ambiguous
+    fallback, never silently confirmed."""
     recs = [
         ImageRecord(path=Path("a.mp4"), width=0, height=0, file_size=1000,
                     phash=_zero_hash(), dhash=_zero_hash(), mtime=0.0,
                     brightness=128.0, histogram=[], is_video=True),
-        ImageRecord(path=Path("b.mp4"), width=0, height=0, file_size=2000,
+        ImageRecord(path=Path("b.mp4"), width=0, height=0, file_size=1000,
                     phash=_zero_hash(), dhash=_zero_hash(), mtime=0.0,
                     brightness=128.0, histogram=[], is_video=True),
     ]
-    s = Settings(video_match_format=False, video_match_size=False,
-                 video_match_content=True, video_use_thumb=False)
-    assert isinstance(find_video_duplicates(recs, s), list)
+    groups = find_video_duplicates(recs, _s())
+    assert isinstance(groups, list)
+    assert len(groups) == 1
+    assert groups[0].is_ambiguous is True
 
 
-def test_very_short_video_empty_hashes_no_group():
-    """Videos with duration < 0.5 s have empty frame_hashes; must not crash or group."""
+def test_very_short_same_size_videos_are_ambiguous_not_confirmed():
+    """Videos with duration < 0.5 s have empty frame_hashes (too little
+    material to fingerprint) -- with the same size, this must not crash and
+    must not be silently confirmed; it falls to the same-size ambiguous
+    fallback like any other pair with no usable content signal."""
     recs = [
         _video_rec("short1.mp4", 500, duration=0.3, frame_hashes=[]),
-        _video_rec("short2.mp4", 600, duration=0.3, frame_hashes=[]),
+        _video_rec("short2.mp4", 500, duration=0.3, frame_hashes=[]),
     ]
-    assert find_video_duplicates(recs, _s()) == []
+    groups = find_video_duplicates(recs, _s())
+    assert len(groups) == 1
+    assert groups[0].is_ambiguous is True
+
+
+def test_one_confirmed_one_failed_never_bridges():
+    """The core transitivity fix: a same-size file whose content could not
+    be confirmed must not force-union with a file whose content is known and
+    simply does not match anyone.  Neither side has positive evidence
+    connecting them, so no group forms at all (not even an ambiguous one) --
+    unlike the old behaviour, which merged them regardless."""
+    valid = _video_rec("valid.mp4", 1000, duration=10.0,
+                       frame_hashes=_matching_frames(seed=30))
+    failed = _video_rec("failed.mp4", 1000, duration=None, frame_hashes=[])
+    assert find_video_duplicates([valid, failed], _s()) == []
+
+
+def test_failed_extraction_pair_bridging_a_confirmed_pair_stays_separate():
+    """Three same-size files: two confirmed duplicates of each other, and a
+    third whose extraction failed.  The failed file must not pull the
+    confirmed pair into an ambiguous group, and must not form its own group
+    either (a single failed-extraction file has nothing to be ambiguous
+    WITH)."""
+    h = _matching_frames(seed=31)
+    a = _video_rec("a.mp4", 1000, duration=10.0, frame_hashes=h)
+    b = _video_rec("b.mp4", 1000, duration=10.0, frame_hashes=h)
+    failed = _video_rec("failed.mp4", 1000, duration=None, frame_hashes=[])
+
+    groups = find_video_duplicates([a, b, failed], _s())
+
+    assert len(groups) == 1
+    names = {m.path.name for m in groups[0].originals + groups[0].previews}
+    assert names == {"a.mp4", "b.mp4"}
+    assert groups[0].is_ambiguous is False

@@ -459,14 +459,17 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Find Video Duplicates",
         "When enabled, the scan also looks for duplicate video files in the "
         "source folder.\n\n"
-        "Video duplicates are detected by exact file size — two videos with an "
-        "identical byte count are almost certainly the same file.  Optionally, "
-        "a thumbnail frame is also compared to improve confidence (see "
-        "\"Compare thumbnail frames\" below).\n\n"
+        "Videos are grouped by exact file size (and, by default, matching "
+        "format) first, then confirmed as duplicates either by exact byte "
+        "content or by comparing several frames spread across each video "
+        "alongside its duration.  Two videos of different sizes are never "
+        "compared to each other -- see \"Match Exact File Size\" below.\n\n"
         "Supported formats: MP4, MOV, AVI, MKV, WMV, M4V, WebM, FLV, 3GP, "
         "TS/MTS/M2TS, MPG/MPEG, and more.\n\n"
-        "Tip: frame comparison requires ffmpeg on PATH or OpenCV installed.  "
-        "Without either, size-only comparison is used automatically."
+        "Tip: frame comparison requires the bundled ffmpeg (or OpenCV if "
+        "installed).  Without either, files can still be confirmed when "
+        "byte-identical, but a same-size, non-identical pair is flagged for "
+        "manual review instead of being confirmed automatically."
     ),
     "video_match_format": (
         "Match Same Video Format",
@@ -488,19 +491,16 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "be enabled."
     ),
     "video_use_thumb": (
-        "Compare Thumbnail Frames",
-        "When enabled and \"Find video duplicates\" is on, the scanner extracts "
-        "a short frame from each same-size video and computes its perceptual hash "
-        "(pHash).\n\n"
-        "Videos with identical size but visually different thumbnails (e.g. two "
-        "different videos that happen to be the same number of bytes) are NOT "
-        "grouped together — only size-identical videos with similar frames are "
-        "reported as duplicates.\n\n"
-        "Frame extraction uses ffmpeg (if available on PATH) or OpenCV (if "
-        "installed).  If neither is found, size-only comparison is used "
-        "automatically and this option has no effect.\n\n"
-        "Disable this if you trust exact file size as sufficient evidence, or if "
-        "frame extraction is slow on your machine."
+        "Show Video Thumbnails",
+        "Generates the preview image shown for each video in the review "
+        "screen.\n\n"
+        "This is cosmetic only -- it does not affect which videos are flagged "
+        "as duplicates.  Duplicate confirmation always compares several "
+        "frames spread across each video's duration (plus its exact byte "
+        "content), independent of this setting.\n\n"
+        "Disable this only to skip the extra frame grab if thumbnails are "
+        "slow to generate on your machine; detection results are unchanged "
+        "either way."
     ),
     "merge_keep_subfolder": (
         "Keep Subfolder Structure (Merge tab)",

@@ -158,7 +158,7 @@ def test_collect_videos_v1_cache_triggers_reextraction(tmp_path):
     )
 
     settings = Settings(include_videos=True, video_use_thumb=True,
-                        video_match_content=True, recursive=False)
+                        recursive=False)
     with patch("scanner._extract_video_thumb", return_value=None) as mock_extract:
         with patch("scanner._probe_video_duration_ffmpeg", return_value=None):
             records = collect_videos(tmp_path, set(), settings, library=lib)
@@ -257,23 +257,46 @@ def test_collect_videos_zero_byte_does_not_call_extractor(tmp_path):
 
 # ── short video / seek position ──────────────────────────────────────────────
 
-def test_probe_video_duration_returns_none_when_ffprobe_missing():
-    """_probe_video_duration must return None gracefully when ffprobe is absent."""
+def test_probe_video_duration_returns_none_when_ffmpeg_missing():
+    """_probe_video_duration must return None gracefully when the bundled
+    ffmpeg binary cannot be spawned.  It used to shell out to a bare
+    "ffprobe" command, which is not bundled by this project's ffmpeg
+    dependency and silently failed on every machine without a separately
+    installed system ffprobe -- it now delegates to
+    _probe_video_duration_ffmpeg, which uses the bundled binary."""
     from scanner import _probe_video_duration
     with patch("subprocess.run", side_effect=FileNotFoundError):
         dur = _probe_video_duration(Path("any.mp4"))
     assert dur is None
 
 
-def test_probe_video_duration_returns_none_on_bad_output():
-    """_probe_video_duration must return None when ffprobe output is not a float."""
+def test_probe_video_duration_returns_none_on_unparseable_output():
+    """_probe_video_duration must return None when ffmpeg's -i output has no
+    parseable Duration: line (the format _probe_video_duration_ffmpeg reads,
+    from stderr -- not the "key=value" stdout format the old, removed
+    ffprobe-based implementation used)."""
     from scanner import _probe_video_duration
     mock_result = MagicMock()
-    mock_result.returncode = 0
-    mock_result.stdout = b"N/A\n"
+    mock_result.returncode = 1
+    mock_result.stderr = b"some ffmpeg banner text with no Duration line\n"
     with patch("subprocess.run", return_value=mock_result):
         dur = _probe_video_duration(Path("any.mp4"))
     assert dur is None
+
+
+def test_probe_video_duration_delegates_to_the_ffmpeg_based_implementation():
+    """A working duration must come back correctly through the delegate --
+    this is the fix itself: the old ffprobe-based body always returned None
+    in this project's actual runtime environment (see the two tests above's
+    docstrings), so seek-position logic that depended on a real duration
+    (_extract_video_thumb's short-clip branch) was silently dead code."""
+    from scanner import _probe_video_duration
+    mock_result = MagicMock()
+    mock_result.returncode = 1
+    mock_result.stderr = b"  Duration: 00:00:07.50, start: 0.000000, bitrate: 128 kb/s\n"
+    with patch("subprocess.run", return_value=mock_result):
+        dur = _probe_video_duration(Path("any.mp4"))
+    assert dur == 7.5
 
 
 def test_extract_video_thumb_uses_midpoint_for_short_video():
@@ -634,14 +657,16 @@ def test_extract_multi_frame_hashes_fallback_on_empty_stdout():
 
 
 def test_collect_videos_content_fields_attached_to_records(tmp_path):
-    """After collect_videos with video_match_content=True, records must carry
-    _video_duration and _video_frame_hashes attributes."""
+    """collect_videos always extracts content fields (duration + frame
+    hashes) for a cache-miss file; they are the only signal
+    find_video_duplicates uses to confirm a same-size match, so they are no
+    longer conditional on a setting."""
     from config import Settings
     from scanner import collect_videos
 
     vid = _make_fake_video(tmp_path, "clip.mp4")
     settings = Settings(include_videos=True, video_use_thumb=True,
-                        video_match_content=True, recursive=False)
+                        recursive=False)
 
     with patch("scanner._extract_video_thumb", return_value=None):
         with patch("scanner._probe_video_duration_ffmpeg", return_value=5.0):
@@ -654,19 +679,26 @@ def test_collect_videos_content_fields_attached_to_records(tmp_path):
     assert getattr(rec, "_video_frame_hashes", "MISSING") == ["aabb"] * 5
 
 
-def test_collect_videos_content_fields_absent_when_content_disabled(tmp_path):
-    """With video_match_content=False, _video_frame_hashes should be empty (not extracted)."""
+def test_collect_videos_content_fields_extracted_even_with_thumb_off(tmp_path):
+    """video_use_thumb=False must skip the cosmetic single-frame thumb call
+    but still extract duration + frame hashes -- matching no longer depends
+    on the thumbnail at all, so it must never be silently starved of its
+    only signal by this setting."""
     from config import Settings
     from scanner import collect_videos
 
     _make_fake_video(tmp_path, "clip.mp4")
-    settings = Settings(include_videos=True, video_use_thumb=True,
-                        video_match_content=False, recursive=False)
+    settings = Settings(include_videos=True, video_use_thumb=False,
+                        recursive=False)
 
-    with patch("scanner._extract_video_thumb", return_value=None):
+    with patch("scanner._extract_video_thumb") as mock_thumb:
         with patch("scanner._probe_video_duration_ffmpeg", return_value=5.0) as mock_dur:
-            records = collect_videos(tmp_path, set(), settings)
+            with patch("scanner._extract_video_multi_frame_hashes",
+                      return_value=["aabb"] * 5) as mock_frames:
+                records = collect_videos(tmp_path, set(), settings)
 
-    # Duration probe must NOT be called when content matching is disabled
-    mock_dur.assert_not_called()
+    mock_thumb.assert_not_called()
+    mock_dur.assert_called_once()
+    mock_frames.assert_called_once()
     assert len(records) == 1
+    assert getattr(records[0], "_video_frame_hashes", "MISSING") == ["aabb"] * 5

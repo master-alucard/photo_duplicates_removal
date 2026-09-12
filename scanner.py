@@ -2218,44 +2218,50 @@ def _ffmpeg_exe() -> str:
 
 
 def _probe_video_duration(path: Path) -> "Optional[float]":
-    """Return video duration in seconds via ffprobe, or None if unavailable.
+    """Return video duration in seconds, or None if it cannot be determined.
 
     Used by _extract_video_thumb to choose a safe seek position for very
-    short clips (duration < 1 s).
+    short clips (duration < 2 s).
+
+    Delegates to _probe_video_duration_ffmpeg (the bundled ffmpeg binary).
+    This used to shell out to a bare "ffprobe" command directly; ffprobe is
+    not bundled by this project's imageio-ffmpeg dependency (only ffmpeg is)
+    and is not guaranteed to be on PATH, so that call silently failed on
+    every machine without a separately-installed system ffprobe -- including
+    this project's own PyInstaller build.  The practical effect was that the
+    short-clip branch below never fired: every video's seek position was the
+    unconditional 1.0 s fallback, regardless of actual duration.
     """
-    try:
-        result = _subprocess.run(
-            [
-                "ffprobe", "-v", "error",
-                "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1",
-                str(path),
-            ],
-            capture_output=True, timeout=5,
-            creationflags=_SUBPROC_NO_WINDOW,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            return float(result.stdout.strip())
-    except Exception:
-        pass
+    return _probe_video_duration_ffmpeg(path)
     return None
 
 
 def _extract_video_thumb(path: Path) -> "Optional[Image.Image]":
-    """Try to extract a representative frame from a video file.
+    """Extract a single representative frame from a video file, for display.
+
+    This is a COSMETIC helper only: it feeds the thumbnail image shown in the
+    review screen and in exported reports (report_viewer.py, reporter.py) and,
+    when ``settings.video_use_thumb`` is on, the record's cosmetic ``.phash``
+    field.  Duplicate-detection decisions never depend on this function --
+    find_video_duplicates() confirms matches via the multi-frame fingerprint
+    (_extract_video_multi_frame_hashes) instead, which samples several points
+    across the actual duration rather than one fixed offset.  A single frame
+    is not a reliable identity signal on its own: two unrelated videos with a
+    similar opening moment (a dark room, a static intro card) can look near-
+    identical at any one fixed timestamp while differing completely elsewhere.
 
     Tries ffmpeg subprocess first (widely available), then OpenCV as fallback.
     Returns a PIL Image (RGB), or None if neither tool is available or both fail.
 
     Seek position:
-    - Query duration via ffprobe and seek to ``min(duration / 2, 1.0)`` so that
-      very short clips (< 1 s) get a frame at their midpoint rather than past EOF.
-    - Falls back to seeking at 1 s without a prior duration probe when ffprobe is
-      unavailable (behaviour is unchanged for normal-length videos).
+    - Query duration and seek to ``min(duration / 2, 1.0)`` so that very short
+      clips (< 2 s) get a frame at their midpoint rather than past EOF.
+    - Falls back to seeking at 1 s when duration cannot be determined
+      (behaviour is unchanged for normal-length videos either way).
     - If the timed-out ffmpeg call fails (malformed file), returns None.
 
-    Both ffmpeg and ffprobe calls are bounded by timeouts to prevent hangs on
-    corrupt or truncated video files.
+    Both ffmpeg calls are bounded by timeouts to prevent hangs on corrupt or
+    truncated video files.
     """
     import io as _io
 
@@ -2314,7 +2320,9 @@ def _extract_video_thumb(path: Path) -> "Optional[Image.Image]":
 # Frame positions (as fractions of total duration) sampled for the multi-frame
 # fingerprint.  Five points spread across the video body are enough to
 # distinguish re-encodes of the same clip from different-content videos while
-# keeping extraction time acceptable (5 × ffmpeg calls per cache-miss file).
+# keeping extraction time acceptable (5 individual ffmpeg seeks per
+# cache-miss file — see _extract_video_multi_frame_hashes for why a single
+# batched call is not used).
 _CONTENT_FRAME_POSITIONS: tuple[float, ...] = (0.10, 0.30, 0.50, 0.70, 0.90)
 
 # Maximum Hamming distance (bits) between two corresponding frame pHashes to
@@ -2324,7 +2332,19 @@ _CONTENT_FRAME_POSITIONS: tuple[float, ...] = (0.10, 0.30, 0.50, 0.70, 0.90)
 _CONTENT_FRAME_HAMMING_THR = 10
 
 # Minimum fraction of sampled frame pairs that must match for content identity.
-_CONTENT_MATCH_RATIO = 0.6
+#
+# This is now the ONLY perceptual confirmation inside an already-narrowed
+# same-(extension,size) bucket (find_video_duplicates dropped the separate
+# size-agnostic content pass this ratio used to gate on its own — see that
+# function's docstring).  A pair reaching this check already shares an exact
+# byte count, which is itself real circumstantial evidence; the bar for
+# perceptual confirmation is raised accordingly to 0.8 (4 of 5 positions),
+# up from the 0.6 this constant used when it had to discover matches from
+# scratch across every video regardless of size.  A pair sitting at a
+# borderline 60% inside a size-matched bucket is more likely two unrelated
+# same-size files sharing a couple of generic frames than a real duplicate
+# with genuine signal loss.
+_CONTENT_MATCH_RATIO = 0.8
 
 # Maximum allowed difference in video duration (as a percentage of the longer
 # video's duration) for two videos to be considered content-duplicates.
@@ -2366,15 +2386,38 @@ def _extract_video_multi_frame_hashes(
 ) -> "list[str]":
     """Extract pHashes for multiple frames sampled across *path*'s timeline.
 
-    Each position in *positions* is a fraction (0–1) of *duration*.  For each
-    position, one frame is extracted via ffmpeg and hashed with imagehash.phash
-    on a 32×32 working image.  The result is a list of imagehash hex strings in
-    the same order as *positions*; entries are empty strings when a frame could
-    not be extracted.
+    Each position in *positions* is a fraction (0-1) of *duration*.  For each
+    position, one frame is extracted via an individual ffmpeg seek and hashed
+    with imagehash.phash on a 32x32 working image.  The result is a list of
+    imagehash hex strings in the same order as *positions*; an entry is an
+    empty string when that specific frame could not be extracted.
 
-    The 32×32 working size (vs the 8×8 default) gives a 256-bit hash which is
+    This used to try a single batched ffmpeg call first (one process spawn,
+    a `select` filter matching all five timestamps in one pass) and only fall
+    back to individual per-frame seeks when that batch call failed outright.
+    Measured against a real, deterministic test clip, the batch call did not
+    fail outright -- it silently returned FEWER frames than requested (4 of 5)
+    because the `select` filter's exact-timestamp match
+    (`between(t,X,X)`) can miss a frame's actual presentation timestamp by a
+    sub-millisecond floating-point rounding difference.  Worse than a mere
+    gap: the missing frame's position was invisible to the caller, so every
+    later position in the list silently shifted down by one slot when the
+    chunks were zipped back onto `positions` by list index -- corrupting the
+    pairing that _video_content_match relies on, in either direction (a
+    false negative from comparing mismatched positions, or a false positive
+    by coincidence).  The "fallback" path below existed for exactly this
+    failure mode but never ran, since it only triggered on total subprocess
+    failure, not partial success.  Individual per-frame seeks bypass the
+    fragile filter entirely: this is the ONLY extraction path now, at the
+    cost of trading one ffmpeg process for len(positions).  Cache-miss files
+    already go through a bounded thread pool (_VIDEO_EXTRACT_WORKERS), and
+    the confirmation this feeds is the sole matching signal in
+    find_video_duplicates, so reliability here matters more than shaving a
+    handful of process spawns per file.
+
+    The 32x32 working size (vs the 8x8 default) gives a 256-bit hash which is
     more discriminating for short clips that might share similar-looking frames.
-    imagehash.phash on a 32×32 input still returns a 64-bit hash (8×8 DCT
+    imagehash.phash on a 32x32 input still returns a 64-bit hash (8x8 DCT
     output) but benefits from the richer input resolution.
 
     Returns ``[]`` if *duration* is too short to sample meaningfully (< 0.5 s).
@@ -2383,70 +2426,12 @@ def _extract_video_multi_frame_hashes(
 
     if duration < 0.5:
         # Very short clip — too few unique frames to build a reliable fingerprint.
-        # Fall back to the single-frame thumb path used by the existing logic.
+        # The caller treats an empty list the same as a failed extraction:
+        # such a clip is grouped only via exact byte-content match, never via
+        # a perceptual guess built from too little material.
         return []
 
-    # Build a video-frame select filter that grabs exactly the frames we want.
-    # Using "gte(t, <seek_s>)" for each position extracts the first frame at or
-    # after each timestamp in a single ffmpeg pass, which is ~5x faster than
-    # running five separate ffmpeg subprocesses.
-    # The output is a raw sequence of concatenated PNG images written to stdout;
-    # we parse them back using the b'\x89PNG' magic-byte sequence.
-    seek_times = [f"{duration * frac:.3f}" for frac in positions]
-    # Construct select expression: at each seek time grab the first matching frame.
-    # "not(mod(n,1))" is a no-op pass-through; we gate on time thresholds instead.
-    # Use "eq(pict_type,I)" is too restrictive — use "gte(t, ...)" for any frame type.
-    select_parts = "+".join(f"between(t,{t},{t})" for t in seek_times)
-    try:
-        proc = _subprocess.run(
-            [
-                _ffmpeg_exe(), "-hide_banner", "-loglevel", "error",
-                "-i", str(path),
-                "-vf", f"select='{select_parts}',scale=32:32",
-                "-vsync", "vfr",
-                "-frames:v", str(len(positions)),
-                "-f", "image2pipe", "-vcodec", "png", "-",
-            ],
-            capture_output=True, timeout=_FFMPEG_TIMEOUT * len(positions),
-            creationflags=_SUBPROC_NO_WINDOW,
-        )
-        if proc.returncode == 0 and proc.stdout:
-            # Split raw stdout into individual PNG chunks by magic bytes
-            raw = proc.stdout
-            png_magic = b"\x89PNG\r\n\x1a\n"
-            frames_raw: list[bytes] = []
-            start = 0
-            while True:
-                idx = raw.find(png_magic, start)
-                if idx == -1:
-                    break
-                next_idx = raw.find(png_magic, idx + len(png_magic))
-                chunk = raw[idx: next_idx] if next_idx != -1 else raw[idx:]
-                frames_raw.append(chunk)
-                start = next_idx if next_idx != -1 else len(raw)
-
-            result: list[str] = []
-            for chunk in frames_raw[:len(positions)]:
-                try:
-                    img = Image.open(_io.BytesIO(chunk))
-                    img.load()
-                    rgb = img.convert("RGB") if img.mode != "RGB" else img
-                    ph = imagehash.phash(rgb)
-                    result.append(str(ph))
-                except Exception:
-                    result.append("")
-
-            # Pad with empty strings if fewer frames were extracted than requested
-            while len(result) < len(positions):
-                result.append("")
-            return result
-
-    except Exception:
-        pass
-
-    # Fallback: extract each frame individually (slower but more robust with
-    # containers/codecs where the select filter may not work reliably).
-    result_fb: list[str] = []
+    result: list[str] = []
     for frac in positions:
         seek_s = duration * frac
         ph_str = ""
@@ -2470,9 +2455,9 @@ def _extract_video_multi_frame_hashes(
                 ph_str = str(ph)
         except Exception:
             pass
-        result_fb.append(ph_str)
+        result.append(ph_str)
 
-    return result_fb
+    return result
 
 
 def _video_content_match(
@@ -2525,15 +2510,17 @@ def collect_videos(
     """Walk *folder* and return one :class:`ImageRecord` per video file found.
 
     Records have ``is_video=True``, ``width=0``, ``height=0``.
-    ``phash`` holds a thumbnail pHash when ``settings.video_use_thumb`` is True
-    and a frame could be extracted via ffmpeg or OpenCV; otherwise a zero hash.
+    ``phash`` holds a cosmetic single-frame pHash (for UI display only) when
+    ``settings.video_use_thumb`` is True and a frame could be extracted via
+    ffmpeg or OpenCV; otherwise a zero hash.
 
-    When ``settings.video_match_content`` is True (default), the function also
-    extracts video duration and a multi-frame fingerprint (5 frames at 10/30/50/
-    70/90 % of duration) for each file.  These are stored in the :class:`~library.
-    VideoRecord` cache alongside the existing single-frame pHash so that
-    :func:`find_video_duplicates` can group content-identical videos even when
-    their byte sizes differ (re-encoded, different container, etc.).
+    The function always extracts video duration and a multi-frame fingerprint
+    (5 frames at 10/30/50/70/90 % of duration) for each file, independent of
+    ``video_use_thumb``.  These are stored in the :class:`~library.VideoRecord`
+    cache and are the ONLY signal :func:`find_video_duplicates` uses to confirm
+    a match within a same-(extension,size) bucket -- see that function's
+    docstring for why the single-frame ``phash`` is no longer trusted for
+    matching decisions.
 
     Cache version 2 records carry ``duration`` and ``frame_hashes``.  Old v1
     entries (missing those fields) are treated as cache misses for the content
@@ -2588,7 +2575,6 @@ def collect_videos(
     total = len(video_paths)
     _zero = imagehash.ImageHash(_np.zeros((8, 8), dtype=bool))
     use_thumb = bool(getattr(settings, "video_use_thumb", True))
-    use_content = bool(getattr(settings, "video_match_content", True))
 
     # Load per-folder video pHash cache when a library is available.
     from library import VideoRecord as _VideoRecord
@@ -2646,44 +2632,33 @@ def collect_videos(
                 continue
             file_key = str(path)
 
-            if use_thumb or use_content:
-                cached = _vcache_old.get(file_key)
-                cache_valid = (
-                    cached is not None
-                    and cached.mtime == stat.st_mtime
-                    and cached.size == stat.st_size
-                )
-                # For content matching we also need duration + frame_hashes.
-                # A v1 cache entry passes the mtime/size check but is missing
-                # those fields — treat it as a partial miss so they get filled.
-                content_fields_present = (
-                    not use_content
-                    or (cached is not None and not cached.needs_content_fields())
-                )
+            cached = _vcache_old.get(file_key)
+            cache_valid = (
+                cached is not None
+                and cached.mtime == stat.st_mtime
+                and cached.size == stat.st_size
+            )
+            # Duration + frame_hashes are the sole duplicate-matching signal
+            # (find_video_duplicates), so they are always required regardless
+            # of video_use_thumb.  A v1 cache entry passes the mtime/size
+            # check but is missing those fields — treat it as a partial miss
+            # so they get filled.
+            content_fields_present = (
+                cached is not None and not cached.needs_content_fields()
+            )
 
-                if cache_valid and content_fields_present:
-                    # Full cache hit — resolve pHash immediately, no extraction.
-                    ph = imagehash.hex_to_hash(cached.phash) if cached.phash else _zero
-                    slot = _VideoSlot(path=path, stat_result=stat, ph=ph, done=True)
-                    if use_content:
-                        slot.duration = cached.duration
-                        slot.frame_hashes = list(cached.frame_hashes)
-                    slots.append(slot)
-                else:
-                    # Cache miss (or missing content fields) — schedule extraction.
-                    slot_idx = len(slots)
-                    slots.append(_VideoSlot(path=path, stat_result=stat, ph=_zero, done=False))
-                    extract_indices.append(slot_idx)
+            if cache_valid and content_fields_present:
+                # Full cache hit — resolve pHash immediately, no extraction.
+                ph = imagehash.hex_to_hash(cached.phash) if cached.phash else _zero
+                slot = _VideoSlot(path=path, stat_result=stat, ph=ph, done=True)
+                slot.duration = cached.duration
+                slot.frame_hashes = list(cached.frame_hashes)
+                slots.append(slot)
             else:
-                # No thumb and no content matching — carry forward existing cache entry.
-                cached = _vcache_old.get(file_key)
-                if (
-                    cached is not None
-                    and cached.mtime == stat.st_mtime
-                    and cached.size == stat.st_size
-                ):
-                    _vcache_new[file_key] = cached
-                slots.append(_VideoSlot(path=path, stat_result=stat, ph=_zero, done=True))
+                # Cache miss (or missing content fields) — schedule extraction.
+                slot_idx = len(slots)
+                slots.append(_VideoSlot(path=path, stat_result=stat, ph=_zero, done=False))
+                extract_indices.append(slot_idx)
 
         except Exception as _exc:
             failed_paths.append(path)
@@ -2721,26 +2696,27 @@ def collect_videos(
             fhashes: list[str] = []
 
             try:
-                if use_content:
-                    # Probe duration first (needed for both multi-frame and
-                    # safe single-frame seek position).
-                    dur = _probe_video_duration_ffmpeg(slot.path)
+                # Probe duration first (needed for both the multi-frame
+                # fingerprint and, when video_use_thumb is on, a safe
+                # single-frame seek position).
+                dur = _probe_video_duration_ffmpeg(slot.path)
 
                 # Re-check Stop between ffmpeg steps: each step can block for
                 # its full timeout on a corrupt file, so a single check at
                 # task entry could still leave ~a minute of work after Stop.
                 if stop_flag and stop_flag[0]:
                     return
-                thumb = _extract_video_thumb(slot.path)
-                if thumb is not None:
-                    work = _downscaled_for_hashing(
-                        thumb if thumb.mode == "RGB" else thumb.convert("RGB")
-                    )
-                    ph = imagehash.phash(work)
+                if use_thumb:
+                    thumb = _extract_video_thumb(slot.path)
+                    if thumb is not None:
+                        work = _downscaled_for_hashing(
+                            thumb if thumb.mode == "RGB" else thumb.convert("RGB")
+                        )
+                        ph = imagehash.phash(work)
 
                 if stop_flag and stop_flag[0]:
                     return
-                if use_content and dur is not None:
+                if dur is not None:
                     fhashes = _extract_video_multi_frame_hashes(slot.path, dur)
             except Exception:
                 ph = _zero
@@ -2817,44 +2793,65 @@ def find_video_duplicates(
 ) -> List[DuplicateGroup]:
     """Group video files that are likely duplicates.
 
-    Two-pass strategy
-    -----------------
-    **Pass A — exact-size fast path** (unchanged from previous behaviour):
-    Bucket by ``(ext, size)`` when the corresponding flags are enabled.  Within
-    each same-size bucket, thumbnail pHash similarity optionally sub-divides the
-    group to reject coincidentally same-size but visually different videos.
-    This pass is cheap: no extra ffmpeg calls needed.
+    Single-pass strategy, scoped deliberately to "same type, same size"
+    -------------------------------------------------------------------
+    A prior version of this function ran two independent passes: an exact
+    (extension, size) bucket sub-divided by a single fixed-offset thumbnail
+    frame, plus a SEPARATE size-agnostic pass that compared every video
+    against every other using a multi-frame fingerprint (enabled by a
+    ``video_match_content`` setting that was never exposed in the Settings UI).
+    That second pass is gone. It existed to find duplicates across different
+    sizes and, with ``video_match_format=False``, different containers — a
+    scope this app does not need: personal-library duplicates worth flagging
+    are the same file (or an untouched copy of it), not a re-encode.  Losing
+    a size-agnostic pass also removes the false-positive risk that came with
+    it: matching cross-file, cross-size purely on visual similarity is far
+    more likely to catch two UNRELATED clips that merely look alike (similar
+    lighting, similar subject, a shared few seconds) than it is to catch a
+    genuine re-encode a real user actually has lying around.
 
-    **Pass B — content-based path** (new, requires ``video_match_content=True``):
-    Compare every pair of videos across the full record list using multi-frame
-    pHash fingerprints and duration proximity.  Two videos are content-duplicates
-    when:
+    What replaced it, and why the single-frame check is gone too: bucket by
+    ``(extension, size)`` per ``video_match_format`` / ``video_match_size``
+    (unchanged from before), then confirm every candidate pair WITHIN a
+    bucket using, in order:
 
-    1. Their durations are within ``_CONTENT_DUR_DIFF_PCT_MAX`` percent of each
-       other (strong guard — a 13 s and a 12 s clip share only ~11 % duration
-       difference, which exceeds the 5 % gate, so they never false-positive even
-       if they happen to share a similar opening frame).
-    2. At least ``_CONTENT_MATCH_RATIO`` of the five sampled frame-hash pairs
-       have Hamming distance <= ``_CONTENT_FRAME_HAMMING_THR``.
+    1. Byte-identical content (a cheap head+tail digest, escalating to a full
+       digest only on a partial match — see ``exact_dupes.find_clone_map``,
+       the same check already used for images).  Two files can only be
+       byte-identical if they already share an exact size, so this costs
+       nothing extra on files that clearly are not: it is certain evidence
+       with zero perceptual computation, and by far the most common real
+       case (a folder copied onto a second drive, an import run twice).
+    2. For same-size pairs that are NOT byte-identical, the multi-frame
+       fingerprint + duration proximity check (``_video_content_match``),
+       raised to ``_CONTENT_MATCH_RATIO=0.8`` now that it only has to
+       confirm a match inside an already-narrowed bucket rather than
+       discover one from scratch across an entire library.
 
-    Any record already assigned to a group by Pass A is excluded from Pass B's
-    output (no double-counting).  Records that only match via content are grouped
-    and marked **not** ambiguous (multi-frame fingerprint + duration is strong
-    visual evidence).
+    The single fixed-offset thumbnail frame this bucket used to compare on
+    (grabbed at a hardcoded 1.0 second into the video) is no longer part of
+    matching at all.  It produced a real false positive, reproduced directly:
+    two clips built to share an identical 1.5 s black intro and then diverge
+    completely afterward measured a pHash distance of 0 on that one frame —
+    confidently "identical" by the old check, despite having nothing else in
+    common.  A single frame from a fixed point in time is not a reliable
+    identity signal; the multi-frame check samples five points spread across
+    the actual duration and requires most of them to agree.
 
-    Setting interactions
-    --------------------
-    ``video_match_content=True``  — enables Pass B.  Pass A still runs first so
-                                     exact-size copies are handled cheaply.
-    ``video_match_format=True``   — restricts Pass B to pairs with the same file
-                                     extension (preserves existing behaviour where
-                                     format must match).  Set it to False to also
-                                     find cross-container duplicates (e.g. .mp4 vs
-                                     .mov) via content matching.
-    ``video_match_size=False``    — disables the exact-size bucket in Pass A so
-                                     all matching goes through content fingerprints.
-    ``video_match_content=False`` — disables Pass B entirely; only exact-size/
-                                     format grouping is performed (legacy mode).
+    A video whose duration/frame-hash extraction failed is never unioned
+    with a video whose extraction succeeded — only with OTHER
+    extraction-failures in the same bucket, and only as a same-size+format
+    circumstantial match, surfaced as ``is_ambiguous=True`` for manual
+    review.  The previous version unioned ANY pair where either side's
+    thumbnail hash was zero, with no confirmation at all; in a bucket of 3+
+    files, one file with a failed extraction could transitively drag every
+    other file in the bucket into one group even though the other files
+    never matched each other.  That is fixed by never letting a "confirmed"
+    member and a "failed extraction" member join directly.
+
+    ``video_use_thumb`` no longer affects grouping at all -- see
+    _extract_video_thumb's docstring. It only controls whether a cosmetic
+    single-frame thumbnail is generated for display in the review screen.
 
     Strategy: keep the file with the earliest mtime (oldest copy) as the
     original; mark the rest as previews (candidates for trash).
@@ -2864,164 +2861,103 @@ def find_video_duplicates(
     if not video_records:
         return []
 
-    _zero_hash_int = 0
-    use_thumb = bool(getattr(settings, "video_use_thumb", True))
     match_format = bool(getattr(settings, "video_match_format", True))
     match_size = bool(getattr(settings, "video_match_size", True))
-    match_content = bool(getattr(settings, "video_match_content", True))
-    _THUMB_THR = 8  # Hamming bits — allows minor encode differences in thumbnails
 
-    # If neither format nor size matching is enabled AND content matching is also
-    # disabled, refuse to group (same guard as before — avoids grouping everything).
-    if not match_format and not match_size and not match_content:
+    # If neither is enabled, refuse to group -- the same guard as before,
+    # now the only guard: there is no content-only fallback left to run.
+    if not match_format and not match_size:
         return []
+
+    def _content_fields(rec: ImageRecord) -> "tuple[Optional[float], list[str]]":
+        dur = getattr(rec, "_video_duration", None)
+        fh = getattr(rec, "_video_frame_hashes", None) or []
+        return dur, fh
+
+    def _has_valid_content(rec: ImageRecord) -> bool:
+        dur, fh = _content_fields(rec)
+        return dur is not None and bool(fh)
 
     groups: list[DuplicateGroup] = []
     group_counter = 0
-    # Track which records have already been assigned to a group (by path string)
-    # so Pass B does not re-group records already caught by Pass A.
-    already_grouped: set[str] = set()
 
-    # ── Pass A: exact-size fast path ─────────────────────────────────────────
-    if match_format or match_size:
-        by_key: dict[tuple[str, int], list[ImageRecord]] = defaultdict(list)
-        for rec in video_records:
-            ext_key = rec.path.suffix.lower() if match_format else ""
-            size_key = rec.file_size if match_size else 0
-            by_key[(ext_key, size_key)].append(rec)
+    by_key: dict[tuple[str, int], list[ImageRecord]] = defaultdict(list)
+    for rec in video_records:
+        ext_key = rec.path.suffix.lower() if match_format else ""
+        size_key = rec.file_size if match_size else 0
+        by_key[(ext_key, size_key)].append(rec)
 
-        for _key, members in by_key.items():
-            if len(members) < 2:
-                continue
+    for _key, members in by_key.items():
+        if len(members) < 2:
+            continue
 
-            # Check whether any thumbnails were successfully extracted
-            has_thumbs = use_thumb and any(
-                int(str(r.phash), 16) != _zero_hash_int for r in members
-            )
+        n = len(members)
+        parent = list(range(n))
 
-            if has_thumbs:
-                # Sub-group within same-size bucket by thumbnail pHash.
-                # Videos whose thumbnail extraction failed (zero hash) are grouped
-                # with every other member in the bucket — their content is unknown
-                # but exact-size match is already strong evidence of duplication.
-                n = len(members)
-                parent = list(range(n))
+        def _find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
 
-                def _find(x: int) -> int:
-                    while parent[x] != x:
-                        parent[x] = parent[parent[x]]
-                        x = parent[x]
-                    return x
+        def _union(x: int, y: int) -> None:
+            px, py = _find(x), _find(y)
+            if px != py:
+                parent[px] = py
 
-                def _union(x: int, y: int) -> None:
-                    px, py = _find(x), _find(y)
-                    if px != py:
-                        parent[px] = py
+        # ── 1. byte-identical clusters -- certain, regardless of anything else.
+        from exact_dupes import find_clone_map
+        clone_map = find_clone_map(
+            [m.path for m in members],
+            sizes=[m.file_size for m in members],
+        )
+        for i, rep_i in clone_map.items():
+            _union(i, rep_i)
 
-                ambiguous_pairs: set[tuple[int, int]] = set()
+        # ── 2. perceptual confirmation for same-size pairs not already
+        # digest-linked, plus the both-failed circumstantial fallback.
+        valid = [_has_valid_content(m) for m in members]
+        ambiguous_pairs: set[tuple[int, int]] = set()
 
-                for i in range(n):
-                    for j in range(i + 1, n):
-                        pi_zero = int(str(members[i].phash), 16) == _zero_hash_int
-                        pj_zero = int(str(members[j].phash), 16) == _zero_hash_int
-                        if pi_zero or pj_zero:
-                            _union(i, j)
-                            ambiguous_pairs.add((i, j))
-                        elif members[i].phash - members[j].phash <= _THUMB_THR:
-                            _union(i, j)
-
-                buckets: dict[int, list[int]] = defaultdict(list)
-                for i in range(n):
-                    buckets[_find(i)].append(i)
-
-                for bucket_indices in buckets.values():
-                    if len(bucket_indices) < 2:
-                        continue
-                    bucket_members = [members[i] for i in bucket_indices]
-                    bucket_members.sort(key=lambda r: (r.mtime, -r.file_size))
-                    group_counter += 1
-                    idx_set = set(bucket_indices)
-                    is_amb = any(
-                        (a in idx_set and b in idx_set) for a, b in ambiguous_pairs
-                    )
-                    groups.append(DuplicateGroup(
-                        originals=[bucket_members[0]],
-                        previews=bucket_members[1:],
-                        is_series=False,
-                        is_ambiguous=is_amb,
-                        group_id=f"v{group_counter:04d}",
-                    ))
-                    for bm in bucket_members:
-                        already_grouped.add(str(bm.path))
-            else:
-                # Size-only: no thumbnails available.  Mark ambiguous.
-                members_sorted = sorted(members, key=lambda r: (r.mtime, -r.file_size))
-                group_counter += 1
-                groups.append(DuplicateGroup(
-                    originals=[members_sorted[0]],
-                    previews=members_sorted[1:],
-                    is_series=False,
-                    is_ambiguous=True,
-                    group_id=f"v{group_counter:04d}",
-                ))
-                for bm in members_sorted:
-                    already_grouped.add(str(bm.path))
-
-    # ── Pass B: content-based matching (size-agnostic) ───────────────────────
-    if match_content:
-        # Only consider records not already grouped by Pass A.
-        candidates = [
-            r for r in video_records if str(r.path) not in already_grouped
-        ]
-
-        if len(candidates) >= 2:
-            n = len(candidates)
-            parent = list(range(n))
-
-            def _find_b(x: int) -> int:
-                while parent[x] != x:
-                    parent[x] = parent[parent[x]]
-                    x = parent[x]
-                return x
-
-            def _union_b(x: int, y: int) -> None:
-                px, py = _find_b(x), _find_b(y)
-                if px != py:
-                    parent[px] = py
-
-            for i in range(n):
-                for j in range(i + 1, n):
-                    ri, rj = candidates[i], candidates[j]
-
-                    # Respect format-match setting in content pass too.
-                    if match_format and ri.path.suffix.lower() != rj.path.suffix.lower():
-                        continue
-
-                    # Retrieve per-record content fields (attached by collect_videos).
-                    dur_i = getattr(ri, "_video_duration", None)
-                    dur_j = getattr(rj, "_video_duration", None)
-                    fh_i: list[str] = getattr(ri, "_video_frame_hashes", []) or []
-                    fh_j: list[str] = getattr(rj, "_video_frame_hashes", []) or []
-
+        for i in range(n):
+            for j in range(i + 1, n):
+                if _find(i) == _find(j):
+                    continue  # already certain via byte-identity
+                if valid[i] and valid[j]:
+                    dur_i, fh_i = _content_fields(members[i])
+                    dur_j, fh_j = _content_fields(members[j])
                     if _video_content_match(fh_i, fh_j, dur_i, dur_j):
-                        _union_b(i, j)
+                        _union(i, j)
+                elif not valid[i] and not valid[j]:
+                    # Neither side could be confirmed. Same extension+size is
+                    # real circumstantial evidence on its own -- surface it,
+                    # but flag it, rather than silently dropping the pair or
+                    # (the previous bug) letting it bridge confirmed members
+                    # that never actually matched each other.
+                    _union(i, j)
+                    ambiguous_pairs.add((i, j))
+                # else: one confirmed, one failed -- never union directly.
 
-            content_buckets: dict[int, list[int]] = defaultdict(list)
-            for i in range(n):
-                content_buckets[_find_b(i)].append(i)
+        buckets: dict[int, list[int]] = defaultdict(list)
+        for i in range(n):
+            buckets[_find(i)].append(i)
 
-            for bucket_indices in content_buckets.values():
-                if len(bucket_indices) < 2:
-                    continue
-                bucket_members = [candidates[i] for i in bucket_indices]
-                bucket_members.sort(key=lambda r: (r.mtime, -r.file_size))
-                group_counter += 1
-                groups.append(DuplicateGroup(
-                    originals=[bucket_members[0]],
-                    previews=bucket_members[1:],
-                    is_series=False,
-                    is_ambiguous=False,  # multi-frame + duration = strong evidence
-                    group_id=f"v{group_counter:04d}",
-                ))
+        for bucket_indices in buckets.values():
+            if len(bucket_indices) < 2:
+                continue
+            bucket_members = [members[i] for i in bucket_indices]
+            bucket_members.sort(key=lambda r: (r.mtime, -r.file_size))
+            group_counter += 1
+            idx_set = set(bucket_indices)
+            is_amb = any(
+                (a in idx_set and b in idx_set) for a, b in ambiguous_pairs
+            )
+            groups.append(DuplicateGroup(
+                originals=[bucket_members[0]],
+                previews=bucket_members[1:],
+                is_series=False,
+                is_ambiguous=is_amb,
+                group_id=f"v{group_counter:04d}",
+            ))
 
     return groups

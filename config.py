@@ -96,25 +96,18 @@ class Settings:
     custom_out_folder: str = ""             # Custom Scan: output/trash folder
     # ── Video duplicate detection ──────────────────────────────────────────────
     # Default ON so videos are no longer silently skipped (issue #300).  Out-of-the-box
-    # behaviour: bucket video files by (extension, file size) — sufficient to detect
-    # the most common case of the same clip copied twice in a personal library.
+    # behaviour: bucket video files by (extension, file size), then confirm each
+    # same-size pair via exact byte content or a multi-frame content check --
+    # sufficient to detect the common case of the same clip copied twice in a
+    # personal library, without the false-positive risk of matching across
+    # different sizes/formats purely on visual similarity (see
+    # scanner.find_video_duplicates's docstring for why that path was removed).
     include_videos: bool = True             # Also scan for video duplicates
-    video_use_thumb: bool = True            # Compare thumbnail frames when sizes match
+    video_use_thumb: bool = True            # Cosmetic-only: generate a review-screen thumbnail
     # Compare Conditions for videos (issue #300).  At least one of these must be ON
     # for video grouping to produce any results.  Both default ON.
     video_match_format: bool = True         # Two videos must share the same file extension
     video_match_size: bool = True           # Two videos must have an identical byte count
-    # Content-based matching: find duplicates even when byte sizes differ (re-encoded,
-    # different container, trimmed metadata).  Uses multi-frame pHash + duration proximity.
-    # Interaction with other flags:
-    #   video_match_content=True  — runs a content pass across ALL videos regardless of size.
-    #                                The size-first pass still runs as a fast exact-match check.
-    #   video_match_format=True   — when content matching is also ON, cross-format duplicates
-    #                                (e.g. .mp4 vs .mov with same content) are still found.
-    #                                Set video_match_format=False to detect those too.
-    #   video_match_size=False    — disables the fast exact-size pre-pass; content matching
-    #                                then handles everything (slower but more thorough).
-    video_match_content: bool = True        # Find content-duplicate videos even if sizes differ
     # ── Merge tab ─────────────────────────────────────────────────────────────
     # All merge_* fields are owned by the Merge tab and are completely independent
     # of the duplicate-removal scan pipeline.
