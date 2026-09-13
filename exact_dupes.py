@@ -190,6 +190,16 @@ def clone_record(rep: Any, path: "Path", mtime: "Optional[float]" = None) -> Any
         so a shared list would leak one file's RAW sibling onto every copy.
 
     The histogram is copied for the same aliasing reason, cheaply.
+
+    dataclasses.replace() copies every OTHER field by reference, which is
+    only safe because every one of them is immutable today (int/float/bool/
+    hash-object/Optional[datetime]). A future ImageRecord field added as a
+    mutable type (another list, a dict) would be silently aliased across
+    every clone unless handled here explicitly, the same way companions and
+    histogram already are -- see
+    tests/test_exact_dupes.py::test_clone_record_handles_exactly_the_known_imagerecord_fields,
+    which fails by name if ImageRecord's field set ever changes, forcing
+    that decision instead of a silent gap.
     """
     from dataclasses import replace
 

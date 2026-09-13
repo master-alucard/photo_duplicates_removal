@@ -330,3 +330,39 @@ def test_a_cloned_record_is_indistinguishable_to_the_grouper(tmp_path):
         if field.name in per_file:
             continue
         assert getattr(clone, field.name) == getattr(rep, field.name), field.name
+
+
+def test_clone_record_handles_exactly_the_known_imagerecord_fields():
+    """Mantis #2665: clone_record() uses dataclasses.replace(), which copies
+    every field NOT explicitly overridden by REFERENCE, not by value. Safe
+    today because every field besides companions/histogram (both handled
+    explicitly) is immutable -- but a future mutable field added to
+    ImageRecord without updating clone_record would be silently ALIASED
+    across every byte-identical clone, and the test above would not catch
+    it: value equality passes even for a shared, aliased object.
+
+    This pins the exact field set clone_record was written against. Adding
+    a field to scanner.ImageRecord makes this assertion fail here, by name,
+    forcing a conscious decision (does clone_record need to handle the new
+    field specially?) instead of a silent gap.
+    """
+    import dataclasses
+
+    from scanner import ImageRecord
+
+    known_fields = {
+        "path", "width", "height", "file_size", "phash", "dhash", "mtime",
+        "brightness", "histogram", "companions", "metadata_count",
+        "phash_r90", "phash_r180", "phash_r270", "is_video", "exif_date",
+    }
+    actual_fields = {f.name for f in dataclasses.fields(ImageRecord)}
+
+    assert actual_fields == known_fields, (
+        "ImageRecord's fields changed since exact_dupes.clone_record() was "
+        "written against them (see clone_record's docstring). Decide "
+        "whether the new/removed field needs explicit handling there "
+        "(a mutable type must never be left to dataclasses.replace()'s "
+        "default reference copy -- see test_a_cloned_record_is_"
+        "indistinguishable_to_the_grouper's per_file set), then update "
+        "known_fields in this test."
+    )
