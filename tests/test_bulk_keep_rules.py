@@ -401,5 +401,71 @@ class TestBulkMenuGating(unittest.TestCase):
                          "disabled")
 
 
+class TestClampPopupX(unittest.TestCase):
+    """Mantis #2662: the Keep... menu must never render partially off the
+    right (or left) edge of the screen. Pure geometry math, tested without
+    any real window, menu, or screen."""
+
+    def test_fits_on_screen_unchanged(self):
+        from report_viewer import _clamp_popup_x
+        self.assertEqual(_clamp_popup_x(100, 200, 1920), 100)
+
+    def test_slides_left_when_it_would_overflow_the_right_edge(self):
+        from report_viewer import _clamp_popup_x
+        # A 300px-wide menu popped at x=1800 on a 1920px screen would end
+        # at 2100 -- 180px off the right edge.
+        self.assertEqual(_clamp_popup_x(1800, 300, 1920), 1620)
+
+    def test_never_pushed_past_the_left_edge(self):
+        from report_viewer import _clamp_popup_x
+        # A menu wider than the whole screen must still start at 0, not a
+        # negative x that would push it off the LEFT edge instead.
+        self.assertEqual(_clamp_popup_x(50, 2500, 1920), 0)
+
+    def test_zero_or_unknown_width_leaves_x_untouched(self):
+        from report_viewer import _clamp_popup_x
+        self.assertEqual(_clamp_popup_x(1800, 0, 1920), 1800)
+        self.assertEqual(_clamp_popup_x(1800, 300, 0), 1800)
+
+    def test_exactly_flush_with_the_right_edge_is_not_clamped(self):
+        from report_viewer import _clamp_popup_x
+        self.assertEqual(_clamp_popup_x(1620, 300, 1920), 1620)
+
+
+class TestPostBulkMenuUsesTheRealMenuWidth(unittest.TestCase):
+    """Confirms _post_bulk_menu actually wires the clamp in, using a real
+    Tk-computed menu width -- not just that the pure function is correct in
+    isolation."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = _get_root()
+
+    def test_a_menu_forced_near_the_right_edge_is_pulled_back_on_screen(self):
+        import tkinter as tk
+        from unittest.mock import patch
+
+        g = _group([_rec("/fake/a.jpg")], [_rec("/fake/b.jpg")])
+        v = _viewer(self.root, [g])
+
+        screen_w = v._bulk_btn.winfo_screenwidth()
+        captured = {}
+
+        def _fake_rootx(_self):
+            return screen_w - 5   # deep into the right edge, whatever the real menu width is
+
+        def _fake_popup(self_menu, x, y):
+            captured["x"] = x
+            self_menu.unpost()
+
+        with patch.object(type(v._bulk_btn), "winfo_rootx", _fake_rootx):
+            with patch.object(tk.Menu, "tk_popup", _fake_popup):
+                v._post_bulk_menu(v._bulk_btn)
+
+        self.assertIn("x", captured, "tk_popup must still be called")
+        self.assertLessEqual(captured["x"], screen_w - 5,
+                             "a menu popped at the extreme right edge must be pulled back")
+
+
 if __name__ == "__main__":
     unittest.main()

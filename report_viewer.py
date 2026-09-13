@@ -439,6 +439,22 @@ def _info_btn(parent: tk.Widget, key: str, bg: str = _M_SURFACE) -> tk.Button:
     return btn
 
 
+def _clamp_popup_x(x: int, menu_width: int, screen_width: int) -> int:
+    """Slide a popup menu's left edge left just enough to stay fully on
+    screen, without ever pushing it past the LEFT edge either.
+
+    Mantis #2662: tk_popup does not auto-reposition on Windows, and the
+    "Keep..." button is the rightmost widget in its nav bar -- on a
+    maximized window near the screen's right edge, the unclamped popup can
+    render partially off-screen. A pure function, deliberately: the
+    geometry math is what needs to be right, and it's directly testable
+    without a real window, menu, or screen.
+    """
+    if menu_width <= 0 or screen_width <= 0:
+        return x   # nothing to clamp against; leave the caller's position alone
+    return max(0, min(x, screen_width - menu_width))
+
+
 # ── main viewer ───────────────────────────────────────────────────────────────
 
 class ReportViewer(tk.Frame):
@@ -1678,8 +1694,15 @@ class ReportViewer(tk.Frame):
         """Drop the keep-rule menu under the nav-bar button."""
         menu = self._build_bulk_menu()
         try:
-            menu.tk_popup(widget.winfo_rootx(),
-                          widget.winfo_rooty() + widget.winfo_height())
+            # Force geometry computation without mapping the menu on screen,
+            # so its real width is known before choosing where to post it.
+            menu.update_idletasks()
+            x = _clamp_popup_x(
+                widget.winfo_rootx(),
+                menu.winfo_reqwidth(),
+                widget.winfo_screenwidth(),
+            )
+            menu.tk_popup(x, widget.winfo_rooty() + widget.winfo_height())
         finally:
             try:
                 menu.grab_release()
