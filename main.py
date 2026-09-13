@@ -2278,13 +2278,21 @@ class App:
                         variable=self.prefer_meta_var).pack(side=tk.LEFT)
         _info_btn(r, "prefer_rich_metadata").pack(side=tk.LEFT, padx=2)
 
-        r = _row(keep)
+        # ── Trash & Memory ───────────────────────────────────────────────
+        # Mantis #2661 / #2750: these two rows used to live under "Keep
+        # Strategy" alongside which-copy-survives settings, but neither is
+        # about that -- one is about where a removed file goes, the other
+        # about cross-scan match memory. Split out once the section reached
+        # 40% off-topic rows across two rounds of additions.
+        trash_memory = _section(body, "Trash & Memory")
+
+        r = _row(trash_memory)
         ttk.Checkbutton(
             r, text="Send removed files to the Recycle Bin instead of the trash folder",
             variable=self.os_trash_var).pack(side=tk.LEFT)
         _info_btn(r, "use_os_trash").pack(side=tk.LEFT, padx=2)
 
-        r = _row(keep)
+        r = _row(trash_memory)
         ttk.Checkbutton(
             r, text="Remember \"Not a duplicate\" decisions between scans",
             variable=self.remember_nondup_var).pack(side=tk.LEFT)
