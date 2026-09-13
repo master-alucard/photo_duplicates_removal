@@ -1,0 +1,24 @@
+# Mantis #2666: this repo had no line-ending policy, so a routine edit's
+# line endings depended entirely on whichever tool made the change last --
+# a text editor's default, a script's io.open() in text mode (which
+# silently normalizes CRLF to LF), PowerShell's Set-Content (CRLF), or
+# git's own autocrlf smudge/clean filters, which apply per developer
+# machine, not per repo. Twice in one session a genuine 1-line change
+# turned into an 878-line diff because of this, making the real change
+# impossible to review at a glance.
+#
+# `text=auto` lets git detect text files and normalize their line endings
+# to LF in the repository, while each checkout still gets whatever
+# core.autocrlf specifies locally -- so this changes nothing about how the
+# files look in a working tree on a machine with autocrlf=true, which every
+# developer machine touching this repo already defaults to.
+#
+# It DOES touch the repository itself: a handful of files were already
+# stored with CRLF line endings before this file existed (about_tab.py,
+# mover.py, and several others -- `git add --renormalize .` right after
+# adding this file found them and is committed alongside it as one clean,
+# line-endings-only normalization commit, per this ticket's own anticipated
+# outcome). From here on, a routine edit to any of them keeps the LF
+# convention the rest of the repo already uses, instead of silently
+# reverting to CRLF the moment one tool touches the file.
+* text=auto
