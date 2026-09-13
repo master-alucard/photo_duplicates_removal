@@ -286,6 +286,37 @@ class TestFilterGroups:
         assert _names(out[0].originals) == ["drop.jpg", "k1.jpg", "k2.jpg"]
         assert _names(out[0].previews) == ["stay.jpg"]
 
+    def test_two_independently_rescued_previews_are_never_checked_against_each_other(self):
+        """Mantis #2749, pinned as accepted rather than fixed: A and B are
+        each remembered as not-a-duplicate of the original K, but never of
+        each other. Both rescue against the ORIGINAL keep side (K), and
+        since nothing is left in previews afterward, the whole group
+        disappears -- silently dropping whatever duplicate relationship it
+        used to represent, with no check on whether A and B are actually
+        duplicates of each other.
+
+        Documented in filter_groups' own docstring as a deliberate,
+        judged-acceptable gap: closing it needs a fresh perceptual
+        comparison this post-filter has no access to. Pinning it here so a
+        future change to this behavior is a conscious decision, not an
+        accidental regression rediscovered as a mystery bug.
+        """
+        k = Rec("/p/k.jpg", 1)
+        a = Rec("/p/a.jpg", 2)
+        b = Rec("/p/b.jpg", 3)
+        grp = Grp([k], [a, b])
+        s = FalsePositiveStore()
+        s.remember(a, k)
+        s.remember(b, k)
+
+        out = filter_groups([grp], s, group_cls=Grp)
+
+        assert out == [], (
+            "both previews rescue against K independently, emptying "
+            "previews, so the group vanishes -- A and B are never "
+            "compared to each other"
+        )
+
     def test_a_group_with_no_keep_side_compares_against_its_siblings(self):
         grp = Grp([], [Rec("/p/a.jpg", 1), Rec("/p/b.jpg", 2), Rec("/p/c.jpg", 3)])
         s = FalsePositiveStore()

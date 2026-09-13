@@ -284,6 +284,31 @@ def filter_groups(groups: "Iterable[Any]", store: "Optional[FalsePositiveStore]"
 
     Groups are rebuilt rather than mutated so a caller holding the original
     list (a paused-scan state, a cached result) is unaffected.
+
+    Known, accepted gap (Mantis #2749): ``keep_side`` is captured once per
+    group and does not grow as previews are rescued within the same pass --
+    deliberately, since letting it grow would make the result depend on
+    iteration order (which preview happens to be checked first). One
+    consequence: two DIFFERENT previews can each be rescued against the
+    original keep side without ever being compared to each other, so they
+    can end up on the keep side of the same group side by side with no
+    record that anyone confirmed THAT pair specifically. This module has no
+    way to check it either -- doing so needs a fresh perceptual comparison,
+    which is scanner.py's job, not this post-filter's. In the case where a
+    group had no other previews left, it can disappear entirely, silently
+    dropping whatever duplicate relationship it used to represent between
+    two OTHER files.
+
+    This is judged acceptable rather than worth the complexity of a second
+    pass: each rescue is still grounded in a real, explicit past user
+    decision about that specific pair (this never merges files with no
+    supporting evidence at all, unlike the transitivity bugs this same
+    session fixed for video matching, where NO evidence connected the
+    bridged files). The failure mode is narrower -- a duplicate the user
+    would still want flagged can quietly stop being surfaced, with no error
+    -- see test_two_independently_rescued_previews_are_never_checked_
+    against_each_other in tests/test_false_positives.py, which pins this
+    as expected rather than a bug to be rediscovered later.
     """
     groups = list(groups)
     if not store:
