@@ -187,12 +187,20 @@ class TestRememberNotDuplicates(unittest.TestCase):
 
 
 class TestForgetFromTheReviewScreen(unittest.TestCase):
+    """Mantis #2659: this action now confirms before clearing, matching the
+    Settings tab's "Forget all" button -- an irreversible, all-or-nothing
+    clear warrants the same safer default regardless of which screen it's
+    triggered from. messagebox.askyesno is mocked throughout, matching the
+    established pattern for testing confirm-then-act code in this codebase
+    (see tests/test_v121_guards.py) -- the real dialog would otherwise wait
+    on a click that never arrives in a headless test run.
+    """
 
     @classmethod
     def setUpClass(cls):
         cls.root = _get_root()
 
-    def test_forget_clears_the_store(self):
+    def test_forget_clears_the_store_after_confirming(self):
         with _StoreInTempDir() as store_dir:
             store = false_positives.FalsePositiveStore()
             store.remember(_rec("/fake/a.jpg"), _rec("/fake/b.jpg"))
@@ -200,16 +208,37 @@ class TestForgetFromTheReviewScreen(unittest.TestCase):
 
             v = _viewer(self.root, [_group([_rec("/fake/x.jpg")],
                                            [_rec("/fake/y.jpg")])])
-            n = v._forget_remembered_nonduplicates()
+            with patch("report_viewer.messagebox.askyesno", return_value=True) as ask:
+                n = v._forget_remembered_nonduplicates()
 
+            ask.assert_called_once()
             self.assertEqual(n, 1)
             self.assertEqual(len(false_positives.FalsePositiveStore.load(store_dir.path)), 0)
 
-    def test_forget_on_an_empty_store_is_harmless(self):
+    def test_declining_the_confirmation_leaves_the_store_untouched(self):
+        with _StoreInTempDir() as store_dir:
+            store = false_positives.FalsePositiveStore()
+            store.remember(_rec("/fake/a.jpg"), _rec("/fake/b.jpg"))
+            store.save(store_dir.path)
+
+            v = _viewer(self.root, [_group([_rec("/fake/x.jpg")],
+                                           [_rec("/fake/y.jpg")])])
+            with patch("report_viewer.messagebox.askyesno", return_value=False):
+                n = v._forget_remembered_nonduplicates()
+
+            self.assertEqual(n, 0)
+            self.assertEqual(len(false_positives.FalsePositiveStore.load(store_dir.path)), 1)
+
+    def test_forget_on_an_empty_store_is_harmless_and_never_asks(self):
+        """Nothing to forget -- the confirmation would be asking about
+        clearing nothing, so it must not even appear."""
         with _StoreInTempDir():
             v = _viewer(self.root, [_group([_rec("/fake/x.jpg")],
                                            [_rec("/fake/y.jpg")])])
-            self.assertEqual(v._forget_remembered_nonduplicates(), 0)
+            with patch("report_viewer.messagebox.askyesno") as ask:
+                self.assertEqual(v._forget_remembered_nonduplicates(), 0)
+
+            ask.assert_not_called()
 
 
 class TestTheDecisionSurvivesTheNextScan(unittest.TestCase):

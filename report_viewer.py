@@ -1857,11 +1857,39 @@ class ReportViewer(tk.Frame):
         return new_pairs
 
     def _forget_remembered_nonduplicates(self) -> int:
-        """Clear the whole remembered "not a duplicate" list.
+        """Clear the whole remembered "not a duplicate" list, after
+        confirming.
 
         Deliberately all-or-nothing: a per-pair editor would need a screen of
         its own, and the list is cheap to rebuild by unticking again.
+
+        Mantis #2659: this and the Settings tab's "Forget all" button are two
+        entry points to the same irreversible, all-or-nothing clear. The
+        Settings version confirmed via messagebox.askyesno from the start;
+        this one didn't, which was an unexplained inconsistency in safety
+        posture for the identical action depending only on which screen the
+        user clicked from. Resolved by making this one confirm too, rather
+        than removing the Settings tab's confirmation -- an irreversible,
+        whole-list clear warrants the safer default, and every other item in
+        this menu (Reset, Invert) is non-destructive in a way this action is
+        not: those can be undone by running another rule or hitting Reset;
+        a cleared list has no undo.
         """
+        try:
+            _n_current = len(false_positives.load_default())
+        except Exception:
+            _n_current = 0
+        if not _n_current:
+            return 0
+        if not messagebox.askyesno(
+            "Forget remembered non-duplicates",
+            f"Forget {_n_current} remembered \"not a duplicate\" pair(s)?\n\n"
+            "Those matches will be proposed again on the next scan. "
+            "No file is changed.",
+            parent=self.winfo_toplevel(),
+        ):
+            return 0
+
         store = false_positives.load_default()
         n = store.clear()
         saved = false_positives.save_default(store)

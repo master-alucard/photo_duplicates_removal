@@ -6259,6 +6259,12 @@ class App:
 
         All-or-nothing on purpose: a per-pair editor needs a screen of its own,
         and the list is cheap to rebuild by unticking again.
+
+        Mantis #2659: the review screen's Keep... menu has its own entry
+        point to this same store-clearing action (report_viewer.py's
+        _forget_remembered_nonduplicates). It used to skip confirmation;
+        this button's own confirmation is the one that stayed, deliberately
+        -- an irreversible, whole-list clear warrants the safer default.
         """
         store = false_positives.load_default()
         n = len(store)
