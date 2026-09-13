@@ -100,6 +100,25 @@ class TestKeepRuleResplitsGroups(unittest.TestCase):
         for i, g in enumerate(v._groups):
             self.assertEqual(_names(g.originals), [f"g{i}_new.jpg"])
 
+    def test_is_ambiguous_survives_a_bulk_rule(self):
+        """is_ambiguous describes HOW a group was formed (e.g. a video pair
+        whose content could not be confirmed), not which member is kept
+        within it -- re-picking a keeper must never clear or ignore that
+        flag."""
+        from scanner import DuplicateGroup
+        g = DuplicateGroup(
+            originals=[_rec("/fake/g0_old.jpg", mtime=100)],
+            previews=[_rec("/fake/g0_new.jpg", mtime=900)],
+            is_ambiguous=True,
+        )
+        g.group_id = "g0000"
+        v = _viewer(self.root, [g], keep_all_formats=False)
+
+        v._apply_keep_rule("newest")
+
+        self.assertTrue(v._groups[0].is_ambiguous,
+                        "a bulk keep-rule must not clear is_ambiguous")
+
     def test_checkboxes_are_rebuilt_for_the_new_split(self):
         v = _viewer(self.root, [self._two_file_group()], keep_all_formats=False)
         # User un-ticks the only preview before running the rule.

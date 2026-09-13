@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -115,8 +116,9 @@ def trash_files(
             # log is silently dropped and the run leaves no audit trail.
             try:
                 trash_dir.parent.mkdir(parents=True, exist_ok=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[mover] could not create {trash_dir.parent}: {exc}",
+                      file=sys.stderr)
         else:
             _ensure_trash_dir(trash_dir)
 
