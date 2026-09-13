@@ -3257,6 +3257,8 @@ class App:
             # video checkboxes would be UI-only and have no effect.
             if getattr(settings, "include_videos", False) and not self._custom_stop_flag[0]:
                 try:
+                    from library import get_library_or_none
+                    _video_lib = get_library_or_none()
                     cb("Collecting videos (main folder)…", 0, 1, "Comparing")
                     _main_videos = collect_videos(
                         main_path,
@@ -3264,6 +3266,7 @@ class App:
                         settings,
                         progress_cb=cb,
                         stop_flag=self._custom_stop_flag,
+                        library=_video_lib,
                     )
                     if not self._custom_stop_flag[0]:
                         cb("Collecting videos (check folder)…", 0, 1, "Comparing")
@@ -3273,6 +3276,7 @@ class App:
                             settings,
                             progress_cb=cb,
                             stop_flag=self._custom_stop_flag,
+                            library=_video_lib,
                         )
                     else:
                         _check_videos = []
@@ -6042,10 +6046,12 @@ class App:
             if getattr(settings, "include_videos", False):
                 cb("Collecting videos…", 0, 1, "Videos")
                 try:
+                    from library import get_library_or_none
                     _video_recs = collect_videos(
                         src, skip_paths, settings,
                         progress_cb=cb,
                         stop_flag=self._stop_flag,
+                        library=get_library_or_none(),
                     )
                     if not self._stop_flag[0] and _video_recs:
                         cb("Finding video duplicates…", 0, 1, "Videos")

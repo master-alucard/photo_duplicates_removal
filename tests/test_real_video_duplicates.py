@@ -326,6 +326,68 @@ def test_repeat_scan_uses_the_cache_and_matches_the_first_result(tmp_path):
            _names(first_groups[0].originals + first_groups[0].previews)
 
 
+def test_get_library_or_none_gives_real_caching_across_two_independent_scans(
+        tmp_path, monkeypatch):
+    """The production fix itself (Mantis #2748): main.py's three collect_videos
+    call sites now build their Library instance via
+    library.get_library_or_none() fresh on every scan, rather than never
+    passing one at all.  This drives that exact helper -- not a hand-built
+    Library kept alive across both calls, which the test above already
+    covers -- to prove two SEPARATE, independent scans (as two real
+    invocations of the app would be) still share a cache correctly through
+    disk, matching what a repeat scan in the GUI actually does.
+    """
+    import library
+
+    lib_dir = tmp_path / "_library"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(library, "get_library_dir", lambda: lib_dir)
+
+    video_dir = tmp_path / "videos"
+    video_dir.mkdir()
+    orig = _make_clip(video_dir / "orig.mp4", "testsrc", duration=2.0)
+    shutil.copy2(orig, video_dir / "copy.mp4")
+    s = _settings()
+
+    first_lib = library.get_library_or_none()
+    assert first_lib is not None, "a healthy temp library dir must load cleanly"
+    first_records = collect_videos(video_dir, set(), s, library=first_lib)
+    assert len(first_records) == 2
+
+    with pytest.MonkeyPatch.context() as mp:
+        calls = []
+        mp.setattr(scanner, "_extract_video_multi_frame_hashes",
+                  lambda *a, **kw: calls.append(1) or [])
+        mp.setattr(scanner, "_extract_video_thumb",
+                  lambda *a, **kw: calls.append(1) or None)
+
+        second_lib = library.get_library_or_none()
+        assert second_lib is not None
+        second_records = collect_videos(video_dir, set(), s, library=second_lib)
+
+    assert not calls, (
+        "a second, independently-loaded Library instance must still hit the "
+        "cache written by the first -- this is the exact gap #2748 reported: "
+        "production never called get_library_or_none() at all, so every scan "
+        "re-extracted every video regardless of how many times it had "
+        "already been scanned"
+    )
+    assert len(second_records) == 2
+
+
+def test_get_library_or_none_degrades_to_none_without_crashing(monkeypatch):
+    """A library failure must degrade to "no caching", never abort a scan --
+    matching load_scan_cache's identical contract for images."""
+    import library
+
+    def _broken_load(_dir=None):
+        raise OSError("disk not ready")
+
+    monkeypatch.setattr(library.Library, "load", staticmethod(_broken_load))
+
+    assert library.get_library_or_none() is None
+
+
 # ── 9. very short clips ──────────────────────────────────────────────────────
 
 def test_very_short_same_size_clips_do_not_crash(tmp_path):

@@ -761,6 +761,23 @@ def writeback_scan_results(folder: "str | Path", records: list) -> None:
         pass   # library write-back is best-effort
 
 
+def get_library_or_none() -> "Optional[Library]":
+    """Load the library for video caching, or None on any failure.
+
+    collect_videos() already handles its own cache loading/saving once given
+    a Library instance (load_video_cache / save_video_cache); the only piece
+    it needs from a caller is a safely-constructed instance to pass in. This
+    mirrors load_scan_cache's own try/except: a library failure must degrade
+    to "no caching, re-extract every file", never abort a scan -- see the
+    comment above load_scan_cache for why every one of these is best-effort
+    by design.
+    """
+    try:
+        return Library.load(get_library_dir())
+    except Exception:
+        return None
+
+
 # ── update_folder ──────────────────────────────────────────────────────────────
 
 def update_folder(
