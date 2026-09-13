@@ -1624,17 +1624,45 @@ class ReportViewer(tk.Frame):
                 return True
         return False
 
-    def _post_bulk_menu(self, widget: tk.Widget) -> None:
-        """Drop the keep-rule menu under the nav-bar button."""
+    def _build_bulk_menu(self) -> tk.Menu:
+        """Construct the Keep... menu, fully configured but not yet shown.
+
+        Split out from _post_bulk_menu so the gating logic below is testable
+        directly (inspecting entrycget("state")) without invoking tk_popup,
+        which expects a real event loop delivering the click or Escape that
+        ends it -- not available in a headless test run.
+
+        Every item disables itself when activating it is guaranteed to be a
+        no-op, matching the one item ("Forget remembered non-duplicates")
+        that already worked this way -- a consistent rule across the whole
+        menu, rather than the previous mix of gated and ungated items for
+        no stated reason.
+        """
         menu = tk.Menu(self, tearoff=0)
+        respect_formats = bool(getattr(self._settings, "keep_all_formats", False))
+        # Groups holding an already-moved file are skipped entirely by
+        # _apply_bulk_split; excluding them here too so the menu reflects
+        # what clicking a rule would actually attempt, not a theoretical
+        # split _apply_bulk_split would never apply.
+        _eligible_groups = [g for g in self._groups if not self._group_is_locked(g)]
         for rule, label in selection_rules.RULES.items():
-            menu.add_command(label=label,
-                             command=lambda r=rule: self._apply_keep_rule(r))
+            _would_change = any(
+                selection_rules.would_change(g, rule, respect_formats)
+                for g in _eligible_groups
+            )
+            menu.add_command(
+                label=label,
+                state=(tk.NORMAL if _would_change else tk.DISABLED),
+                command=lambda r=rule: self._apply_keep_rule(r))
         menu.add_separator()
-        menu.add_command(label="Invert keep / trash in every group",
-                         command=self._invert_groups)
-        menu.add_command(label="Reset to scan result",
-                         command=self._reset_scan_split)
+        menu.add_command(
+            label="Invert keep / trash in every group",
+            state=(tk.NORMAL if _eligible_groups else tk.DISABLED),
+            command=self._invert_groups)
+        menu.add_command(
+            label="Reset to scan result",
+            state=(tk.NORMAL if self._pristine_split else tk.DISABLED),
+            command=self._reset_scan_split)
         menu.add_separator()
         try:
             _n_remembered = len(false_positives.load_default())
@@ -1644,6 +1672,11 @@ class ReportViewer(tk.Frame):
             label=f"Forget remembered non-duplicates ({_n_remembered})",
             state=(tk.NORMAL if _n_remembered else tk.DISABLED),
             command=self._forget_remembered_nonduplicates)
+        return menu
+
+    def _post_bulk_menu(self, widget: tk.Widget) -> None:
+        """Drop the keep-rule menu under the nav-bar button."""
+        menu = self._build_bulk_menu()
         try:
             menu.tk_popup(widget.winfo_rootx(),
                           widget.winfo_rooty() + widget.winfo_height())

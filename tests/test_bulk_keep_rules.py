@@ -301,5 +301,105 @@ class TestApplyPathSeesTheNewSplit(unittest.TestCase):
         self.assertEqual(self._collect_paths_apply_would_trash(v), ["old.jpg"])
 
 
+def _entry_state(menu, label):
+    """Find a tk.Menu entry by its label text and return its state string.
+
+    tk.Menu has no by-label lookup; entries are addressed by index. Scanning
+    is the standard workaround and keeps these tests from depending on the
+    menu's exact item ordering.
+    """
+    for i in range(menu.index("end") + 1):
+        if menu.type(i) == "separator":
+            continue
+        if menu.entrycget(i, "label") == label:
+            return str(menu.entrycget(i, "state"))
+    raise AssertionError(f"no menu entry labelled {label!r}")
+
+
+class TestBulkMenuGating(unittest.TestCase):
+    """Mantis #2663: every item in the Keep... menu disables itself when
+    activating it is guaranteed to be a no-op, consistently -- rather than
+    the previous mix where only "Forget" did.
+
+    Built via _build_bulk_menu (menu construction split out from
+    _post_bulk_menu specifically so these tests never call tk_popup, which
+    expects a real event loop to deliver the click or Escape that ends it).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = _get_root()
+
+    def test_a_rule_that_would_change_something_is_enabled(self):
+        g = _group([_rec("/fake/old.jpg", mtime=100)],
+                   [_rec("/fake/new.jpg", mtime=900)])
+        v = _viewer(self.root, [g], keep_all_formats=False)
+
+        menu = v._build_bulk_menu()
+
+        self.assertEqual(_entry_state(menu, "Keep newest"), "normal")
+
+    def test_a_rule_that_would_change_nothing_is_disabled(self):
+        """The scan already kept the newest file; clicking "Keep newest"
+        again would be a pure no-op."""
+        g = _group([_rec("/fake/new.jpg", mtime=900)],
+                   [_rec("/fake/old.jpg", mtime=100)])
+        v = _viewer(self.root, [g], keep_all_formats=False)
+
+        menu = v._build_bulk_menu()
+
+        self.assertEqual(_entry_state(menu, "Keep newest"), "disabled")
+
+    def test_invert_disabled_with_no_groups(self):
+        v = _viewer(self.root, [])
+
+        menu = v._build_bulk_menu()
+
+        self.assertEqual(_entry_state(menu, "Invert keep / trash in every group"),
+                         "disabled")
+
+    def test_invert_enabled_with_a_real_group(self):
+        g = _group([_rec("/fake/a.jpg")], [_rec("/fake/b.jpg")])
+        v = _viewer(self.root, [g])
+
+        menu = v._build_bulk_menu()
+
+        self.assertEqual(_entry_state(menu, "Invert keep / trash in every group"),
+                         "normal")
+
+    def test_reset_disabled_before_any_rule_has_run(self):
+        g = _group([_rec("/fake/a.jpg")], [_rec("/fake/b.jpg")])
+        v = _viewer(self.root, [g])
+
+        menu = v._build_bulk_menu()
+
+        self.assertEqual(_entry_state(menu, "Reset to scan result"), "disabled")
+
+    def test_reset_enabled_after_a_rule_has_run(self):
+        g = _group([_rec("/fake/old.jpg", mtime=100)],
+                   [_rec("/fake/new.jpg", mtime=900)])
+        v = _viewer(self.root, [g], keep_all_formats=False)
+        v._apply_keep_rule("newest")
+
+        menu = v._build_bulk_menu()
+
+        self.assertEqual(_entry_state(menu, "Reset to scan result"), "normal")
+
+    def test_a_locked_group_is_excluded_from_rule_gating(self):
+        """A group whose file already moved is skipped entirely by
+        _apply_bulk_split -- the menu must reflect that, not report a rule
+        as available when it would touch nothing in practice."""
+        moved = _rec("/fake/moved.jpg", mtime=900)
+        g = _group([_rec("/fake/kept.jpg", mtime=100)], [moved])
+        v = _viewer(self.root, [g], keep_all_formats=False)
+        v._trashed_paths.add(moved.path)
+
+        menu = v._build_bulk_menu()
+
+        self.assertEqual(_entry_state(menu, "Keep newest"), "disabled")
+        self.assertEqual(_entry_state(menu, "Invert keep / trash in every group"),
+                         "disabled")
+
+
 if __name__ == "__main__":
     unittest.main()
