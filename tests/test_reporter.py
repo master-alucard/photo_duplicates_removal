@@ -195,6 +195,32 @@ class TestGroupCards:
         _, html = _run([g], tmp_path)
         assert "UNCERTAIN MATCH" not in html
 
+    def test_ambiguous_reason_becomes_a_title_attribute(self, tmp_path):
+        """Mantis #2747: find_video_duplicates records WHY a video group is
+        ambiguous; the HTML export surfaces it as a native tooltip via
+        title= on the badge, since a static export has no hover-JS of its
+        own to build."""
+        g = _simple_group(tmp_path, is_ambiguous=True, group_id="g0001")
+        g.ambiguous_reason = "content could not be checked for either file"
+        _, html = _run([g], tmp_path)
+        assert 'title="content could not be checked for either file"' in html
+
+    def test_ambiguous_reason_is_html_escaped(self, tmp_path):
+        g = _simple_group(tmp_path, is_ambiguous=True, group_id="g0001")
+        g.ambiguous_reason = 'contains <script> & "quotes"'
+        _, html = _run([g], tmp_path)
+        assert "<script>" not in html
+        assert "&lt;script&gt;" in html
+
+    def test_no_title_attribute_when_reason_is_empty(self, tmp_path):
+        """Image ambiguity has no reason text yet (getattr's own default) --
+        the badge must render exactly as it did before this field existed,
+        with no empty title="" attribute cluttering the markup."""
+        g = _simple_group(tmp_path, is_ambiguous=True, group_id="g0001")
+        assert g.ambiguous_reason == ""
+        _, html = _run([g], tmp_path)
+        assert "ambig-badge title=" not in html
+
     def test_multiple_groups_all_appear(self, tmp_path):
         groups = [_simple_group(tmp_path, group_id=f"g{i:04d}") for i in range(5)]
         _, html = _run(groups, tmp_path)

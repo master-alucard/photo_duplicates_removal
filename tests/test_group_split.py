@@ -661,6 +661,23 @@ class TestVideoZeroHashFix(unittest.TestCase):
 
         self.assertEqual(len(groups), 1, "same-size, both-unconfirmed videos must still group")
         self.assertTrue(groups[0].is_ambiguous)
+        self.assertTrue(
+            groups[0].ambiguous_reason,
+            "Mantis #2747: an ambiguous video group must say why -- a bare "
+            "badge with no reason is exactly the gap that ticket reported",
+        )
+
+    def test_confirmed_video_group_has_no_ambiguous_reason(self):
+        """A confirmed (non-ambiguous) group has nothing to explain."""
+        h = "abcd1234abcd1234"
+        a = self._video("a", duration=10.0, frame_hashes=[h] * 5)
+        b = self._video("b", duration=10.0, frame_hashes=[h] * 5)
+
+        groups = find_video_duplicates([a, b], self._settings())
+
+        self.assertEqual(len(groups), 1)
+        self.assertFalse(groups[0].is_ambiguous)
+        self.assertEqual(groups[0].ambiguous_reason, "")
 
 
 class TestGroup24BurstShotChainFix(unittest.TestCase):

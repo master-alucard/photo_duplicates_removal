@@ -273,7 +273,17 @@ def generate_report(
         if group.is_series:
             badges += '<span class="series-badge">SERIES \u2014 all images kept</span>'
         if is_ambiguous:
-            badges += '<span class="ambig-badge">\u26a0 UNCERTAIN MATCH \u2014 review manually, no files moved</span>'
+            # Mantis #2747: find_video_duplicates records WHY a video group
+            # is ambiguous (currently: content could not be checked for
+            # either file); image ambiguity has no reason text yet, so this
+            # is empty for image groups and the title attribute is simply
+            # absent.
+            _amb_reason = getattr(group, "ambiguous_reason", "")
+            _title_attr = f' title="{html.escape(_amb_reason)}"' if _amb_reason else ""
+            badges += (
+                f'<span class="ambig-badge"{_title_attr}>'
+                '\u26a0 UNCERTAIN MATCH \u2014 review manually, no files moved</span>'
+            )
 
         group_id = getattr(group, "group_id", f"g{idx:04d}")
         card_class = "card card-ambiguous" if is_ambiguous else "card"

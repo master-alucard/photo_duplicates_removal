@@ -439,6 +439,50 @@ def _info_btn(parent: tk.Widget, key: str, bg: str = _M_SURFACE) -> tk.Button:
     return btn
 
 
+def _bind_tooltip(widget: tk.Widget, text: str) -> None:
+    """Show *text* in a small borderless popup on hover, hide it on leave.
+
+    Mantis #2747: an ambiguous video group's badge said THAT it was
+    unconfirmed but never WHY (extraction failed vs. checked-and-
+    inconclusive), even though find_video_duplicates already knows
+    internally. A hover tooltip surfaces it without needing new dialog
+    plumbing or a wider badge that would crowd the group header row.
+
+    No-op if *text* is falsy, so callers can bind unconditionally for
+    every badge and only groups that actually set a reason get a tooltip.
+    """
+    if not text:
+        return
+
+    state: "dict[str, Optional[tk.Toplevel]]" = {"win": None}
+
+    def _show(event: "tk.Event") -> None:
+        if state["win"] is not None:
+            return
+        win = tk.Toplevel(widget)
+        win.wm_overrideredirect(True)
+        win.wm_attributes("-topmost", True)
+        win.wm_geometry(f"+{event.x_root + 12}+{event.y_root + 12}")
+        tk.Label(
+            win, text=text, justify=tk.LEFT, wraplength=320,
+            bg="#FFFFE0", fg="#000000", font=("Segoe UI", 8),
+            relief=tk.SOLID, borderwidth=1, padx=6, pady=4,
+        ).pack()
+        state["win"] = win
+
+    def _hide(_event: "tk.Event" = None) -> None:
+        if state["win"] is not None:
+            try:
+                state["win"].destroy()
+            except Exception:
+                pass
+            state["win"] = None
+
+    widget.bind("<Enter>", _show)
+    widget.bind("<Leave>", _hide)
+    widget.bind("<Destroy>", _hide)
+
+
 def _clamp_popup_x(x: int, menu_width: int, screen_width: int) -> int:
     """Slide a popup menu's left edge left just enough to stay fully on
     screen, without ever pushing it past the LEFT edge either.
@@ -954,11 +998,13 @@ class ReportViewer(tk.Frame):
                 " ≈ UNCONFIRMED — verify " if _is_video_group
                 else " ≈ UNCERTAIN — verify "
             )
-            _tklabel(
+            _amb_badge = _tklabel(
                 head, bg=_M_WARNING, fg="#FFFFFF", text=_amb_text,
                 font=("Segoe UI", 8, "bold"),
                 padx=6, pady=2,
-            ).pack(side=tk.LEFT, padx=4)
+            )
+            _amb_badge.pack(side=tk.LEFT, padx=4)
+            _bind_tooltip(_amb_badge, getattr(group, "ambiguous_reason", ""))
 
         # Applied state badge
         if apply_state == "full":

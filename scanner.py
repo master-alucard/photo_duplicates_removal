@@ -284,6 +284,14 @@ class DuplicateGroup:
     is_series: bool = False
     is_ambiguous: bool = False   # uncertain matches — not moved, flagged for review
     group_id: str = ""           # e.g., "g0001"
+    # Why is_ambiguous is set, for display next to the ambiguous badge
+    # (Mantis #2747). Optional and empty by default so every existing
+    # DuplicateGroup(...) call site across the codebase stays valid
+    # unchanged. Currently populated only by find_video_duplicates, which
+    # is also currently the only source with more than one possible reason
+    # to eventually distinguish -- image ambiguity (ambiguous_detection)
+    # has no reason text yet.
+    ambiguous_reason: str = ""
 
 
 # ── histogram computation ─────────────────────────────────────────────────────
@@ -2997,6 +3005,12 @@ def find_video_duplicates(
                 is_series=False,
                 is_ambiguous=is_amb,
                 group_id=f"v{group_counter:04d}",
+                ambiguous_reason=(
+                    "Same size and format, but neither file's content could "
+                    "be checked (frame extraction failed or was unavailable) "
+                    "-- unconfirmed, not necessarily wrong."
+                    if is_amb else ""
+                ),
             ))
 
     return groups

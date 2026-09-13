@@ -467,5 +467,77 @@ class TestPostBulkMenuUsesTheRealMenuWidth(unittest.TestCase):
                              "a menu popped at the extreme right edge must be pulled back")
 
 
+class TestBindTooltip(unittest.TestCase):
+    """Mantis #2747: an ambiguous video group's badge should say WHY.
+
+    Real <Enter>/<Leave> pointer-crossing events don't reliably fire via
+    Tk's synthetic event_generate on an unmapped/withdrawn widget (verified
+    empirically -- this is a Tk limitation, not specific to this codebase),
+    so these tests check what IS reliably observable headlessly: whether
+    _bind_tooltip actually registers handlers, conditioned correctly on
+    whether there's a reason to show. The tooltip's own visual appearance
+    (position, wrapping, colors) needs a manual look, same as any other
+    hover UI in this app.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = _get_root()
+
+    def test_empty_text_binds_nothing(self):
+        import tkinter as tk
+        from report_viewer import _bind_tooltip
+
+        lbl = tk.Label(self.root)
+        _bind_tooltip(lbl, "")
+
+        self.assertEqual(lbl.bind("<Enter>"), "")
+        self.assertEqual(lbl.bind("<Leave>"), "")
+
+    def test_real_text_binds_enter_and_leave(self):
+        import tkinter as tk
+        from report_viewer import _bind_tooltip
+
+        lbl = tk.Label(self.root)
+        _bind_tooltip(lbl, "a real reason")
+
+        self.assertNotEqual(lbl.bind("<Enter>"), "")
+        self.assertNotEqual(lbl.bind("<Leave>"), "")
+
+
+class TestAmbiguousVideoGroupRendersWithoutError(unittest.TestCase):
+    """An ambiguous video group's tooltip wiring must not break rendering
+    the group card at all -- a real render, not just the helper in
+    isolation."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = _get_root()
+
+    def _video_rec(self, path, mtime=0.0):
+        from scanner import ImageRecord
+        return ImageRecord(
+            path=Path(path), width=0, height=0, file_size=1000,
+            phash="0" * 16, dhash=None, mtime=mtime, brightness=128.0,
+            histogram=None, companions=None, metadata_count=0,
+            is_video=True,
+        )
+
+    def test_renders_with_a_reason_present(self):
+        from scanner import DuplicateGroup
+
+        g = DuplicateGroup(
+            originals=[self._video_rec("/fake/a.mp4", mtime=100)],
+            previews=[self._video_rec("/fake/b.mp4", mtime=200)],
+            is_ambiguous=True,
+            ambiguous_reason="content could not be checked for either file",
+        )
+        g.group_id = "v0001"
+
+        v = _viewer(self.root, [g])  # must not raise
+
+        self.assertEqual(len(v._groups), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
