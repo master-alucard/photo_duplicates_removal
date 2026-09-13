@@ -1095,6 +1095,12 @@ class App:
                         variable=self.all_formats_var).pack(side=tk.LEFT)
         _info_btn(_qs_fmt_row, "keep_all_formats").pack(side=tk.LEFT, padx=2)
 
+        # These video-setting widgets are duplicated 4 places (this row, the
+        # advanced-mode block below, Compare Scan's block, and Settings ->
+        # Detection) since each screen needs its own local checkbox bound to
+        # the same Tk variable -- Mantis #2751. A label-text change here
+        # needs the same edit everywhere else (search "Also find video
+        # duplicates").
         _qs_video_row = ttk.Frame(self._quick_speed_frame)
         _qs_video_row.pack(fill=tk.X, pady=(4, 0))
         ttk.Checkbutton(_qs_video_row, text="Also find video duplicates",
@@ -1156,6 +1162,8 @@ class App:
         _info_btn(_crows[3], "keep_all_formats").pack(side=tk.LEFT, padx=2)
 
         # Video duplicate detection row
+        # See the quick-mode row above for why this is duplicated 4 places
+        # (Mantis #2751).
         ttk.Checkbutton(_crows[4], text="Also find video duplicates",
                         variable=self.include_videos_var).pack(side=tk.LEFT)
         _info_btn(_crows[4], "include_videos").pack(side=tk.LEFT, padx=2)
@@ -2213,6 +2221,36 @@ class App:
         ttk.Label(r, text="Treat all same-size duplicates normally instead of keeping burst shots",
                   foreground=_M_HINT, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=8)
 
+        # ── Videos ──────────────────────────────────────────────────────
+        # Mantis #2751: these settings previously lived nowhere in the
+        # Settings dialog -- only triplicated by hand across the Scan tab's
+        # quick/advanced "Key Settings" panels and Compare Scan's own copy,
+        # which is exactly the pattern that let a stale checkbox label ship
+        # in iteration 4. Adding them here too (same Tk variables, so state
+        # stays in sync automatically) at least gives Settings -> Detection
+        # a canonical, discoverable copy, matching where every other
+        # matching toggle on this screen lives. If you change a video
+        # setting's on-screen label, all 4 sites need the same edit: here,
+        # and the Scan tab's quick-mode row, advanced-mode block, and
+        # Compare Scan's block (search "Show video thumbnails").
+        r = _row(det)
+        ttk.Checkbutton(r, text="Also find video duplicates",
+                        variable=self.include_videos_var).pack(side=tk.LEFT)
+        _info_btn(r, "include_videos").pack(side=tk.LEFT, padx=2)
+        ttk.Label(r, text="  ").pack(side=tk.LEFT)
+        ttk.Checkbutton(r, text="Show video thumbnails",
+                        variable=self.video_use_thumb_var).pack(side=tk.LEFT)
+        _info_btn(r, "video_use_thumb").pack(side=tk.LEFT, padx=2)
+
+        r = _row(det)
+        ttk.Label(r, text="    Compare Conditions:").pack(side=tk.LEFT)
+        ttk.Checkbutton(r, text="Same format",
+                        variable=self.video_match_format_var).pack(side=tk.LEFT, padx=(6, 0))
+        _info_btn(r, "video_match_format").pack(side=tk.LEFT, padx=2)
+        ttk.Checkbutton(r, text="Same file size",
+                        variable=self.video_match_size_var).pack(side=tk.LEFT, padx=(6, 0))
+        _info_btn(r, "video_match_size").pack(side=tk.LEFT, padx=2)
+
         # ── Parallel threads ──────────────────────────────────────────────
         import os as _os
         _max_thr = max(1, _os.cpu_count() or 1)
@@ -2539,6 +2577,8 @@ class App:
         _info_btn(_ksrows[3], "keep_all_formats").pack(side=tk.LEFT, padx=2)
 
         # Row 4: Video duplicates
+        # See the quick-mode row in the Scan tab for why this is duplicated
+        # 4 places (Mantis #2751).
         ttk.Checkbutton(_ksrows[4], text="Also find video duplicates",
                         variable=self.include_videos_var).pack(side=tk.LEFT)
         _info_btn(_ksrows[4], "include_videos").pack(side=tk.LEFT, padx=2)
