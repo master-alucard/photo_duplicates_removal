@@ -1101,7 +1101,7 @@ class App:
                         variable=self.include_videos_var).pack(side=tk.LEFT)
         _info_btn(_qs_video_row, "include_videos").pack(side=tk.LEFT, padx=2)
         ttk.Label(_qs_video_row, text="  ").pack(side=tk.LEFT)
-        ttk.Checkbutton(_qs_video_row, text="Compare thumbnail frames",
+        ttk.Checkbutton(_qs_video_row, text="Show video thumbnails",
                         variable=self.video_use_thumb_var).pack(side=tk.LEFT)
         _info_btn(_qs_video_row, "video_use_thumb").pack(side=tk.LEFT, padx=2)
 
@@ -1160,7 +1160,7 @@ class App:
                         variable=self.include_videos_var).pack(side=tk.LEFT)
         _info_btn(_crows[4], "include_videos").pack(side=tk.LEFT, padx=2)
         ttk.Label(_crows[4], text="  ", width=3).pack(side=tk.LEFT)
-        ttk.Checkbutton(_crows[4], text="Compare thumbnail frames",
+        ttk.Checkbutton(_crows[4], text="Show video thumbnails",
                         variable=self.video_use_thumb_var).pack(side=tk.LEFT)
         _info_btn(_crows[4], "video_use_thumb").pack(side=tk.LEFT, padx=2)
 
@@ -2535,7 +2535,7 @@ class App:
                         variable=self.include_videos_var).pack(side=tk.LEFT)
         _info_btn(_ksrows[4], "include_videos").pack(side=tk.LEFT, padx=2)
         ttk.Label(_ksrows[4], text="  ", width=3).pack(side=tk.LEFT)
-        ttk.Checkbutton(_ksrows[4], text="Compare thumbnail frames",
+        ttk.Checkbutton(_ksrows[4], text="Show video thumbnails",
                         variable=self.video_use_thumb_var).pack(side=tk.LEFT)
         _info_btn(_ksrows[4], "video_use_thumb").pack(side=tk.LEFT, padx=2)
 

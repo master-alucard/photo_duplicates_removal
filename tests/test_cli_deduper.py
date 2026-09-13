@@ -283,6 +283,24 @@ class TestRememberedNonDuplicates(_CliTestBase):
         self.assertEqual(code, 0)
         self.assertIn("Duplicate groups  : 1", out)
 
+    def test_the_gui_setting_is_honoured_too_not_only_the_cli_flag(self):
+        """Turning the checkbox off in the GUI (apply_remembered_nonduplicates
+        in settings.json) must have the same effect as --no-remembered on a
+        CLI run against that same settings file -- a user should not have to
+        remember a separate CLI flag for a decision they already made in the
+        GUI."""
+        import json
+        self.remember_pair(self.original, self.duplicate)
+        deduper.SETTINGS_PATH.write_text(
+            json.dumps({"apply_remembered_nonduplicates": False}),
+            encoding="utf-8",
+        )
+
+        code, out = self.run_cli("--scan", str(self.tmp), "--threshold", "90")
+
+        self.assertEqual(code, 0)
+        self.assertIn("Duplicate groups  : 1", out)
+
     def test_a_remembered_pair_is_not_moved_either(self):
         """Suppression must reach the move, not only the report."""
         self.remember_pair(self.original, self.duplicate)

@@ -935,7 +935,7 @@ class ReportViewer(tk.Frame):
 
         if getattr(group, "is_ambiguous", False):
             _amb_text = (
-                " ≈ SIZE MATCH — verify " if _is_video_group
+                " ≈ UNCONFIRMED — verify " if _is_video_group
                 else " ≈ UNCERTAIN — verify "
             )
             _tklabel(

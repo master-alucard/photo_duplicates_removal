@@ -24,6 +24,16 @@ scans slower rather than faster:
   * The full read happens only when the partial digest also collides. For
     files of 128 KB or less the partial digest already covered every byte, so
     no second pass is needed.
+
+Reused for video: scanner.find_video_duplicates calls find_clone_map() too,
+once per (extension, size) bucket, to confirm the most common real video
+duplicate (an exact copy) before falling back to perceptual frame hashing.
+Nothing here is image-specific -- paths are opened generically -- but a
+change made with only the image caller in mind (a different call cadence,
+an assumption about typical file sizes) could affect video matching without
+that being obvious from this file alone. The ``sizes`` parameter exists
+specifically for the video caller: every member of one bucket already
+shares a known size, so passing it in skips a redundant stat() per file.
 """
 from __future__ import annotations
 

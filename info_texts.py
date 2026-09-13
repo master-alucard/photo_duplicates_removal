@@ -180,7 +180,10 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "hashes either way.\n\n"
         "Files whose size is unique are never opened, so the check costs "
         "nothing on a library without copies. Turn it off only to rule it "
-        "out while diagnosing a scan."
+        "out while diagnosing a scan.\n\n"
+        "Applies to images only. Video duplicate detection always checks "
+        "exact byte content as one of its signals, independent of this "
+        "setting -- see \"Find Video Duplicates\" above."
     ),
     "apply_remembered_nonduplicates": (
         "Remembered non-duplicates",
@@ -462,8 +465,9 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Videos are grouped by exact file size (and, by default, matching "
         "format) first, then confirmed as duplicates either by exact byte "
         "content or by comparing several frames spread across each video "
-        "alongside its duration.  Two videos of different sizes are never "
-        "compared to each other -- see \"Match Exact File Size\" below.\n\n"
+        "alongside its duration.  Turning off \"Match Exact File Size\" "
+        "below lifts the size requirement, so same-format videos of "
+        "different sizes can also be confirmed by content alone.\n\n"
         "Supported formats: MP4, MOV, AVI, MKV, WMV, M4V, WebM, FLV, 3GP, "
         "TS/MTS/M2TS, MPG/MPEG, and more.\n\n"
         "Tip: frame comparison requires the bundled ffmpeg (or OpenCV if "

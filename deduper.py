@@ -324,8 +324,11 @@ def main(argv: "list[str] | None" = None) -> int:
         return 1
 
     # Apply the review screen's remembered "not a duplicate" decisions so a
-    # scripted run proposes the same set a GUI run would.
-    if not args.no_remembered:
+    # scripted run proposes the same set a GUI run would. Respects the GUI's
+    # own toggle (settings.json's apply_remembered_nonduplicates) as well as
+    # --no-remembered, so turning the checkbox off in the GUI has the same
+    # effect on a CLI run against that settings file, not just in the GUI.
+    if not args.no_remembered and getattr(settings, "apply_remembered_nonduplicates", True):
         _fp_store = false_positives.load_default()
         if _fp_store:
             _before = len(groups)
