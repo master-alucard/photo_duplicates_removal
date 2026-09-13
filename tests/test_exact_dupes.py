@@ -197,6 +197,41 @@ class TestStopFlag:
 
         assert find_clone_map(files, stop_flag=[True]) == {}
 
+    def test_full_digest_stops_mid_read(self, tmp_path):
+        """A large file's own read loop must check stop_flag, not just the
+        per-file check between files -- otherwise Stop can block for as long
+        as one full read takes, which for a multi-GB video pair (the case
+        that motivated this) is a real, user-visible hang."""
+        big = _write(tmp_path / "big.bin", b"x" * (3 * exact_dupes.CHUNK))
+
+        with pytest.raises(InterruptedError):
+            exact_dupes.full_digest(big, stop_flag=[True])
+
+    def test_full_digest_without_a_stop_flag_is_unaffected(self, tmp_path):
+        """Existing callers that never pass stop_flag keep working exactly
+        as before -- this must stay a pure addition."""
+        data = b"y" * (3 * exact_dupes.CHUNK)
+        big = _write(tmp_path / "big.bin", data)
+
+        assert exact_dupes.full_digest(big) == exact_dupes.full_digest(big, stop_flag=None)
+        assert exact_dupes.full_digest(big) == exact_dupes.full_digest(big, stop_flag=[False])
+
+    def test_find_clone_map_treats_a_mid_read_interruption_like_an_unreadable_file(self, tmp_path):
+        """InterruptedError (raised by full_digest when stopped mid-read) is
+        an OSError subclass, so find_clone_map's existing
+        ``except OSError: continue`` around the full_digest call already
+        handles it correctly with no change needed there: the interrupted
+        file is excluded from its cluster, same as any file it could not
+        read, and the call does not crash."""
+        big_a = _write(tmp_path / "a.bin", b"z" * (3 * exact_dupes.CHUNK))
+        big_b = _write(tmp_path / "b.bin", b"z" * (3 * exact_dupes.CHUNK))
+
+        with patch.object(exact_dupes, "full_digest",
+                          side_effect=InterruptedError("stopped")):
+            result = find_clone_map([big_a, big_b])
+
+        assert result == {}
+
 
 # ── clone records ─────────────────────────────────────────────────────────────
 

@@ -66,11 +66,30 @@ def partial_digest(path: "Path | str", size: int) -> str:
     return h.hexdigest()
 
 
-def full_digest(path: "Path | str") -> str:
-    """Digest of the whole file."""
+def full_digest(path: "Path | str", stop_flag: "Optional[list]" = None) -> str:
+    """Digest of the whole file.
+
+    find_clone_map already checks stop_flag between files, but a genuine
+    video duplicate is exactly the pair whose partial digest matched and so
+    escalates to a full read (the size<=2*CHUNK shortcut only applies to
+    small files) -- for a multi-GB video pair, that single read could
+    otherwise make Stop block for as long as one full hash takes, with no
+    checkpoint at all inside it. Checked once per _READ_BLOCK (1 MB):
+    negligible next to the disk read itself, and more than fine-grained
+    enough that Stop's added latency here is in the same ballpark as every
+    other Stop-check point in this codebase.
+
+    Raises InterruptedError (a stdlib OSError subclass) when stopped
+    mid-read, so the existing ``except OSError: continue`` in find_clone_map
+    already handles it correctly with no caller-side change: an interrupted
+    digest is treated exactly like an unreadable file -- skipped, no
+    byte-identity conclusion drawn for it.
+    """
     h = hashlib.blake2b(digest_size=_DIGEST_SIZE)
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(_READ_BLOCK), b""):
+            if stop_flag and stop_flag[0]:
+                raise InterruptedError("full_digest stopped mid-read")
             h.update(block)
     return h.hexdigest()
 
@@ -144,7 +163,7 @@ def find_clone_map(
                     if stop_flag and stop_flag[0]:
                         return clone_map
                     try:
-                        clusters[full_digest(paths[i])].append(i)
+                        clusters[full_digest(paths[i], stop_flag=stop_flag)].append(i)
                     except OSError:
                         continue
 
