@@ -90,6 +90,17 @@ jobs:
           $ver = $tag.TrimStart('v')
           echo "VERSION=$ver" >> $env:GITHUB_OUTPUT
 
+      # ── 8b. Build the release body from docs/CHANGELOG.md ─────────────────────
+      # The "## vX.Y.Z" section for the tag becomes the GitHub Release notes.
+      # A missing section does not fail the build; it emits a warning and
+      # publishes a generic body (see .github/scripts/release_notes.py).
+      - name: Extract release notes from CHANGELOG
+        run: |
+          python .github/scripts/release_notes.py "${{ github.ref_name }}" docs/CHANGELOG.md release_notes.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "--- release_notes.md ---"
+          Get-Content release_notes.md
+
       # ── 9. Patch the installer version in installer.iss ───────────────────────
       - name: Patch version in installer.iss
         run: |
@@ -137,21 +148,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: "Image Deduper ${{ steps.version.outputs.VERSION }}"
-          body: |
-            ## What's new in ${{ steps.version.outputs.VERSION }}
-
-            ### Fixed: Compare Scan with overlapping folders
-            - **A file can no longer be shown as a keeper and offered for deletion at the same time.** If the Check folder was inside the Main folder (for example Main = `D:\Photos` and Check = `D:\Photos\2024`), every file in the inner folder counted as belonging to both, so the same photo could appear as the copy to keep *and* as a duplicate to remove.
-            - **Overlapping folders now warn you before the scan starts**, explaining what will happen and letting you pick different folders instead. If you choose to continue, files in the inner folder are treated as belonging to that folder only, so nothing is ever kept and deleted at once.
-
-            > Builds on v1.2.3 (large-scan memory fix) and v1.2.2 (compare-scan trash-path fix, safer CLI, dark-mode dialogs).
-
-            ---
-
-            ## Installation
-            Download **ImageDeduper-Setup-${{ steps.version.outputs.VERSION }}.exe** below and run it.
-
-            **Includes:** Python runtime and all dependencies (Pillow, imagehash, rawpy + LibRaw, piexif, PyWavelets, NumPy, SciPy) — no separate Python installation needed.
+          body_path: release_notes.md
           files: installer\installer_output\*.exe
           draft: false
           prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-alpha') }}

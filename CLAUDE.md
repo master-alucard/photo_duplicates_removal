@@ -39,9 +39,12 @@ git tag v1.X.Y && git push origin v1.X.Y
 # GitHub Actions builds EXE + installer and creates a GitHub Release automatically
 ```
 
-**On every release, two files must be updated manually:**
+**On every release, three files must be updated manually:**
 - `about_tab.py` → `APP_VERSION = "X.Y.Z"`
 - `installer/installer.iss` → `#define AppVersion "X.Y.Z"`
+- `docs/CHANGELOG.md` → add a `## vX.Y.Z (YYYY-MM-DD)` section. CI builds the
+  GitHub Release body from it (`.github/scripts/release_notes.py`); a missing
+  section publishes generic notes with a warning.
 
 ## Architecture
 

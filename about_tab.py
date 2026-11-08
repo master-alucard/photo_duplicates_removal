@@ -4,8 +4,9 @@ about_tab.py — About page for Image Deduper.
 Provides build_about_tab(parent, app) which fills a ttk.Frame with:
   - App identity (name, version, copyright, links)
   - Auto-update toggle + Check Now button
-  - Privacy policy
-  - Open-source library attributions
+  - Support development link (katador.net/support)
+  - Privacy policy (in-app text + link to the online policy)
+  - Open-source library attributions, including the bundled FFmpeg binary
   - System information
 """
 from __future__ import annotations
@@ -28,6 +29,8 @@ APP_COPYRIGHT = "© 2026 Katador.net  ·  All rights reserved."
 APP_EMAIL     = "office@katador.net"
 GITHUB_URL    = "https://github.com/master-alucard/photo_duplicates_removal"
 WEBSITE_URL   = "https://katador.net"
+SUPPORT_URL   = "https://katador.net/support"
+PRIVACY_URL   = "https://katador.net/privacy/imagededuper"
 RELEASES_API  = "https://api.github.com/repos/master-alucard/photo_duplicates_removal/releases/latest"
 
 # ── Material Design 3 colour palette (light defaults, overwritten by _apply_theme) ──
@@ -139,8 +142,23 @@ _LIBRARIES = [
     ("PyWavelets",  "",        "MIT License",       "https://pywavelets.readthedocs.io"),
     ("piexif",      "≥ 1.1.3", "MIT License",       "https://piexif.readthedocs.io"),
     ("rawpy",       "≥ 0.18",  "MIT License (opt)", "https://letmaik.github.io/rawpy"),
+    ("ttkbootstrap", "≥ 1.10", "MIT License",       "https://ttkbootstrap.readthedocs.io"),
+    ("send2trash",  "≥ 1.8",   "BSD-3-Clause",      "https://github.com/arsenetar/send2trash"),
+    ("imageio-ffmpeg", "≥ 0.5.1", "BSD-2-Clause",   "https://github.com/imageio/imageio-ffmpeg"),
+    ("FFmpeg",      "",        "LGPL v2.1+ / GPL",  "https://ffmpeg.org"),
     ("Python",      sys.version.split()[0], "PSF License", "https://python.org"),
 ]
+
+# Shown under the library table. FFmpeg is a separate binary shipped inside the
+# imageio-ffmpeg wheel, not a Python package, so it gets its own notice.
+_FFMPEG_NOTICE = (
+    "Video thumbnails and video duplicate detection use the FFmpeg program "
+    "bundled by imageio-ffmpeg. FFmpeg is licensed under the GNU LGPL v2.1 or "
+    "later; the bundled build may include GPL-licensed components, in which "
+    "case the GNU GPL applies to that binary. FFmpeg is a trademark of Fabrice "
+    "Bellard. Source code and licence details: https://ffmpeg.org/legal.html"
+)
+_FFMPEG_LEGAL_URL = "https://ffmpeg.org/legal.html"
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -383,15 +401,33 @@ def build_about_tab(frame: ttk.Frame, app: "App") -> None:
     if app.auto_update_var.get():
         threading.Thread(target=_auto_check_bg, daemon=True).start()
 
-    # ── 3. Privacy Policy card ────────────────────────────────────────────
+    # ── 3. Support card ───────────────────────────────────────────────────
+    sup_inner = _section(inner, "Support development")
+
+    tk.Label(
+        sup_inner,
+        text=("Image Deduper is free, with no ads and no tracking. If it has "
+              "saved you time or disk space, you can support its development."),
+        font=("Segoe UI", 9), bg=_SURFACE, fg=_TEXT2,
+        wraplength=640, justify=tk.LEFT,
+    ).pack(anchor=tk.W, pady=(0, 8))
+
+    _mat_btn(sup_inner, "Support development",
+             lambda: _open_url(SUPPORT_URL),
+             _BTN_PRIMARY, font_size=9).pack(anchor=tk.W)
+
+    # ── 4. Privacy Policy card ────────────────────────────────────────────
     priv_inner = _section(inner, "Privacy Policy")
 
+    priv_row = tk.Frame(priv_inner, bg=_SURFACE)
+    priv_row.pack(fill=tk.X)
+
     priv_text = tk.Text(
-        priv_inner, wrap=tk.WORD, relief=tk.FLAT, padx=4, pady=4,
+        priv_row, wrap=tk.WORD, relief=tk.FLAT, padx=4, pady=4,
         bg=_PRIVACY_BG, fg=_TEXT2, font=("Segoe UI", 9),
         height=14, state=tk.DISABLED,
     )
-    priv_sb = ttk.Scrollbar(priv_inner, orient=tk.VERTICAL,
+    priv_sb = ttk.Scrollbar(priv_row, orient=tk.VERTICAL,
                              command=priv_text.yview)
     priv_text.configure(yscrollcommand=priv_sb.set)
     priv_sb.pack(side=tk.RIGHT, fill=tk.Y)
@@ -401,7 +437,14 @@ def build_about_tab(frame: ttk.Frame, app: "App") -> None:
     priv_text.insert("1.0", _PRIVACY_POLICY)
     priv_text.configure(state=tk.DISABLED)
 
-    # ── 4. Open-source libraries card ─────────────────────────────────────
+    priv_link_row = tk.Frame(priv_inner, bg=_SURFACE)
+    priv_link_row.pack(fill=tk.X, pady=(8, 0))
+    tk.Label(priv_link_row, text="Full policy online:",
+             font=("Segoe UI", 9), bg=_SURFACE, fg=_TEXT2).pack(side=tk.LEFT, padx=(0, 6))
+    _link_btn(priv_link_row, PRIVACY_URL.replace("https://", ""), PRIVACY_URL,
+              bg=_SURFACE).pack(side=tk.LEFT)
+
+    # ── 5. Open-source libraries card ─────────────────────────────────────
     lib_inner = _section(inner, "Open-Source Libraries")
 
     for name, ver, lic, url in _LIBRARIES:
@@ -418,7 +461,14 @@ def build_about_tab(frame: ttk.Frame, app: "App") -> None:
 
         _link_btn(row, url, url, bg=_SURFACE).pack(side=tk.LEFT)
 
-    # ── 5. System information card ────────────────────────────────────────
+    tk.Frame(lib_inner, height=1, bg=_DIVIDER).pack(fill=tk.X, pady=(10, 8))
+    tk.Label(lib_inner, text=_FFMPEG_NOTICE,
+             font=("Segoe UI", 9), bg=_SURFACE, fg=_TEXT2,
+             wraplength=640, justify=tk.LEFT).pack(anchor=tk.W)
+    _link_btn(lib_inner, "FFmpeg licence and source", _FFMPEG_LEGAL_URL,
+              bg=_SURFACE).pack(anchor=tk.W, pady=(4, 0))
+
+    # ── 6. System information card ────────────────────────────────────────
     sys_inner = _section(inner, "System Information")
 
     def _sys_row(label: str, value: str) -> None:
