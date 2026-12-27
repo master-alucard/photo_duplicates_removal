@@ -15,7 +15,7 @@ import webbrowser
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from ttkbootstrap import Style as _TtkbStyle
 
 # ── dependency check ─────────────────────────────────────────────────────────
@@ -56,6 +56,7 @@ except ImportError:
 from config import Settings, DEFAULTS, load_settings, save_settings
 from info_texts import INFO_TEXTS
 import theme as _theme_mod
+import ui_icons
 import ui_animations as _anim
 from progress_tracker import PhaseTracker
 from media_decode import is_confirmed_damaged
@@ -379,6 +380,31 @@ def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw) -> tk.B
     btn.bind("<FocusOut>", _focus_out)
     # Brief pressed-state feedback (100 ms darker bg on click)
     _anim.bind_press_feedback(btn)
+    ui_icons.decorate(btn, font_size)
+    return btn
+
+
+def _segment_btn(parent, text: str, variable: tk.Variable, value: str,
+                 command, width: int) -> tk.Radiobutton:
+    """One half of a two-way switch; the chosen half is blue with white text."""
+    btn = tk.Radiobutton(
+        parent, text=text, variable=variable, value=value, command=command,
+        bg=_M3_SURFACE2, selectcolor=_BTN_PRIMARY, font=("Segoe UI", 9, "bold"),
+        indicatoron=False, width=width, relief=tk.FLAT, bd=0, pady=5,
+        highlightthickness=2, highlightbackground=_CARD_BG,
+        highlightcolor=_ACCENT_DARK, cursor="hand2",
+    )
+
+    def _sync(*_) -> None:
+        on = variable.get() == value
+        fg = "#FFFFFF" if on else _M_TEXT1
+        btn.configure(
+            fg=fg, activeforeground=fg,
+            activebackground=_darken_color(_BTN_PRIMARY) if on else _M3_SURFACE3)
+
+    trace = variable.trace_add("write", _sync)
+    btn.bind("<Destroy>", lambda _e: variable.trace_remove("write", trace))
+    _sync()
     return btn
 
 
@@ -491,6 +517,15 @@ def _configure_material_style(style: ttk.Style) -> None:
     style.configure("TLabelframe.Label", font=_font_bold,
                     foreground=_ACCENT, background=_CARD_BG)
 
+    style.configure("TRadiobutton", padding=[0, 0, 10, 0])
+    _theme_mod.register_ttk_styles("Page.TFrame", "Page.TLabel", "Card.TFrame")
+
+    # ── Bars: visible without shouting ───────────────────────────────────
+    for side in ("Horizontal", "Vertical"):
+        style.configure(f"{side}.TScrollbar", troughcolor=_M3_SURFACE2)
+        style.configure(f"{side}.TProgressbar", troughcolor=_M3_SURFACE3)
+    style.map("TCombobox", fieldbackground=[("readonly", _CARD_BG)])
+
     # ── Treeview (accent selection) ──────────────────────────────────────
     style.configure("Treeview", rowheight=42)
     if _IS_DARK:
@@ -505,6 +540,24 @@ def _configure_material_style(style: ttk.Style) -> None:
 
 
 # ── app icon ─────────────────────────────────────────────────────────────────
+
+def _cover_label_strip(event: tk.Event) -> None:
+    """Let the page show above a card.
+
+    ttk paints a LabelFrame's colour from the top of its title, half a line
+    above the border, which leaves a white strip on the off-white page.
+    """
+    card = event.widget
+    if not isinstance(card, ttk.LabelFrame) or hasattr(card, "_label_strip"):
+        return
+    font = tkfont.Font(font=("Segoe UI", 9, "bold"))
+    height = font.metrics("linespace") // 2 - 1
+    title_end = 12 + font.measure(str(card.cget("text")))
+    card._label_strip = [tk.Frame(card, bg=_BG) for _ in range(2)]
+    card._label_strip[0].place(x=0, y=0, width=6, height=height, bordermode="outside")
+    card._label_strip[1].place(x=title_end, y=0, relwidth=1, height=height,
+                               bordermode="outside")
+
 
 def _find_ico() -> "Path | None":
     """Return the path to assets/app.ico, handling both source and PyInstaller bundle."""
@@ -665,7 +718,9 @@ class App:
         self.root.geometry("1160x800")
         self.root.configure(bg=_BG)
         self.root.resizable(True, True)
-        self.root.minsize(700, 520)
+        # Narrower than this, tab names and button rows are cut off.
+        self.root.minsize(min(self.root.winfo_screenwidth(), round(
+            1000 * max(1.0, self.root.winfo_fpixels("1i") / 96))), 520)
 
         # Refresh UI after the PC wakes from sleep (canvas can go blank)
         self.root.bind("<FocusIn>", self._on_focus_in)
@@ -684,7 +739,8 @@ class App:
 
         # Apply ttkbootstrap theme + colour tokens before any widget is created
         dark = self.settings.dark_mode
-        self._ttkb_style = _TtkbStyle(theme="darkly" if dark else "litera")
+        _theme_mod.adapt_ttkbootstrap()
+        self._ttkb_style = _TtkbStyle(theme=_theme_mod.THEME_NAMES[dark])
         _apply_theme(dark)
         import about_tab as _about_mod, library_tab as _lib_mod, report_viewer as _rv_mod
         _about_mod._apply_theme(dark)
@@ -766,6 +822,8 @@ class App:
         style = ttk.Style()
         _configure_material_style(style)
 
+        self.root.bind_class("TLabelframe", "<Map>", _cover_label_strip)
+
         # Header — M3 top app bar
         hdr = tk.Frame(self.root, bg=_M_HEADER_BG)
         hdr.pack(fill=tk.X)
@@ -811,6 +869,11 @@ class App:
         self._build_library_tab()
         self._build_settings_tab()
         self._build_about_tab()
+
+        # ttkbootstrap writes its own defaults for a widget class when the first
+        # widget of that class is created, over the styles set above.
+        _configure_material_style(style)
+        self.root.after_idle(lambda: _configure_material_style(style))
 
         # Bind tab indicator after all tabs are added so bbox() works correctly
         try:
@@ -1096,15 +1159,8 @@ class App:
         mode_row = ttk.Frame(self._scan_mode_card)
         mode_row.pack(fill=tk.X)
         for val, lbl in (("quick", "Quick"), ("advanced", "Advanced")):
-            rb = tk.Radiobutton(
-                mode_row, text=lbl, variable=self._mode_var, value=val,
-                bg=_M3_SURFACE2, fg=_M_TEXT1, font=("Segoe UI", 9, "bold"),
-                indicatoron=False, width=12, relief=tk.FLAT,
-                command=self._on_mode_change,
-                selectcolor=_ACCENT, activebackground=_M3_SURFACE3,
-                bd=0, pady=5,
-            )
-            rb.pack(side=tk.LEFT, padx=2)
+            _segment_btn(mode_row, lbl, self._mode_var, val,
+                         self._on_mode_change, 12).pack(side=tk.LEFT)
 
         # Quick Speed card (quick mode only)
         self._quick_speed_frame = ttk.LabelFrame(body, text="Scan Speed", padding=(12, 8, 12, 10))
@@ -1376,7 +1432,7 @@ class App:
         _mat_btn(self._results_new_frame, "   +  Start New Scan   ",
                  self._new_scan_prompt, _BTN_PRIMARY, font_size=11).pack()
         ttk.Label(self._results_new_frame,
-                  text="Clears current results and starts a new scan.",
+                  text="Clears current results and starts a new scan.", style="Page.TLabel",
                   foreground=_M_HINT3, font=("Segoe UI", 8)).pack(pady=(6, 0))
 
         # Container for the embedded ReportViewer (packed on demand)
@@ -1519,7 +1575,7 @@ class App:
             tk.Label(cell, text=vstr, font=("Segoe UI", 20, "bold"),
                      bg=cell_bg, fg=fg).pack(anchor=tk.W)
             tk.Label(cell, text=label, font=("Segoe UI", 8),
-                     bg=cell_bg, fg=_M_HINT5).pack(anchor=tk.W)
+                     bg=cell_bg, fg=_M_TEXT2).pack(anchor=tk.W)
 
         _stat_cell(stats_row, files, "files scanned")
         _dup_tint = _M_ERROR_TINT if n_groups > 0 else None
@@ -2103,17 +2159,17 @@ class App:
 
         col_cfg = [
             ("date",     "Date",      130, "w"),
-            ("duration", "Duration",   70, "center"),
+            ("duration", "Duration",   70, "w"),
             ("src",      "Source",    210, "w"),
-            ("files",    "Files",      60, "center"),
-            ("groups",   "Groups",     60, "center"),
-            ("dups",     "Dups",       60, "center"),
-            ("dup_pct",  "Dup %",      60, "center"),
+            ("files",    "Files",      60, "e"),
+            ("groups",   "Groups",     60, "e"),
+            ("dups",     "Dups",       60, "e"),
+            ("dup_pct",  "Dup %",      60, "e"),
             ("dry_run",  "Dry Run",    65, "center"),
             ("applied",  "Applied",    65, "center"),
         ]
         for cid, head, w, anch in col_cfg:
-            self._hist_tree.heading(cid, text=head)
+            self._hist_tree.heading(cid, text=head, anchor=anch)
             self._hist_tree.column(cid, width=w, anchor=anch)
 
         vsb = ttk.Scrollbar(tab, orient="vertical", command=self._hist_tree.yview)
@@ -2244,7 +2300,7 @@ class App:
         ttk.Checkbutton(r, text="Ambiguous Match Detection",
                         variable=self.ambig_var).pack(side=tk.LEFT)
         _info_btn(r, "ambiguous_detection").pack(side=tk.LEFT, padx=2)
-        self._slider_row(det, "  Ambiguous Threshold Factor", self.ambig_factor_var,
+        self._slider_row(det, "Ambiguous Threshold Factor", self.ambig_factor_var,
                          1.0, 3.0, 1.3, 2.0, 1.5, "ambiguous_threshold_factor", 0.1,
                          lambda v: f"{v:.1f}\u00d7")
 
@@ -2584,6 +2640,7 @@ class App:
         ttk.Label(self._custom_estimate_frame, textvariable=self._custom_estimate_var,
                   foreground=_M_HINT2, font=("Segoe UI", 8, "italic"),
                   style="Page.TLabel").pack(anchor=tk.W)
+        self._custom_estimate_after_id = self.root.after(700, self._update_custom_estimate)
 
         # Resume notice (Compare Scan)
         self._custom_resume_frame = ttk.Frame(body, style="Page.TFrame")
@@ -2758,7 +2815,7 @@ class App:
         _mat_btn(self._custom_results_new_frame, "   +  Start New Compare Scan   ",
                  self._new_custom_scan, _BTN_PRIMARY, font_size=11).pack()
         ttk.Label(self._custom_results_new_frame,
-                  text="Clears current results and starts a new compare scan.",
+                  text="Clears current results and starts a new compare scan.", style="Page.TLabel",
                   foreground=_M_HINT3, font=("Segoe UI", 8)).pack(pady=(6, 0))
 
         # Container for embedded ReportViewer (shown on demand)
@@ -4099,7 +4156,7 @@ class App:
         save_settings(self.settings, SETTINGS_PATH)
 
         # Switch ttkbootstrap theme + re-apply colour constants in every module
-        self._ttkb_style.theme_use("darkly" if dark else "litera")
+        self._ttkb_style.theme_use(_theme_mod.THEME_NAMES[dark])
         _apply_theme(dark)
         import about_tab as _about_mod, library_tab as _lib_mod
         import report_viewer as _rv_mod
@@ -4128,13 +4185,6 @@ class App:
             child.destroy()
         self.root.configure(bg=_BG)
         self._build_ui()
-
-        # Force re-apply material style overrides after ttkbootstrap theme switch
-        # (multiple deferred re-applies to beat ttkbootstrap's lazy updates)
-        style = ttk.Style()
-        _configure_material_style(style)
-        for delay in (50, 150, 400):
-            self.root.after(delay, lambda: _configure_material_style(ttk.Style()))
 
         # Restore persistent state (resume notices, last results, etc.)
         self._check_resume_state()
@@ -4300,7 +4350,7 @@ class App:
         ttk.Label(sf_lbl_row, text="Source folders:", anchor=tk.W).pack(side=tk.LEFT)
         ttk.Button(sf_lbl_row, text="Add…",
                    command=self._merge_add_source).pack(side=tk.RIGHT, padx=(4, 0))
-        ttk.Button(sf_lbl_row, text="Remove selected",
+        ttk.Button(sf_lbl_row, text="Remove selected", bootstyle="secondary-outline",
                    command=self._merge_remove_source).pack(side=tk.RIGHT, padx=4)
 
         self._merge_src_listbox = tk.Listbox(
@@ -4312,40 +4362,31 @@ class App:
         for sf in self._merge_source_folders:
             self._merge_src_listbox.insert(tk.END, sf)
         # Inline empty-state hint shown only while the listbox is empty so
-        # the user knows the next action is "Add Source".
+        # the user knows the next action is "Add…".
         self._merge_src_hint_lbl = tk.Label(
             self._merge_folders_section,
-            text="No source folders yet — click Add Source to pick one.",
-            bg=_BG, fg=_M_HINT2, font=("Segoe UI", 8, "italic"),
+            text="No source folders yet. Click Add… to pick one.",
+            bg=_CARD_BG, fg=_M_HINT2, font=("Segoe UI", 8, "italic"),
         )
         self._merge_refresh_src_hint()
 
         # ── Mode ─────────────────────────────────────────────────────────
         mode_card = ttk.LabelFrame(body, text="Merge Mode", padding=(12, 8, 12, 10))
         mode_card.pack(fill=tk.X, pady=(0, 8))
-        for val, lbl, desc in (
+        mode_card.columnconfigure(1, weight=1)
+        for row, (val, lbl, desc) in enumerate((
             ("destructive", "Destructive (default)",
              "Originals are physically moved to main; duplicates stay in source. "
              "Trash step removes those leftover source duplicates."),
             ("nondestructive", "Non-destructive",
              "Originals are copied to main; source folders are not depleted. "
              "Trash step removes only intra-folder duplicates; main is untouched."),
-        ):
-            rb = tk.Radiobutton(
-                mode_card, text=lbl, variable=self._merge_mode_var, value=val,
-                bg=_M3_SURFACE2, fg=_M_TEXT1, font=("Segoe UI", 9, "bold"),
-                indicatoron=False, width=22, relief=tk.FLAT,
-                command=self._on_setting_change,
-                selectcolor=_ACCENT, activebackground=_M3_SURFACE3,
-                bd=0, pady=5,
-            )
-            rb.pack(side=tk.LEFT, padx=2)
-            # bg matches the surrounding ttk.LabelFrame (_M3_SURFACE2) rather
-            # than _CARD_BG so the caption doesn't sit on a white rectangle
-            # inside the grey card — and so it flips correctly under dark theme.
-            tk.Label(mode_card, text=f"  {desc}",
-                     bg=_M3_SURFACE2, fg=_M_HINT2,
-                     font=("Segoe UI", 8), wraplength=400, justify=tk.LEFT).pack(anchor=tk.W, pady=(0, 4))
+        )):
+            _segment_btn(mode_card, lbl, self._merge_mode_var, val,
+                         self._on_setting_change, 22).grid(row=row, column=0, pady=1)
+            tk.Label(mode_card, text=desc, bg=_CARD_BG, fg=_M_HINT2,
+                     font=("Segoe UI", 8), wraplength=640, justify=tk.LEFT,
+                     ).grid(row=row, column=1, sticky=tk.W, padx=(12, 0))
 
         # ── Key settings ──────────────────────────────────────────────────
         ks = ttk.LabelFrame(body, text="Settings", padding=(10, 6, 10, 8))
@@ -5091,7 +5132,7 @@ class App:
             tk.Label(cell, text=vstr, font=("Segoe UI", 20, "bold"),
                      bg=cell_bg, fg=fg).pack(anchor=tk.W)
             tk.Label(cell, text=label, font=("Segoe UI", 8),
-                     bg=cell_bg, fg=_M_HINT5).pack(anchor=tk.W)
+                     bg=cell_bg, fg=_M_TEXT2).pack(anchor=tk.W)
 
         _stat_cell(stats_row, total_files, "files scanned")
         _to_main_lbl = f"files to {action_word} to main"

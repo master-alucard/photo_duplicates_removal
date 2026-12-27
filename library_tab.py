@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from main import App   # type-check only — avoids circular import at runtime
 
+import ui_icons
 from library import (
     Library,
     FolderEntry,
@@ -147,6 +148,7 @@ def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw) -> tk.B
 
     btn.bind("<Enter>", _enter)
     btn.bind("<Leave>", _leave)
+    ui_icons.decorate(btn, font_size)
     return btn
 
 
@@ -491,7 +493,7 @@ class _LibraryTabController:
         self._tree.column("updated", width=150, minwidth=120, stretch=False)
 
         # Row tags for status colours
-        self._tree.tag_configure("ok",      foreground=_SUCCESS)
+        self._tree.tag_configure("ok",      foreground=_TEXT1)
         self._tree.tag_configure("moved",   foreground=_WARNING)
         self._tree.tag_configure("missing", foreground=_ERROR)
         self._tree.tag_configure("unknown", foreground=_TEXT3)

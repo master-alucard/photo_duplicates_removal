@@ -18,7 +18,7 @@ from typing import Callable, List, Optional
 _THUMB_SEMAPHORE = threading.Semaphore(12)
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import font as tkfont, messagebox, ttk
 
 try:
     from PIL import Image as PILImage, ImageTk
@@ -28,6 +28,8 @@ except ImportError:
 
 import false_positives
 import selection_rules
+import ui_icons
+from theme import on_colour
 from media_decode import open_for_display
 from scanner import DuplicateGroup, ImageRecord
 import error_handler
@@ -121,6 +123,8 @@ _M_ERROR        = "#C62828"
 _M_ERROR_TINT   = "#FFCDD2"
 _M_WARNING      = "#E65100"
 _M_WARNING_TINT = "#FFF3E0"
+_M_UNSURE_TINT  = "#FFF3E0"
+_M_UNSURE_FG    = "#BF360C"
 _M_PURPLE       = "#6A1B9A"
 _M_DIVIDER      = "#DDE1E6"
 _M_TEXT1        = "#1B1B1F"
@@ -140,7 +144,7 @@ def _apply_theme(dark: bool = False) -> None:
     """Overwrite module colours from the theme palette."""
     global _M_BG, _M_SURFACE, _M_PRIMARY, _M_PRIMARY_DARK, _M_PRIMARY_TINT
     global _M_SUCCESS, _M_SUCCESS_TINT, _M_ERROR, _M_ERROR_TINT
-    global _M_WARNING, _M_WARNING_TINT, _M_PURPLE
+    global _M_WARNING, _M_WARNING_TINT, _M_PURPLE, _M_UNSURE_TINT, _M_UNSURE_FG
     global _M_DIVIDER, _M_TEXT1, _M_TEXT2, _M_TEXT3
     global _M_SOLO_TINT, _M_SOLO_BORDER, _M_BROKEN_TINT, _M_BROKEN_BDR
     global _M_MANUAL, _M_MANUAL_TINT, _M_MANUAL_HDR, _M_MANUAL_DARK
@@ -161,6 +165,8 @@ def _apply_theme(dark: bool = False) -> None:
     _M_ERROR_TINT   = p["ERROR_TINT"]
     _M_WARNING      = p["WARNING"]
     _M_WARNING_TINT = p["WARNING_TINT"]
+    _M_UNSURE_TINT  = p["UNSURE_TINT"]
+    _M_UNSURE_FG    = p["UNSURE_FG"]
     _M_DIVIDER      = p["DIVIDER"]
     _M_TEXT1        = p["TEXT1"]
     _M_TEXT2        = p["TEXT2"]
@@ -343,6 +349,7 @@ def _mat_btn(
     btn.bind("<Enter>", _enter)
     btn.bind("<Leave>", _leave)
 
+    ui_icons.decorate(btn, font_size)
     if initial_disabled:
         _mat_disable(btn)
     return btn
@@ -458,7 +465,31 @@ def _info_btn(parent: tk.Widget, key: str, bg: str = _M_SURFACE) -> tk.Button:
     return btn
 
 
-def _bind_tooltip(widget: tk.Widget, text: str) -> None:
+def _detail_text(rec: ImageRecord) -> str:
+    """Size line under a thumbnail; videos add their length."""
+    dims = f"{rec.width}×{rec.height}" if rec.width else ""
+    length = rec.length_label() if getattr(rec, "is_video", False) else ""
+    return "  ".join(p for p in (dims, length, rec.size_label()) if p)
+
+
+def _fit_text(widget: tk.Widget, text: str, width: int) -> str:
+    """Shorten *text* in the middle until it is at most *width* px wide."""
+    font = tkfont.Font(font=widget.cget("font"))
+    if width <= 1 or font.measure(text) <= width:
+        return text
+    lo, hi = 0, len(text)                       # characters kept
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        head = mid // 3
+        if font.measure(text[:head] + "…" + text[len(text) - (mid - head):]) <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    head = lo // 3
+    return text[:head] + "…" + text[len(text) - (lo - head):]
+
+
+def _bind_tooltip(widget: tk.Widget, text: "str | Callable[[], str]") -> None:
     """Show *text* in a small borderless popup on hover, hide it on leave.
 
     Mantis #2747: an ambiguous video group's badge said THAT it was
@@ -483,7 +514,8 @@ def _bind_tooltip(widget: tk.Widget, text: str) -> None:
         win.wm_attributes("-topmost", True)
         win.wm_geometry(f"+{event.x_root + 12}+{event.y_root + 12}")
         tk.Label(
-            win, text=text, justify=tk.LEFT, wraplength=320,
+            win, text=text() if callable(text) else text,
+            justify=tk.LEFT, wraplength=320,
             bg="#FFFFE0", fg="#000000", font=("Segoe UI", 8),
             relief=tk.SOLID, borderwidth=1, padx=6, pady=4,
         ).pack()
@@ -708,12 +740,6 @@ class ReportViewer(tk.Frame):
             parts.append(f"{len(self._solo_originals)} unique")
         if self._broken_files:
             parts.append(f"{len(self._broken_files)} broken")
-        _tklabel(
-            hdr, bg=_RV_HEADER_BG, fg=_RV_HEADER_STATS,
-            text="  ·  ".join(parts),
-            font=("Segoe UI", 9),
-        ).pack(side=tk.LEFT, padx=4)
-
         # Right side of header: status, revert, apply
         self._status_lbl = _tklabel(hdr, bg=_RV_HEADER_BG, fg=_RV_HEADER_STATS,
                                     text="", font=("Segoe UI", 9))
@@ -738,12 +764,22 @@ class ReportViewer(tk.Frame):
             _RV_HEADER_BG, fg=_RV_HEADER_STATS, font_size=9)
         self._change_folder_btn.pack(side=tk.RIGHT, padx=(0, 4), pady=8)
 
-        # Current trash destination label
+        # The numbers, and below them where "Move Duplicates" puts the files.
+        # Side by side they did not fit, and the path was cut off mid-word.
+        info = _tkframe(hdr, bg=_RV_HEADER_BG)
+        info.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 12))
+        self._header_info = info        # gives way to the Revert buttons
+        _tklabel(
+            info, bg=_RV_HEADER_BG, fg=_RV_HEADER_STATS,
+            text="  ·  ".join(parts), font=("Segoe UI", 9), anchor=tk.W,
+        ).pack(fill=tk.X)
         self._trash_folder_lbl = _tklabel(
-            hdr, bg=_RV_HEADER_BG, fg=_RV_HEADER_STATS,
-            text=self._get_trash_folder_display(),
-            font=("Segoe UI", 8))
-        self._trash_folder_lbl.pack(side=tk.RIGHT, padx=(8, 0))
+            info, bg=_RV_HEADER_BG, fg=_RV_HEADER_STATS,
+            font=("Segoe UI", 8), anchor=tk.W, width=1)
+        self._trash_folder_lbl.pack(fill=tk.X)
+        self._trash_folder_lbl.bind("<Configure>", self._show_trash_folder)
+        _bind_tooltip(self._trash_folder_lbl, lambda: str(self._trash_folder()))
+        self._show_trash_folder()
 
         # ── Header separator line ─────────────────────────────────────────
         _tkframe(self, bg=_M_DIVIDER, height=1).pack(fill=tk.X)
@@ -989,9 +1025,14 @@ class ReportViewer(tk.Frame):
         n_orig = len(group.originals)
         _is_video_group = any(getattr(r, "is_video", False) for r in group.originals + group.previews)
         _kind = "video" if _is_video_group else "original"
+        _unsure = getattr(group, "is_ambiguous", False)
+        if _unsure:
+            _found = f"{n_prev} possible cop{'ies' if n_prev != 1 else 'y'}"
+        else:
+            _found = f"{n_prev} duplicate{'s' if n_prev != 1 else ''}"
         lbl = (
             f"Group #{idx + 1}  ·  {n_orig} {_kind}{'s' if n_orig != 1 else ''}"
-            f"  ·  {n_prev} duplicate{'s' if n_prev != 1 else ''}"
+            f"  ·  {_found}"
         )
         _tklabel(
             head, bg=_M_PRIMARY_TINT, fg=_M_PRIMARY, text=lbl,
@@ -999,26 +1040,26 @@ class ReportViewer(tk.Frame):
         ).pack(side=tk.LEFT, padx=8, pady=8)
 
         if _is_video_group:
-            _tklabel(
-                head, bg="#5C6BC0", fg="#FFFFFF", text=" 🎬 VIDEO ",
+            ui_icons.decorate(_tklabel(
+                head, bg="#5C6BC0", fg="#FFFFFF", text="🎬 VIDEO",
                 font=("Segoe UI", 8, "bold"),
-                padx=6, pady=2,
-            ).pack(side=tk.LEFT, padx=4)
+                padx=8, pady=2,
+            ), 8).pack(side=tk.LEFT, padx=4)
 
         if group.is_series:
             _tklabel(
-                head, bg=_M_PURPLE, fg="#FFFFFF", text=" SERIES — all kept ",
+                head, bg=_M_PURPLE, fg=on_colour(_M_PURPLE), text=" SERIES — all kept ",
                 font=("Segoe UI", 8, "bold"),
                 padx=6, pady=2,
             ).pack(side=tk.LEFT, padx=4)
 
-        if getattr(group, "is_ambiguous", False):
+        if _unsure:
             _amb_text = (
                 " ≈ UNCONFIRMED — verify " if _is_video_group
                 else " ≈ UNCERTAIN — verify "
             )
             _amb_badge = _tklabel(
-                head, bg=_M_WARNING, fg="#FFFFFF", text=_amb_text,
+                head, bg=_M_WARNING, fg=on_colour(_M_WARNING), text=_amb_text,
                 font=("Segoe UI", 8, "bold"),
                 padx=6, pady=2,
             )
@@ -1028,21 +1069,21 @@ class ReportViewer(tk.Frame):
         # Applied state badge
         if apply_state == "full":
             _tklabel(
-                head, bg=_M_SUCCESS, fg="#FFFFFF",
+                head, bg=_M_SUCCESS, fg=on_colour(_M_SUCCESS),
                 text=f" ✓ {n_trashed} trashed ",
                 font=("Segoe UI", 8, "bold"),
                 padx=6, pady=2,
             ).pack(side=tk.LEFT, padx=4)
         elif apply_state == "partial":
             _tklabel(
-                head, bg=_M_WARNING, fg="#FFFFFF",
+                head, bg=_M_WARNING, fg=on_colour(_M_WARNING),
                 text=f" ⚠ {n_trashed}/{n_checked} trashed ",
                 font=("Segoe UI", 8, "bold"),
                 padx=6, pady=2,
             ).pack(side=tk.LEFT, padx=4)
 
         # "In calibration" badge — always created, shown/hidden dynamically
-        calib_badge = _tklabel(head, bg=_M_WARNING, fg="#FFFFFF",
+        calib_badge = _tklabel(head, bg=_M_WARNING, fg=on_colour(_M_WARNING),
                                text=" 📋 In calibration ",
                                font=("Segoe UI", 8, "bold"),
                                padx=6, pady=2)
@@ -1055,6 +1096,17 @@ class ReportViewer(tk.Frame):
         calib_btn_frame.pack(side=tk.RIGHT, padx=8, pady=6)
         self._group_calib_containers[idx] = calib_btn_frame
         self._populate_calib_area(idx)
+
+        # Why the scan was not sure, readable without hovering over the badge
+        _why = getattr(group, "ambiguous_reason", "") if _unsure else ""
+        if _why:
+            why_lbl = _tklabel(
+                card, bg=_M_UNSURE_TINT, fg=_M_TEXT1, text=_why,
+                font=("Segoe UI", 9), justify=tk.LEFT, anchor=tk.W,
+                padx=12, pady=6, wraplength=900)
+            why_lbl.pack(fill=tk.X)
+            why_lbl.bind("<Configure>", lambda e, w=why_lbl: w.configure(
+                wraplength=max(200, e.width - 24)))
 
         # ── Body: originals | separator | previews ───────────────────────
         body = _tkframe(card, bg=_M_SURFACE)
@@ -1091,7 +1143,9 @@ class ReportViewer(tk.Frame):
         _tkframe(body, bg=_M_DIVIDER, width=1).grid(row=0, column=1, sticky="ns")
 
         # Previews column — label and tile state change after apply
-        prev_col_bg = "#EEEEEE" if apply_state == "full" else _M_ERROR_TINT
+        # amber instead of red while nothing is decided yet
+        prev_col_bg = ("#EEEEEE" if apply_state == "full"
+                       else _M_UNSURE_TINT if _unsure else _M_ERROR_TINT)
         prev_col = tk.Frame(body, padx=10, pady=8)
         prev_col.configure(bg=prev_col_bg)
         prev_col.grid(row=0, column=2, sticky="nsew")
@@ -1103,6 +1157,9 @@ class ReportViewer(tk.Frame):
         elif apply_state == "partial":
             prev_lbl_text = f"{_dup_kind} — {n_trashed}/{n_checked} trashed  →  trash/"
             prev_lbl_fg   = _M_WARNING
+        elif _unsure:
+            prev_lbl_text = "Possible copies — tick the ones to move to trash/"
+            prev_lbl_fg   = _M_UNSURE_FG
         else:
             prev_lbl_text = f"{_dup_kind} to trash  →  trash/"
             prev_lbl_fg   = _M_ERROR
@@ -1121,8 +1178,9 @@ class ReportViewer(tk.Frame):
             v = self._image_vars[key]  # pre-created by _init_vars
             trashed = rec.path in self._trashed_paths
             tile_bg = "#E0E0E0" if trashed else prev_col_bg
-            self._build_image_tile(prev_grid, rec, v, img_idx % 4, img_idx // 4,
-                                   bg=tile_bg, max_thumb=120, trashed=trashed, group_idx=idx)
+            # Same picture size as the original, so the two can be compared
+            self._build_image_tile(prev_grid, rec, v, img_idx % 3, img_idx // 3,
+                                   bg=tile_bg, trashed=trashed, group_idx=idx)
 
     # ── per-folder page (Mode B in-app report) ────────────────────────────────
 
@@ -1258,6 +1316,8 @@ class ReportViewer(tk.Frame):
         # recognisable as a video even before the frame arrives (or if ffmpeg
         # is unavailable and the frame never arrives).
         _is_video_tile = getattr(rec, "is_video", False)
+        if getattr(rec, "duration", None):
+            self._video_duration_cache[rec.path] = rec.duration
         _placeholder = self._get_placeholder(max_thumb, bg, video=_is_video_tile)
         thumb_lbl = tk.Label(tile, image=_placeholder)
         thumb_lbl.configure(bg=bg)
@@ -1267,10 +1327,10 @@ class ReportViewer(tk.Frame):
 
         if trashed:
             # ── Trashed tile: show badge, gray out, disable checkbox ─────
-            _tklabel(
+            ui_icons.decorate(_tklabel(
                 tile, bg=bg, fg="#757575", text="🗑  Trashed",
                 font=("Segoe UI", 8, "bold"),
-            ).pack(pady=(2, 0))
+            ), 8).pack(pady=(2, 0))
 
             fname = rec.path.name
             _tklabel(
@@ -1278,10 +1338,9 @@ class ReportViewer(tk.Frame):
                 font=("Segoe UI", 8),
                 wraplength=max_thumb,
             ).pack()
-            _dim_text = rec.size_label() if getattr(rec, "is_video", False) else f"{rec.width}×{rec.height}  {rec.size_label()}"
             _tklabel(
-                tile, bg=bg, fg="#9E9E9E",
-                text=_dim_text,
+                tile, bg=bg, fg="#757575",
+                text=_detail_text(rec),
                 font=("Segoe UI", 8),
             ).pack()
         else:
@@ -1355,20 +1414,13 @@ class ReportViewer(tk.Frame):
                     wraplength=max_thumb,
                 ).pack()
 
-            if getattr(rec, "is_video", False):
-                _tklabel(
-                    tile, bg=bg, fg=_M_TEXT2,
-                    text=f"🎬  {rec.size_label()}",
-                    font=("Segoe UI", 8),
-                ).pack()
-            else:
-                _tklabel(
-                    tile, bg=bg, fg=_M_TEXT2,
-                    text=f"{rec.width}×{rec.height}  {rec.size_label()}",
-                    font=("Segoe UI", 8),
-                ).pack()
             _tklabel(
-                tile, bg=bg, fg=_M_TEXT3,
+                tile, bg=bg, fg=_M_TEXT2,
+                text=_detail_text(rec),
+                font=("Segoe UI", 8),
+            ).pack()
+            _tklabel(
+                tile, bg=bg, fg=_M_TEXT2,
                 text=rec.date_label(),
                 font=("Segoe UI", 8),
             ).pack()
@@ -1440,8 +1492,8 @@ class ReportViewer(tk.Frame):
                     # Duration overlay (top-left) — probe once, cache result
                     if path not in self._video_duration_cache:
                         try:
-                            from scanner import _probe_video_duration
-                            self._video_duration_cache[path] = _probe_video_duration(path)
+                            from video_scan import probe
+                            self._video_duration_cache[path] = probe(path).duration
                         except Exception:
                             self._video_duration_cache[path] = None
                     dur = self._video_duration_cache.get(path)
@@ -1589,12 +1641,12 @@ class ReportViewer(tk.Frame):
             if idx in self._fp_calib_groups:
                 _mat_btn(container, "✗  Remove from Calibration",
                          lambda i=idx: self._toggle_fp_calib(i),
-                         bg=_M_WARNING, fg="#FFFFFF", font_size=8,
+                         bg=_M_WARNING, fg=on_colour(_M_WARNING), font_size=8,
                          ).pack(side=tk.RIGHT, padx=4)
             else:
                 _mat_btn(container, "+  Add to Calibration",
                          lambda i=idx: self._toggle_fp_calib(i),
-                         bg=_M_WARNING_TINT, fg=_M_WARNING, font_size=8,
+                         bg=_M_WARNING_TINT, fg=_M_UNSURE_FG, font_size=8,
                          ).pack(side=tk.RIGHT, padx=4)
 
     def _update_group_calib_area(self, idx: int) -> None:
@@ -1994,20 +2046,20 @@ class ReportViewer(tk.Frame):
 
     # ── apply / revert ────────────────────────────────────────────────────────
 
-    def _get_trash_folder_display(self) -> str:
-        """Return a short display string for the current trash destination."""
+    def _show_trash_folder(self, event: "tk.Event | None" = None) -> None:
+        """Write the destination into the header, shortened to what fits."""
+        lbl = self._trash_folder_lbl
+        width = event.width if event is not None else lbl.winfo_width()
+        lbl.configure(text=_fit_text(lbl, f"Trash folder: {self._trash_folder()}", width - 4))
+
+    def _trash_folder(self) -> Path:
+        """Where "Move Duplicates" puts the files."""
         out = self._out_folder
         if out:
-            folder = Path(out) / "trash"
-        else:
-            first_preview = next(
-                (r for g in self._groups for r in (g.previews or [])), None
-            )
-            folder = (first_preview.path.parent / "trash") if first_preview else Path("trash")
-        s = str(folder)
-        if len(s) > 48:
-            s = "…" + s[-45:]
-        return f"\U0001f4c1  {s}"
+            return Path(out) / "trash"
+        first_preview = next(
+            (r for g in self._groups for r in (g.previews or [])), None)
+        return (first_preview.path.parent / "trash") if first_preview else Path("trash")
 
     def _on_change_folder(self) -> None:
         """Open a folder browser so the user can redirect the trash destination."""
@@ -2028,7 +2080,7 @@ class ReportViewer(tk.Frame):
             except Exception:
                 pass
         if hasattr(self, "_trash_folder_lbl"):
-            self._trash_folder_lbl.configure(text=self._get_trash_folder_display())
+            self._show_trash_folder()
 
     def _on_apply(self) -> None:
         """Collect checked-preview paths and move them to trash. Originals stay."""
@@ -2154,7 +2206,8 @@ class ReportViewer(tk.Frame):
     def _show_revert_buttons(self) -> None:
         """Reveal the revert buttons in the header bar (idempotent)."""
         if hasattr(self, "_revert_frame") and not self._revert_frame.winfo_ismapped():
-            self._revert_frame.pack(side=tk.RIGHT, padx=(0, 4), pady=8)
+            self._revert_frame.pack(side=tk.RIGHT, padx=(0, 4), pady=8,
+                                    before=self._header_info)
 
     def _show_results_panel(
         self,
@@ -2526,6 +2579,10 @@ class ReportViewer(tk.Frame):
 
     # ── false-positive calibration popup ────────────────────────────────────
 
+    def _is_video_group(self, idx: int) -> bool:
+        grp = self._groups[idx]
+        return any(getattr(r, "is_video", False) for r in grp.originals + grp.previews)
+
     def _run_fp_calibration(self) -> None:
         """Open false-positive calibration popup."""
         if not self._fp_calib_groups:
@@ -2541,9 +2598,14 @@ class ReportViewer(tk.Frame):
 
         # Summary
         n_groups = len(self._fp_calib_groups)
+        # The threshold is for photos.  Videos are compared by picture and
+        # sound and would only add wrong zero distances.
+        n_videos = sum(
+            1 for idx in self._fp_calib_groups
+            if idx < len(self._groups) and self._is_video_group(idx))
         n_fp = 0
         for idx in self._fp_calib_groups:
-            if idx >= len(self._groups):
+            if idx >= len(self._groups) or self._is_video_group(idx):
                 continue
             grp = self._groups[idx]
             for img_idx in range(len(grp.previews)):
@@ -2567,6 +2629,8 @@ class ReportViewer(tk.Frame):
             "these wrong matches.\n\n"
             "Selected images = correctly matched duplicates\n"
             "Deselected images = false positives (not real duplicates)"
+            + ("\n\nVideo groups are left out: videos do not use this threshold."
+               if n_videos else "")
         ), font=("Segoe UI", 9), bg=_M_BG, fg=_M_TEXT2,
                  justify=tk.LEFT, anchor=tk.W,
                  ).pack(padx=20, pady=16, anchor=tk.W)
@@ -2608,7 +2672,7 @@ class ReportViewer(tk.Frame):
 
                 # Count total work
                 for idx in self._fp_calib_groups:
-                    if idx >= len(self._groups):
+                    if idx >= len(self._groups) or self._is_video_group(idx):
                         continue
                     grp = self._groups[idx]
                     n_orig = len(grp.originals)
@@ -2627,7 +2691,7 @@ class ReportViewer(tk.Frame):
                 for idx in self._fp_calib_groups:
                     if interrupted[0]:
                         break
-                    if idx >= len(self._groups):
+                    if idx >= len(self._groups) or self._is_video_group(idx):
                         continue
                     grp = self._groups[idx]
                     for img_idx, rec in enumerate(grp.previews):
@@ -2777,7 +2841,7 @@ class ReportViewer(tk.Frame):
         ).pack(side=tk.LEFT, padx=8, pady=8)
 
         _tklabel(
-            head, bg=_M_MANUAL, fg="#FFFFFF", text=" MANUAL ",
+            head, bg=_M_MANUAL, fg=on_colour(_M_MANUAL), text=" MANUAL ",
             font=("Segoe UI", 8, "bold"),
             padx=6, pady=2,
         ).pack(side=tk.LEFT, padx=4)

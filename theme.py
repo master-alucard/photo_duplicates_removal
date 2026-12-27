@@ -38,12 +38,14 @@ LIGHT = {
     "SUCCESS_TINT":  "#DCEDC8",
     "ERROR_TINT":    "#FFCDD2",
     "WARNING_TINT":  "#FFE0B2",
+    "UNSURE_TINT":   "#FFF3E0",   # groups the scan leaves to the user
+    "UNSURE_FG":     "#BF360C",
     # caption / hint text
     "HINT":          "#666666",
     "HINT2":         "#555555",
-    "HINT3":         "#888888",
-    "HINT4":         "#999999",
-    "HINT5":         "#9E9E9E",
+    "HINT3":         "#6E6E73",
+    "HINT4":         "#737378",
+    "HINT5":         "#737378",
     # header
     "HEADER_BG":       "#1565C0",
     "HEADER_SUBTITLE": "#B3D4F0",
@@ -112,12 +114,14 @@ DARK = {
     "SUCCESS_TINT":  "#1B2E1B",
     "ERROR_TINT":    "#2E1515",
     "WARNING_TINT":  "#2E2210",
+    "UNSURE_TINT":   "#2E2210",
+    "UNSURE_FG":     "#FFA726",
     # caption / hint text
     "HINT":          "#938F99",
     "HINT2":         "#A09CA6",
-    "HINT3":         "#7A7680",
-    "HINT4":         "#6A6670",
-    "HINT5":         "#605C66",
+    "HINT3":         "#8F8B96",
+    "HINT4":         "#89858F",
+    "HINT5":         "#89858F",
     # header
     "HEADER_BG":       "#1A1A2E",
     "HEADER_SUBTITLE": "#7BAAD4",
@@ -157,6 +161,82 @@ DARK = {
 }
 
 
+def on_colour(bg: str) -> str:
+    """Black or white, whichever is easier to read on *bg*."""
+    r, g, b = (int(bg[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    lum = sum(w * (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+              for w, c in ((0.2126, r), (0.7152, g), (0.0722, b)))
+    return "#FFFFFF" if 1.05 / (lum + 0.05) >= 3.0 else "#1B1B1F"
+
+
 def get_palette(dark: bool = False) -> dict[str, str]:
     """Return the active palette dict."""
     return DARK if dark else LIGHT
+
+
+# ── ttkbootstrap ──────────────────────────────────────────────────────────────
+
+THEME_NAMES = {False: "litera", True: "darkly"}
+
+_LOOK_OPTIONS = frozenset({
+    "bg", "background", "fg", "foreground", "bd", "borderwidth", "relief",
+    "highlightthickness", "highlightbackground", "highlightcolor",
+    "activebackground", "activeforeground", "disabledforeground",
+    "disabledbackground", "readonlybackground", "selectcolor", "selectbackground",
+    "selectforeground", "insertbackground", "insertwidth", "troughcolor",
+    "activestyle", "padx", "pady",
+})
+
+
+def register_ttk_styles(*names: str) -> None:
+    """Tell ttkbootstrap that the app's own ttk styles exist.
+
+    It replaces a ``style=`` it does not know by the plain default, so
+    "Page.TFrame" (the off-white page behind the cards) came out white.
+    """
+    from ttkbootstrap import Style
+    style = Style.get_instance()
+    if style is not None and style.theme is not None:
+        for name in names:
+            style._register_ttkstyle(name)
+
+
+def adapt_ttkbootstrap() -> None:
+    """Make ttkbootstrap respect this app's look.  Call before the first Style().
+
+    * It restyles every plain Tk widget right after creation, which threw away
+      the colours passed to the constructor: the header bar, the selected scan
+      mode, all tinted cards and the tab underline were simply not drawn.  They
+      are applied again here, once, instead of in every place that needs them.
+    * Its accent colour becomes ours, so check boxes, radio buttons and
+      "Browse" are the same blue as everything else.
+    """
+    import tkinter as tk
+    from ttkbootstrap.themes.standard import STANDARD_THEMES
+
+    for dark, name in THEME_NAMES.items():
+        p = get_palette(dark)
+        STANDARD_THEMES[name]["colors"].update(
+            primary=p["BTN_PRIMARY"], secondary=p["BTN_SECONDARY"],
+            bg=p["CARD_BG"], fg=p["TEXT1"])
+        if dark:
+            STANDARD_THEMES[name]["colors"]["border"] = p["DIVIDER"]
+        else:       # scroll handles, field borders, slider tracks: were near white
+            STANDARD_THEMES[name]["colors"].update(border="#BCC2CA", light=p["SURFACE3"])
+
+    def keep_look(init):
+        def __init__(self, *args, **kwargs):
+            init(self, *args, **kwargs)
+            options = dict(args[1]) if len(args) > 1 and args[1] else {}
+            look = {k: v for k, v in {**options, **kwargs}.items() if k in _LOOK_OPTIONS}
+            if look:
+                self.configure(**look)
+        __init__._keeps_look = True
+        return __init__
+
+    for name in ("Button", "Canvas", "Checkbutton", "Entry", "Frame", "Label",
+                 "LabelFrame", "Listbox", "Menu", "Menubutton", "Radiobutton",
+                 "Scale", "Spinbox", "Text", "Toplevel"):
+        cls = getattr(tk, name)
+        if not getattr(cls.__init__, "_keeps_look", False):
+            cls.__init__ = keep_look(cls.__init__)

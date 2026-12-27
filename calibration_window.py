@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 from pathlib import Path
 from typing import Callable
 
+import ui_icons
 from config import Settings
 
 # ── Material Design colour palette (light defaults, overwritten by _apply_theme) ──
@@ -84,6 +85,7 @@ def _mat_btn(parent, text: str, command, bg: str, fg: str = "#FFFFFF",
 
     btn.bind("<Enter>", _enter)
     btn.bind("<Leave>", _leave)
+    ui_icons.decorate(btn, font_size)
     return btn
 
 

@@ -18,6 +18,8 @@ import tkinter as tk
 from tkinter import ttk
 from typing import TYPE_CHECKING
 
+import ui_icons
+
 if TYPE_CHECKING:
     from main import App   # type-check only; no runtime circular import
 
@@ -179,6 +181,7 @@ def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw):
                   activeforeground=fg, padx=12, pady=5)
     btn.bind("<Enter>", lambda _: btn.configure(bg=_darken(bg)))
     btn.bind("<Leave>", lambda _: btn.configure(bg=bg))
+    ui_icons.decorate(btn, font_size)
     return btn
 
 
