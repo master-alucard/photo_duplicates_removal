@@ -255,6 +255,10 @@ _QUALITY_TIERS: list[tuple[bool, bool, bool, float, str]] = [
     (False, False, False, 1.50, "~98%"),   # 10 — Max speed
 ]
 
+# How many problems a message names before "…and N more".
+_MAX_LISTED_PROBLEMS = 12
+
+
 def _quality_to_params(level: int) -> tuple[bool, bool, bool]:
     """Return (use_dual_hash, use_histogram, dark_protection) for quality level 1-10."""
     t = _QUALITY_TIERS[max(0, min(9, level - 1))]
@@ -4677,6 +4681,7 @@ class App:
         mode = self._merge_mode_var.get()
         keep_subfolder = self._merge_subfolder_var.get()
         move_sidecars = self._merge_sidecars_var.get()
+        recursive = self._merge_recursive_var.get()
 
         def _worker():
             try:
@@ -4687,21 +4692,23 @@ class App:
                     mode=mode,
                     keep_subfolder=keep_subfolder,
                     move_sidecars=move_sidecars,
+                    recursive=recursive,
                 )
             except Exception as exc:
                 import traceback
                 tb = traceback.format_exc()
-                self.root.after(0, lambda: self._on_merge_error(str(exc), tb))
+                self.root.after(0, lambda m=str(exc), t=tb: self._on_merge_error(m, t))
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _merge_scan_worker(
         self, main_folder: Path, source_folders: list,
         settings, mode: str, keep_subfolder: bool, move_sidecars: bool,
+        recursive: bool = True,
     ) -> None:
         """Background worker: hashes files and builds the merge plan."""
-        from merger import build_merge_plan, only_new_files
-        from scanner import collect_images, find_groups, IMAGE_EXTENSIONS, RAW_EXTENSIONS
+        from merger import build_merge_plan, only_new_files, scan_folders
+        from scanner import find_groups
 
         def _progress(msg: str, done: int, total: int, phase: str = "") -> None:
             if self._merge_stop_flag[0]:
@@ -4719,36 +4726,14 @@ class App:
             self._merge_phase_flash.trigger(),
         ))
 
-        all_folders = [main_folder] + source_folders
-        all_records = []
         library_cache: dict = {}
-
-        recursive = self._merge_recursive_var.get()
-
-        for folder in all_folders:
-            if self._merge_stop_flag[0]:
-                return
-            _progress(f"Scanning {folder.name}…", 0, 1)
-            try:
-                from scanner import collect_images
-                recs = collect_images(
-                    folder=folder,
-                    skip_paths=set(),
-                    settings=settings,
-                    library_cache=library_cache,
-                    progress_cb=lambda n, i, t, phase="Hashing": _prog_cb(n, i, t, phase),
-                    stop_flag=self._merge_stop_flag,
-                )
-                all_records.extend(recs)
-            except Exception as _exc:
-                # A failed source folder (permission denied, drive vanished
-                # mid-walk, etc.) shouldn't silently disappear from the merge
-                # plan — surface the failure so the user can investigate.
-                import sys as _sys
-                print(
-                    f"[merge-scan] collect_images failed for {folder}: {_exc}",
-                    file=_sys.stderr,
-                )
+        all_records, problems = scan_folders(
+            main_folder, source_folders, settings, recursive=recursive,
+            library_cache=library_cache,
+            progress_cb=lambda n, i, t, phase="Hashing": _prog_cb(n, i, t, phase),
+            stop_flag=self._merge_stop_flag,
+            on_folder=lambda folder: _progress(f"Scanning {folder.name}…", 0, 1),
+        )
 
         if self._merge_stop_flag[0]:
             return
@@ -4788,7 +4773,8 @@ class App:
             keep_strategy=settings.keep_strategy,
         )
 
-        self.root.after(0, lambda: self._on_merge_scan_done(plan, all_records, groups, library_cache))
+        self.root.after(0, lambda: self._on_merge_scan_done(
+            plan, all_records, groups, library_cache, problems))
 
     def _merge_progress_tick(self) -> None:
         self._merge_progress_tick_after_id = None
@@ -4804,7 +4790,8 @@ class App:
         if self._merging:
             self._merge_progress_tick_after_id = self.root.after(50, self._merge_progress_tick)
 
-    def _on_merge_scan_done(self, plan, all_records, groups, library_cache) -> None:
+    def _on_merge_scan_done(self, plan, all_records, groups, library_cache,
+                            problems=()) -> None:
         """Called on main thread when the merge scan worker finishes."""
         _set_sleep_prevention(False)
         self._merge_progress_bar.stop()
@@ -4881,8 +4868,21 @@ class App:
                 self._library_ctrl.reload()
             except Exception:
                 pass
+        self._show_merge_problems(
+            "Not everything could be read",
+            "The merge plan leaves these out. Nothing was changed:", problems)
 
-    def _on_merge_error(self, msg: str, tb: str = "") -> None:
+    def _show_merge_problems(self, title: str, intro: str, problems) -> None:
+        """Name what a merge step could not do; the status line only counts it."""
+        if not problems:
+            return
+        shown = [f"•  {p}" for p in problems[:_MAX_LISTED_PROBLEMS]]
+        if len(problems) > len(shown):
+            shown.append(f"…and {len(problems) - len(shown):,} more")
+        error_handler.show_warning(self.root, title, intro + "\n\n" + "\n".join(shown))
+
+    def _on_merge_error(self, msg: str, tb: str = "",
+                        status: str = "Merge scan failed.") -> None:
         _set_sleep_prevention(False)
         self._merge_progress_bar.stop()
         self._merging = False
@@ -4899,7 +4899,7 @@ class App:
             pass
         self._merge_active_frame.pack_forget()
         self._merge_idle_frame.pack(fill=tk.X, padx=4)
-        self._merge_phase_label.set("Merge scan failed.")
+        self._merge_phase_label.set(status)
         user_msg, detail = error_handler.format_scan_error(Exception(msg), tb)
         error_handler.show_error(self.root, "Merge Failed", user_msg, detail=detail)
 
@@ -4990,7 +4990,8 @@ class App:
             except Exception as exc:
                 import traceback
                 tb = traceback.format_exc()
-                self.root.after(0, lambda: self._on_merge_error(str(exc), tb))
+                self.root.after(0, lambda m=str(exc), t=tb: self._on_merge_error(
+                    m, t, "Merge did not finish."))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -5052,8 +5053,9 @@ class App:
         n = result["completed"]
         errs = result["errors"]
         self._merge_phase_label.set(
-            f"Apply complete: {n} file(s) {'moved' if self._merge_plan.mode == 'destructive' else 'copied'}."
-            + (f"  ({len(errs)} error(s))" if errs else "")
+            f"Apply complete: {count_of(n, 'file')} "
+            f"{'moved' if self._merge_plan.mode == 'destructive' else 'copied'}."
+            + (f"  ({count_of(len(errs), 'problem')})" if errs else "")
         )
         _mat_enable(self._merge_trash_btn)
 
@@ -5062,6 +5064,8 @@ class App:
                 self._library_ctrl.reload()
             except Exception:
                 pass
+        self._show_merge_problems(
+            "Merge finished with problems", "This did not work, the files are where they were:", errs)
 
     # ── Merge trash ───────────────────────────────────────────────────────────
 
@@ -5133,7 +5137,8 @@ class App:
             except Exception as exc:
                 import traceback
                 tb = traceback.format_exc()
-                self.root.after(0, lambda: self._on_merge_error(str(exc), tb))
+                self.root.after(0, lambda m=str(exc), t=tb: self._on_merge_error(
+                    m, t, "Moving duplicates to trash did not finish."))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -5157,7 +5162,12 @@ class App:
         self._merge_active_frame.pack_forget()
         self._merge_idle_frame.pack(fill=tk.X, padx=4)
         n = result["trashed"]
-        self._merge_phase_label.set(f"Trash complete: {n} file(s) moved to trash.")
+        errs = result["errors"]
+        self._merge_phase_label.set(
+            f"Trash complete: {count_of(n, 'file')} moved to trash."
+            + (f"  ({count_of(len(errs), 'problem')})" if errs else ""))
+        self._show_merge_problems(
+            "Not everything was moved to trash", "This did not work, the files are where they were:", errs)
 
     # ── Merge results card ────────────────────────────────────────────────────
 

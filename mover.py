@@ -728,10 +728,6 @@ class OpsLog:
         except (OSError, ValueError):
             pass
 
-    def write_all(self, operations: list[dict]) -> None:
-        self.operations = operations
-        self._write()
-
     def _write(self) -> None:
         """Replace the file in one step: a half-written log is worth nothing."""
         temp = self.path.with_name("operations_log.tmp")
