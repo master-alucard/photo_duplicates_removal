@@ -74,7 +74,7 @@ def show_warning(
     """Show a warning dialog, optionally with developer detail."""
     msg = _build_msg(user_msg, detail)
     try:
-        _show_custom_note(parent, title, msg, kind="warning")
+        show_note(parent, title, msg, kind="warning")
     except Exception:
         # Defensive fallback: native dialog if the themed one cannot render.
         messagebox.showwarning(title, msg, parent=parent)
@@ -89,7 +89,7 @@ def show_info(
     """Show an informational dialog, optionally with developer detail."""
     msg = _build_msg(user_msg, detail)
     try:
-        _show_custom_note(parent, title, msg, kind="info")
+        show_note(parent, title, msg, kind="info")
     except Exception:
         messagebox.showinfo(title, msg, parent=parent)
 
@@ -100,7 +100,7 @@ def _show_custom_error(
     msg: str,
 ) -> None:
     """Custom error dialog with OK and Copy to Clipboard buttons."""
-    _show_custom_note(parent, title, msg, kind="error", copy_button=True)
+    show_note(parent, title, msg, kind="error", copy_button=True)
 
 
 def confirm_with_delay(
@@ -206,17 +206,21 @@ def confirm_with_delay(
     return result["ok"]
 
 
-def _show_custom_note(
+def show_note(
     parent: Optional[tk.Widget],
     title: str,
     msg: str,
     kind: str = "info",
     copy_button: bool = False,
-) -> None:
-    """Theme-aware modal dialog (error / warning / info).
+    buttons: "tuple[tuple[str, object], ...]" = (("OK", None),),
+) -> object:
+    """Theme-aware modal dialog (error / warning / info / question).
 
     Replaces the native messagebox so dialogs follow the app's dark mode
     (native messageboxes stay light regardless of theme).
+
+    *buttons* are (text, result) pairs from left to right.  The first one is
+    the default for Enter; Escape and the close button give the last result.
     """
     pal = _palette()
     bg      = pal.get("CARD_BG", "#FFFFFF")
@@ -226,8 +230,9 @@ def _show_custom_note(
         "error":   pal.get("BTN_ERROR", "#C62828"),
         "warning": pal.get("BTN_WARNING", "#BF360C"),
         "info":    pal.get("BTN_PRIMARY", "#1565C0"),
+        "question": pal.get("BTN_PRIMARY", "#1565C0"),
     }
-    icon_by_kind = {"error": "✕", "warning": "!", "info": "i"}
+    icon_by_kind = {"error": "✕", "warning": "!", "info": "i", "question": "?"}
     accent = accent_by_kind.get(kind, accent_by_kind["info"])
     icon   = icon_by_kind.get(kind, "i")
 
@@ -237,6 +242,8 @@ def _show_custom_note(
     win.title(title)
     win.resizable(False, False)
     win.configure(bg=bg)
+    if root and root.winfo_viewable():
+        win.transient(root)                 # never behind the window it blocks
     win.grab_set()
 
     # ── Icon + message ────────────────────────────────────────────────────
@@ -278,14 +285,33 @@ def _show_custom_note(
                            activeforeground=pal.get("ACCENT", "#1565C0"))
         copy_btn.pack(side=tk.LEFT)
 
-    ok_btn = tk.Button(btn_bar, text="OK", command=win.destroy,
-                       font=("Segoe UI", 9, "bold"), relief=tk.FLAT, bd=0,
-                       padx=20, pady=4, cursor="hand2")
-    ok_btn.configure(bg=accent, fg="#FFFFFF",
-                     activebackground=accent, activeforeground="#FFFFFF")
-    ok_btn.pack(side=tk.RIGHT)
+    result = {"value": buttons[-1][1]}
 
-    win.bind("<Return>", lambda _: win.destroy())
+    def _close(value) -> None:
+        result["value"] = value
+        win.destroy()
+
+    made = []
+    for n, (text, value) in enumerate(buttons):
+        btn = tk.Button(btn_bar, text=text, command=lambda v=value: _close(v),
+                        font=("Segoe UI", 9, "bold"), relief=tk.FLAT, bd=0,
+                        padx=20, pady=4, cursor="hand2", highlightthickness=2)
+        colours = ((accent, "#FFFFFF") if n == 0
+                   else (pal.get("SURFACE2", "#ECEEF2"), fg))
+        # The ring shows which button Enter presses.
+        btn.configure(bg=colours[0], fg=colours[1], activebackground=colours[0],
+                      activeforeground=colours[1], highlightbackground=bg,
+                      highlightcolor=fg)
+        btn.bind("<Return>", lambda _e, v=value: _close(v))
+        made.append(btn)
+    for btn in reversed(made):
+        btn.pack(side=tk.RIGHT, padx=(8, 0))
+    for here, step, key in ((n, s, k) for n in range(len(made))
+                            for s, k in ((-1, "<Left>"), (1, "<Right>"))):
+        made[here].bind(key, lambda _e, to=made[(here + step) % len(made)]: to.focus_set())
+    made[0].focus_set()
+    win._buttons = made                     # type: ignore[attr-defined]  (tests)
+
     win.bind("<Escape>", lambda _: win.destroy())
 
     # Centre over parent
@@ -296,6 +322,7 @@ def _show_custom_note(
         win.geometry(f"+{px}+{py}")
 
     win.wait_window()
+    return result["value"]
 
 
 def format_scan_error(exc: BaseException, tb: str) -> tuple[str, str]:

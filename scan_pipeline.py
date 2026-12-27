@@ -18,14 +18,14 @@ import os
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Optional
 
 from library import (
     inject_records_into_cache,
     load_scan_cache,
     writeback_scan_results,
 )
-from media_formats import format_of, is_raw
+from media_formats import format_of, is_raw, real_names
 from scanner import collect_images
 
 
@@ -39,20 +39,6 @@ def _in_folder(path: Path, resolved_folder: Path) -> bool:
         return False
 
 
-def real_names(paths: "Iterable[Path]") -> "list[str]":
-    """The one true name of each file, whatever link or drive led to it.
-
-    Only folders are looked up, each once: asking for every file is slow.
-    """
-    folders: "dict[Path, Path]" = {}
-    names = []
-    for p in map(Path, paths):
-        if p.parent not in folders:
-            folders[p.parent] = p.parent.resolve()
-        names.append(os.path.normcase(folders[p.parent] / p.name))
-    return names
-
-
 def one_record_per_file(records: list) -> list:
     """Drop records of a file that is already in the list under another path.
 
@@ -61,7 +47,7 @@ def one_record_per_file(records: list) -> list:
     """
     first: dict = {}
     for name, rec in zip(real_names(r.path for r in records), records):
-        first.setdefault(name, rec)
+        first.setdefault(os.path.normcase(name), rec)
     return list(first.values())
 
 
@@ -323,6 +309,7 @@ def collect_folder_records(
     trust: bool = False,
     resume_records: Optional[list] = None,
     writeback: bool = True,
+    lost_folders: Optional[list] = None,
 ) -> list:
     """Hash every image in *folder* and return the records.
 
@@ -339,6 +326,7 @@ def collect_folder_records(
         writeback: persist results for future scans. The regular scan's resume
             path passes False -- see the note in the caller; kept as a parameter
             rather than normalized so this stays a behavior-preserving change.
+        lost_folders: receives subfolders that could not be opened.
     """
     cache, _ = load_scan_cache(folder)
 
@@ -348,8 +336,10 @@ def collect_folder_records(
     else:
         trust_library = trust
 
+    lost: list = []
     records = collect_images(
         folder, skip_paths, settings,
+        lost_folders=lost,
         progress_cb=progress_cb,
         stop_flag=stop_flag,
         pause_flag=pause_flag,
@@ -359,6 +349,11 @@ def collect_folder_records(
     )
 
     if writeback:
-        writeback_scan_results(folder, records)
+        # A scan that was cut short has not seen every file; what the cache knows
+        # about the others stays.
+        cut_short = bool(lost) or any(f and f[0] for f in (stop_flag, pause_flag))
+        writeback_scan_results(folder, records, cache, complete=not cut_short)
+    if lost_folders is not None:
+        lost_folders += lost
 
     return records

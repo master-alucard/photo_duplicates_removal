@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -18,7 +19,7 @@ from typing import Callable, List, Optional
 _THUMB_SEMAPHORE = threading.Semaphore(12)
 
 import tkinter as tk
-from tkinter import font as tkfont, messagebox, ttk
+from tkinter import font as tkfont, ttk
 
 try:
     from PIL import Image as PILImage, ImageTk
@@ -26,10 +27,11 @@ try:
 except ImportError:
     _PIL_AVAILABLE = False
 
+import dialogs as messagebox
 import false_positives
 import selection_rules
 import ui_icons
-from info_texts import count_of
+from info_texts import count_of, HEIC_HINT
 from theme import on_colour
 from media_decode import open_for_display
 from media_formats import is_heif
@@ -87,6 +89,22 @@ def restore_splits(groups: list, cache: "Optional[dict]") -> None:
         if set(members) == set(keep) | set(trash):
             groups[idx].originals = [members[p] for p in keep]
             groups[idx].previews = [members[p] for p in trash]
+
+
+def follow_restored(groups: list, solo: list,
+                    restored: "list[tuple[Path, Path, Path]]") -> None:
+    """Point the records at the files again after a revert.
+
+    *restored* is what mover.revert_operations() hands out: old place, place
+    in the trash, place now (another name when the old one was taken).
+    """
+    now_at = {}
+    for old, trash, now in restored:
+        now_at[trash] = now
+        if now != old:
+            now_at[old] = now
+    for rec in [r for g in groups for r in [*g.originals, *g.previews]] + list(solo):
+        rec.path = now_at.get(rec.path, rec.path)
 
 
 def _moved_away(path: Path) -> bool:
@@ -402,7 +420,12 @@ def _mat_btn(
     )
     # Apply colors after creation (ttkbootstrap patches tk.Button constructor)
     btn.configure(bg=bg, fg=fg, activebackground=_darken_color(bg),
-                  activeforeground=fg, padx=12, pady=5)
+                  activeforeground=fg, padx=11, pady=4)
+    # Which button the keyboard is on; dark on light bars, white on dark ones.
+    # The padding is a pixel less for it, so the size stays the same.
+    around = str(parent.cget("bg"))
+    btn.configure(highlightthickness=2, highlightbackground=around,
+                  highlightcolor=on_colour(around))
     btn._mat_bg = bg
     btn._mat_fg = fg
 
@@ -556,6 +579,41 @@ def _fit_text(widget: tk.Widget, text: str, width: int) -> str:
             hi = mid - 1
     head = lo // 3
     return text[:head] + "…" + text[len(text) - (lo - head):]
+
+
+# Widgets that use the arrow keys themselves.
+_KEEP_THEIR_KEYS = {"Entry", "TEntry", "TCombobox", "Text", "Listbox", "Spinbox",
+                    "TSpinbox", "Scale", "TScale", "Radiobutton", "TRadiobutton",
+                    "Treeview", "Menu"}
+
+
+def _listen_for_keys(viewer: "ReportViewer") -> None:
+    """Send scroll and page keys of the window to the review on screen.
+
+    Bound once per window: Scan and Compare Scan have a review each, and every
+    look at one builds a new one.
+    """
+    top = viewer.winfo_toplevel()
+    viewers = getattr(top, "_reviews", None)
+    if viewers is None:
+        viewers = top._reviews = []         # type: ignore[attr-defined]
+
+        def _pressed(event: tk.Event) -> "Optional[str]":
+            viewers[:] = [v for v in viewers if v.winfo_exists()]
+            shown = next((v for v in viewers if v.winfo_ismapped()), None)
+            try:
+                kind = event.widget.winfo_class()
+                own = kind in _KEEP_THEIR_KEYS or (
+                    kind == "TNotebook" and event.keysym in ("Left", "Right"))
+            except (AttributeError, tk.TclError):   # an open drop-down list
+                own = True
+            if shown is None or own:
+                return None
+            shown._on_key(event.keysym)
+            return "break"
+        for key in ("Up", "Down", "Prior", "Next", "Home", "End", "Left", "Right"):
+            top.bind(f"<{key}>", _pressed, add="+")
+    viewers.append(viewer)
 
 
 def _bind_tooltip(widget: tk.Widget, text: "str | Callable[[], str]") -> None:
@@ -732,6 +790,8 @@ class ReportViewer(tk.Frame):
         # True right after a Select All that left out unsure groups.
         self._select_all_again = False
 
+        self._calib_base: "Optional[Path]" = None      # temporary folder
+
         # Applied state — paths successfully moved to trash (populated after apply)
         self._trashed_paths: set[Path] = set()
         self._trash_where: dict[Path, Path] = {}    # old place -> place in the trash
@@ -859,13 +919,13 @@ class ReportViewer(tk.Frame):
         self._numbers_lbl.pack(fill=tk.X)
         _bind_tooltip(self._numbers_lbl, self._numbers_text)
         _bind_tooltip(self._change_folder_btn,
-                      lambda: f"{self._numbers_text}\nTrash folder: {self._trash_folder()}")
+                      lambda: f"{self._numbers_text}\n{self._destination_text()}")
         self._trash_folder_lbl = _tklabel(
             info, bg=_RV_HEADER_BG, fg=_RV_HEADER_STATS,
             font=("Segoe UI", 8), anchor=tk.W, width=1)
         self._trash_folder_lbl.pack(fill=tk.X)
         self._trash_folder_lbl.bind("<Configure>", self._show_trash_folder)
-        _bind_tooltip(self._trash_folder_lbl, lambda: str(self._trash_folder()))
+        _bind_tooltip(self._trash_folder_lbl, self._destination_text)
         self._show_trash_folder()
 
         # ── Header separator line ─────────────────────────────────────────
@@ -890,9 +950,14 @@ class ReportViewer(tk.Frame):
                                   _RV_BTN_PRIMARY, font_size=8)
         self._last_btn.pack(side=tk.LEFT, padx=(2, 10), pady=4)
 
+        # Packed last: it gives way when the window is too narrow for all of
+        # the bar, instead of the "Keep…" button.
         self._page_info_var = tk.StringVar(value="")
-        _tklabel(nav, bg=_M_SURFACE, fg=_M_TEXT2, textvariable=self._page_info_var,
-                 font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=8)
+        self._page_info_lbl = _tklabel(nav, bg=_M_SURFACE, fg=_M_TEXT2,
+                                       font=("Segoe UI", 9), anchor=tk.W, width=1)
+        self._page_info_lbl.bind("<Configure>", self._show_page_info)
+        self._page_info_var.trace_add("write", lambda *_: self._show_page_info())
+        _bind_tooltip(self._page_info_lbl, self._page_info_var.get)
 
         # Jump-to-unique / back-to-groups toggle button
         self._saved_groups_page: int = 0       # page to restore when leaving unique
@@ -937,6 +1002,7 @@ class ReportViewer(tk.Frame):
                                   lambda: self._post_bulk_menu(self._bulk_btn),
                                   _RV_SELECT_BG, fg=_RV_SELECT_FG)
         self._bulk_btn.pack(side=tk.RIGHT, padx=2, pady=4)
+        self._page_info_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
 
         # ── Divider between nav bar and scroll area ────────────────────────
         _tkframe(self, bg=_M_DIVIDER, height=1).pack(fill=tk.X)
@@ -968,6 +1034,9 @@ class ReportViewer(tk.Frame):
         self._canvas.bind("<MouseWheel>", self._on_mousewheel)
         self._canvas_container.bind("<MouseWheel>", self._on_mousewheel)
         self._inner_frame.bind("<MouseWheel>", self._on_mousewheel)
+
+        _listen_for_keys(self)
+        self._canvas.focus_set()
 
         # Init solo vars; group vars are created lazily per page by _ensure_group_vars
         self._init_vars()
@@ -1243,17 +1312,18 @@ class ReportViewer(tk.Frame):
         prev_col.grid(row=0, column=2, sticky="nsew")
 
         _dup_kind = "Videos" if _is_video_group else "Duplicates"
+        _goal = "Recycle Bin" if self._to_bin() else "trash/"
         if apply_state == "full":
-            prev_lbl_text = f"{_dup_kind} trashed ✓  →  trash/"
+            prev_lbl_text = f"{_dup_kind} trashed ✓  →  {_goal}"
             prev_lbl_fg   = _M_SUCCESS
         elif apply_state == "partial":
-            prev_lbl_text = f"{_dup_kind} — {n_trashed}/{n_checked} trashed  →  trash/"
+            prev_lbl_text = f"{_dup_kind} — {n_trashed}/{n_checked} trashed  →  {_goal}"
             prev_lbl_fg   = _M_WARNING
         elif _unsure:
-            prev_lbl_text = "Possible copies — tick the ones to move to trash/"
+            prev_lbl_text = f"Possible copies — tick the ones to move to {_goal}"
             prev_lbl_fg   = _M_UNSURE_FG
         else:
-            prev_lbl_text = f"{_dup_kind} to trash  →  trash/"
+            prev_lbl_text = f"{_dup_kind} to trash  →  {_goal}"
             prev_lbl_fg   = _M_ERROR
         _prev_lbl = tk.Label(
             prev_col, text=prev_lbl_text,
@@ -1387,9 +1457,7 @@ class ReportViewer(tk.Frame):
         if any(is_heif(p) for p in self._broken_files):
             _tklabel(
                 lst, bg=_M_BROKEN_TINT, fg=_M_TEXT2, justify=tk.LEFT, wraplength=820,
-                text="HEIC photos are usually fine. Windows needs two extensions from "
-                     "the Microsoft Store to show them: \"HEIF Image Extensions\" and "
-                     "\"HEVC Video Extensions\". Install both and scan again.",
+                text=HEIC_HINT,
                 font=("Segoe UI", 8), anchor=tk.W,
             ).pack(fill=tk.X, pady=(6, 0))
 
@@ -2111,7 +2179,7 @@ class ReportViewer(tk.Frame):
         self._reset_group_vars(idx)
 
         if saved:
-            msg = f"Remembered {new_pairs} pair(s)."
+            msg = f"Remembered {count_of(new_pairs, 'pair')}."
         else:
             msg = "Not saved -- this review only."
         try:
@@ -2148,7 +2216,7 @@ class ReportViewer(tk.Frame):
             return 0
         if not messagebox.askyesno(
             "Forget remembered non-duplicates",
-            f"Forget {_n_current} remembered \"not a duplicate\" pair(s)?\n\n"
+            f"Forget {count_of(_n_current, 'remembered pair')} marked as \"not a duplicate\"?\n\n"
             "Those matches will be proposed again on the next scan. "
             "No file is changed.",
             parent=self.winfo_toplevel(),
@@ -2159,7 +2227,7 @@ class ReportViewer(tk.Frame):
         n = store.clear()
         saved = false_positives.save_default(store)
         if saved:
-            msg = f"Forgot {n} pair(s)."
+            msg = f"Forgot {count_of(n, 'pair')}."
         else:
             msg = "Not saved -- list unchanged on disk."
         try:
@@ -2179,6 +2247,23 @@ class ReportViewer(tk.Frame):
 
     # ── apply / revert ────────────────────────────────────────────────────────
 
+    def moved_files(self) -> "tuple[str, set[Path]]":
+        """(output folder, files moved to its trash from this screen)."""
+        return self._out_folder or "", self._revertable()
+
+    def _revertable(self) -> "set[Path]":
+        """Moved files the app can bring back; not those in the Recycle Bin."""
+        return self._trashed_paths & set(self._trash_where)
+
+    def _to_bin(self) -> bool:
+        """True when files go to the Windows Recycle Bin."""
+        from mover import os_trash_available
+        return bool(getattr(self._settings, "use_os_trash", False)) and os_trash_available()
+
+    def _destination_text(self) -> str:
+        return ("Files go to the Windows Recycle Bin" if self._to_bin()
+                else f"Trash folder: {self._trash_folder()}")
+
     def _show_trash_folder(self, event: "tk.Event | None" = None) -> None:
         """Write the destination into the header, shortened to what fits."""
         lbl = self._trash_folder_lbl
@@ -2187,7 +2272,7 @@ class ReportViewer(tk.Frame):
         # them; "T...ash" helps nobody.  Change Folder has both as its tooltip.
         room = width >= 120 or width <= 1       # 1: not laid out yet
         lbl.configure(text=_fit_text(
-            lbl, f"Trash folder: {self._trash_folder()}", width - 4) if room else "")
+            lbl, self._destination_text(), width - 4) if room else "")
         self._numbers_lbl.configure(text=_fit_text(
             self._numbers_lbl, self._numbers_text, width - 4) if room else "")
 
@@ -2286,10 +2371,11 @@ class ReportViewer(tk.Frame):
             return
 
         dry = False  # Move Duplicates always performs the real move
-        _use_os_trash = bool(getattr(self._settings, "use_os_trash", False))
+        _use_os_trash = self._to_bin()
 
         self._apply_btn.configure(state=tk.DISABLED)
-        self._status_lbl.configure(text="Moving to trash…")
+        self._status_lbl.configure(
+            text="Moving to the Recycle Bin…" if _use_os_trash else "Moving to trash…")
         self.update_idletasks()
 
         def _do() -> None:
@@ -2311,7 +2397,7 @@ class ReportViewer(tk.Frame):
                 except Exception:
                     pass
             self.after(0, lambda t=newly_trashed: self._on_apply_done(
-                t, moved, kept, errors, trash_dir, dry))
+                t, moved, kept, errors, None if _use_os_trash else trash_dir, dry))
 
         threading.Thread(target=_do, daemon=True).start()
 
@@ -2334,7 +2420,8 @@ class ReportViewer(tk.Frame):
         # Re-render so cards immediately reflect trashed state
         self._render_page(self._current_page)
         self._show_results_panel(moved, kept, errors, trash_dir=trash_dir, dry=dry,
-                                 trashed_paths=list(newly_trashed))
+                                 trashed_paths=sorted(newly_trashed),
+                                 to_bin=trash_dir is None)
 
     def _files_left(self) -> bool:
         """True while there is a duplicate that was not moved yet."""
@@ -2354,7 +2441,7 @@ class ReportViewer(tk.Frame):
             self._apply_btn.configure(state=tk.NORMAL)
         else:
             self._apply_btn.pack_forget()
-        if self._trashed_paths:
+        if self._revertable():
             self._show_revert_buttons()
         else:
             self._revert_frame.pack_forget()
@@ -2374,6 +2461,7 @@ class ReportViewer(tk.Frame):
         dry: bool = False,
         note: str = "",
         trashed_paths: Optional[list] = None,
+        to_bin: bool = False,
     ) -> None:
         """Hide the canvas/nav and show an inline results card with a Back button."""
         self._status_lbl.configure(text="")
@@ -2394,10 +2482,18 @@ class ReportViewer(tk.Frame):
                  "#455A64").pack(side=tk.LEFT, padx=10, pady=6)
 
         # ── Results card ──────────────────────────────────────────────────
-        scroll_host = tk.Canvas(self._results_frame, bg=_M_BG, highlightthickness=0)
-        scroll_host.pack(fill=tk.BOTH, expand=True)
+        scroll_host = tk.Canvas(self._results_frame, bg=_M_BG, highlightthickness=0,
+                                yscrollincrement=1)
+        scrollbar = ttk.Scrollbar(self._results_frame, orient=tk.VERTICAL,
+                                  command=scroll_host.yview)
+        scroll_host.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        scroll_host.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._results_canvas = scroll_host
         inner = tk.Frame(scroll_host, bg=_M_BG)
-        scroll_host.create_window((0, 0), window=inner, anchor=tk.NW)
+        window = scroll_host.create_window((0, 0), window=inner, anchor=tk.NW)
+        scroll_host.bind("<Configure>",
+                         lambda e: scroll_host.itemconfig(window, width=e.width))
         inner.bind("<Configure>",
                    lambda _: scroll_host.configure(scrollregion=scroll_host.bbox("all")))
 
@@ -2419,7 +2515,8 @@ class ReportViewer(tk.Frame):
             title = "Failed — no files moved"
             title_color = _M_ERROR
         else:
-            title = "Done — duplicates moved to trash"
+            title = ("Done — duplicates moved to the Recycle Bin" if to_bin
+                     else "Done — duplicates moved to trash")
             title_color = _M_SUCCESS
 
         tk.Label(card, text=title,
@@ -2435,20 +2532,22 @@ class ReportViewer(tk.Frame):
             tk.Label(row, text=value, font=("Segoe UI", 9, "bold"),
                      bg=_M_SURFACE, fg=fg).pack(side=tk.LEFT)
 
-        action = "Would move" if dry else "Moved to trash"
+        action = ("Would move" if dry else "Moved to Recycle Bin" if to_bin
+                  else "Moved to trash")
         _stat_row(f"{action}:", f"{moved} file{'s' if moved != 1 else ''}",
                   fg=_M_SUCCESS if moved > 0 else _M_TEXT2)
         if trash_dir:
             _stat_row("Trash folder:", str(trash_dir), fg=_M_TEXT2)
+        elif to_bin and moved:
+            _stat_row("To bring files back:", "open the Windows Recycle Bin and restore them there",
+                      fg=_M_TEXT2)
         if kept > 0:
             _stat_row("Kept (unchecked):", f"{kept} file{'s' if kept != 1 else ''}")
         if errors:
             _stat_row("Errors:", f"{len(errors)}", fg=_M_ERROR)
             tk.Frame(card, height=1, bg=_M_DIVIDER).pack(fill=tk.X, pady=(10, 6))
-            for msg in errors[:15]:
-                tk.Label(card, text=f"  • {msg}",
-                         font=("Segoe UI", 8), bg=_M_SURFACE, fg=_M_ERROR,
-                         anchor=tk.W).pack(fill=tk.X)
+            self._line_list(card, [f"•  {msg}" for msg in errors], _M_ERROR,
+                            ("Segoe UI", 8)).pack(fill=tk.X)
 
         # ── Expandable file list ───────────────────────────────────────────
         file_list = trashed_paths or []
@@ -2465,13 +2564,9 @@ class ReportViewer(tk.Frame):
                     toggle_btn.configure(text=f"▼  Show {count_of(len(file_list), 'file')} moved")
                     _list_visible[0] = False
                 else:
-                    for p in file_list:
-                        tk.Label(
-                            list_frame,
-                            text=f"  • {Path(p).name}",
-                            font=("Consolas", 8), bg=_M_SURFACE, fg=_M_TEXT2,
-                            anchor=tk.W,
-                        ).pack(fill=tk.X, pady=1)
+                    self._line_list(
+                        list_frame, [f"•  {Path(p).name}" for p in file_list], _M_TEXT2,
+                        ("Consolas", 8)).pack(fill=tk.X)
                     list_frame.pack(fill=tk.X, pady=(4, 0))
                     toggle_btn.configure(text=f"▲  Hide file list")
                     _list_visible[0] = True
@@ -2483,6 +2578,55 @@ class ReportViewer(tk.Frame):
                 bg=_M_PRIMARY_TINT, fg=_M_PRIMARY, font_size=8,
             )
             toggle_btn.pack(anchor=tk.W)
+        self._bind_mousewheel_recursive(scroll_host)
+
+    def _line_list(self, parent: tk.Widget, lines: "list[str]", colour: str,
+                   font: tuple) -> tk.Frame:
+        """Any number of lines; more than 20 scroll in a box of their own.
+
+        Tk cannot show a column of labels higher than 32,767 pixels, which
+        about 1,700 file names reach.
+        """
+        box = tk.Frame(parent, bg=_M_SURFACE)
+        text = tk.Text(box, height=min(20, len(lines)), wrap=tk.WORD, font=font,
+                       relief=tk.FLAT, bd=0, padx=8, pady=2, highlightthickness=0,
+                       cursor="arrow")
+        text.configure(bg=_M_SURFACE, fg=colour)
+        text.insert("1.0", "\n".join(lines))
+        text.configure(state=tk.DISABLED)
+        if len(lines) > 20:
+            bar = ttk.Scrollbar(box, orient=tk.VERTICAL, command=text.yview)
+            text.configure(yscrollcommand=bar.set)
+            bar.pack(side=tk.RIGHT, fill=tk.Y)
+        else:
+            text.bind("<MouseWheel>", self._on_mousewheel)
+        text.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        return box
+
+    def destroy(self) -> None:
+        super().destroy()
+        self._drop_calib_folder()
+
+    def _drop_calib_folder(self) -> None:
+        """Delete the temporary folder with links to photos (or copies of them).
+
+        Left behind, it kept the space of photos deleted later.  A calibration
+        that is just stopping may have one of the files open for a moment.
+        """
+        base, self._calib_base = self._calib_base, None
+        if base is None:
+            return
+        shutil.rmtree(base, ignore_errors=True)
+        if not base.exists():
+            return
+
+        def _again() -> None:
+            for _ in range(20):
+                time.sleep(0.5)
+                shutil.rmtree(base, ignore_errors=True)
+                if not base.exists():
+                    return
+        threading.Thread(target=_again, daemon=True).start()
 
     def _restore_review(self) -> None:
         """Destroy any inline panel and restore the scrollable review canvas."""
@@ -2490,6 +2634,7 @@ class ReportViewer(tk.Frame):
             frame = getattr(self, attr, None)
             if frame and frame.winfo_exists():
                 frame.destroy()
+        self._drop_calib_folder()
         self._nav_bar_frame.pack(fill=tk.X)
         self._update_fp_calib_btn()
         self._canvas_container.pack(fill=tk.BOTH, expand=True)
@@ -2543,14 +2688,22 @@ class ReportViewer(tk.Frame):
         def _worker() -> None:
             from mover import revert_operations
             restored: "list[tuple[Path, Path, Path]]" = []
-            reverted, errors = revert_operations(
-                self._ops_log_path, paths=paths, restored_out=restored)
-            msg = f"Reverted {reverted} file{'s' if reverted != 1 else ''}."
+            try:
+                reverted, errors = revert_operations(
+                    self._ops_log_path, paths=paths, restored_out=restored)
+            except OSError as exc:          # the undo log is in use
+                self.after(0, lambda m=str(exc): self._on_revert_failed(m))
+                return
+            msg = f"Reverted {count_of(reverted, 'file')}."
             if errors:
-                msg += f" ({errors} error{'s' if errors != 1 else ''})"
+                msg += f" ({count_of(errors, 'error')})"
             self.after(0, lambda: self._on_revert_done(msg, restored))
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_revert_failed(self, msg: str) -> None:
+        self._status_lbl.config(text="")
+        error_handler.show_error(self, "Revert Failed", user_msg=msg)
 
     def _note_restored(self, restored: "list[tuple[Path, Path, Path]]") -> None:
         """Update the review for files that left the trash again."""
@@ -2604,7 +2757,9 @@ class ReportViewer(tk.Frame):
             return
 
         # Create temp calibration folder
+        self._drop_calib_folder()
         base = Path(tempfile.mkdtemp(prefix="deduper_review_calib_"))
+        self._calib_base = base
         groups_dir  = base / "groups"
         neg_dir     = base / "negatives"
         singles_dir = base / "singles"
@@ -2617,10 +2772,16 @@ class ReportViewer(tk.Frame):
         def _link(src: Path, dst: Path) -> None:
             dst.parent.mkdir(parents=True, exist_ok=True)
             try:
+                # A link shares "read-only" with the photo and could not be
+                # deleted afterwards without changing the photo.
+                if not os.access(src, os.W_OK):
+                    raise PermissionError(src)
                 os.link(src, dst)
             except (OSError, NotImplementedError, PermissionError):
                 try:
-                    shutil.copy2(src, dst)
+                    shutil.copyfile(src, dst)
+                    st = os.stat(src)
+                    os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
                 except Exception as e:
                     errors.append(f"{src.name}: {e}")
 
@@ -2684,7 +2845,7 @@ class ReportViewer(tk.Frame):
         if errors:
             error_handler.show_warning(
                 self, "Some files skipped",
-                user_msg=f"{len(errors)} file(s) could not be prepared for calibration.",
+                user_msg=f"{count_of(len(errors), 'file')} could not be prepared for calibration.",
                 detail="\n".join(errors[:10]),
             )
 
@@ -2698,7 +2859,7 @@ class ReportViewer(tk.Frame):
                     "Check some groups as correct or uncheck wrongly matched groups first."
                 ),
             )
-            shutil.rmtree(base, ignore_errors=True)
+            self._drop_calib_folder()
             return
 
         # Build inline calibration panel
@@ -3271,7 +3432,7 @@ class ReportViewer(tk.Frame):
             return
         trash_dir = Path(out) / "trash" if out else paths[0].parent / "trash"
         dry = bool(self._settings.dry_run) if self._settings else False
-        _use_os_trash = bool(getattr(self._settings, "use_os_trash", False))
+        _use_os_trash = self._to_bin()
 
         self._trash_sel_btn.configure(state=tk.DISABLED)
         self._status_lbl.configure(text="Moving selected to trash…")
@@ -3288,9 +3449,10 @@ class ReportViewer(tk.Frame):
                 moved, errors = len(went), [str(exc)]
             # Build items list for the duplicates card
             items: list[dict] = [
-                {"original": p, "trash": tp or trash_dir / p.name,
+                {"original": p, "trash": tp or trash_dir / p.name, "bin": tp is None,
                  "rec": self._path_to_record(p)}
                 for p, tp in went]
+            self._trash_where.update({p: tp for p, tp in went if tp is not None and not dry})
             self.after(0, lambda: self._on_trash_selected_done(items, moved, errors, trash_dir, dry))
 
         threading.Thread(target=_do, daemon=True).start()
@@ -3310,8 +3472,10 @@ class ReportViewer(tk.Frame):
         if trash_dir and not dry and moved > 0:
             from mover import ops_log_path as _ops_log_path_fn
             self._ops_log_path = _ops_log_path_fn(trash_dir.parent)
-            self._show_revert_buttons()
-        msg = f"Moved {moved} file{'s' if moved != 1 else ''} to trash."
+            if self._revertable():
+                self._show_revert_buttons()
+        where = "the Recycle Bin" if any(it["bin"] for it in items) and not dry else "trash"
+        msg = f"Moved {count_of(moved, 'file')} to {where}."
         if errors:
             msg += f"  ({len(errors)} error{'s' if len(errors) != 1 else ''})"
         if dry:
@@ -3384,7 +3548,9 @@ class ReportViewer(tk.Frame):
         ).pack(side=tk.LEFT, padx=12, pady=8)
         _tklabel(
             head, bg=_M_ERROR_TINT, fg=_M_TEXT3,
-            text="Images you manually moved to trash — click Revert to restore",
+            text=("Images you moved to the Windows Recycle Bin — restore them there"
+                  if all(it.get("bin") for it in self._manual_trashed_items)
+                  else "Images you manually moved to trash — click Revert to restore"),
             font=("Segoe UI", 8),
         ).pack(side=tk.LEFT, padx=4)
 
@@ -3422,6 +3588,10 @@ class ReportViewer(tk.Frame):
                          text=f"{rec.width}×{rec.height}  {rec.size_label()}",
                          font=("Segoe UI", 8)).pack()
 
+            if item.get("bin"):
+                _tklabel(cell, bg=_M_ERROR_TINT, fg=_M_TEXT3, text="in the Recycle Bin",
+                         font=("Segoe UI", 8)).pack(pady=(3, 0))
+                continue
             _mat_btn(cell, "↩ Revert",
                      lambda it=item: self._on_revert_manual_item(it),
                      bg=_M_WARNING_TINT, fg=_M_WARNING, font_size=7).pack(pady=(3, 0))
@@ -3746,7 +3916,7 @@ class ReportViewer(tk.Frame):
 
     def _bind_mousewheel_recursive(self, widget: tk.Widget) -> None:
         """Bind mousewheel scroll to widget and all descendants (iterative, non-blocking)."""
-        _skip = (ttk.Scrollbar, ttk.Scale, ttk.Combobox)
+        _skip = (ttk.Scrollbar, ttk.Scale, ttk.Combobox, tk.Text)
         stack = [widget]
         handler = self._on_mousewheel
         while stack:
@@ -3760,9 +3930,36 @@ class ReportViewer(tk.Frame):
 
     def _on_mousewheel(self, event: tk.Event) -> str:
         # yscrollincrement=1 → each unit = 1 pixel; scroll ~100 px per notch
-        px = int(-1 * (event.delta / 120) * 100)
-        self._canvas.yview_scroll(px, "units")
+        self._scroll_by(int(-1 * (event.delta / 120) * 100))
         return "break"   # stop event propagation → prevents duplicate scrolls
+
+    def _scroll_canvas(self) -> tk.Canvas:
+        """What the wheel and the keys move: the page, or the panel over it."""
+        panel = getattr(self, "_results_canvas", None)
+        return panel if panel is not None and panel.winfo_exists() else self._canvas
+
+    def _scroll_by(self, px: int) -> None:
+        canvas = self._scroll_canvas()
+        if canvas.yview() != (0.0, 1.0):        # else Tk moves a short page away
+            canvas.yview_scroll(px, "units")
+
+    def _on_key(self, key: str) -> None:
+        """Arrows, Page Up/Down, Home and End scroll; Left and Right turn pages."""
+        canvas = self._scroll_canvas()
+        page = max(60, canvas.winfo_height() - 80)
+        steps = {"Up": -60, "Down": 60, "Prior": -page, "Next": page}
+        if key in steps:
+            self._scroll_by(steps[key])
+        elif key in ("Home", "End"):
+            canvas.yview_moveto(0.0 if key == "Home" else 1.0)
+        elif canvas is self._canvas and self._canvas_container.winfo_manager():
+            self._prev_page() if key == "Left" else self._next_page()
+
+    def _show_page_info(self, _event: "tk.Event | None" = None) -> None:
+        lbl = self._page_info_lbl
+        width = lbl.winfo_width()
+        lbl.configure(text=_fit_text(lbl, self._page_info_var.get(), width - 4)
+                      if width > 1 else self._page_info_var.get())
 
     def _on_frame_configure(self, _event=None) -> None:
         # Update scrollregion only when the frame actually changed size

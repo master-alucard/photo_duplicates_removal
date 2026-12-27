@@ -5,7 +5,54 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
-## v1.4.2 (2026-12-27)
+## v1.4.3 (2026-12-27)
+
+Also includes everything from 1.4.2, which was not published on its own: "Keep
+all formats" for photos, a Merge fix for linked folders, and safer moves. See
+the [changelog](https://github.com/master-alucard/photo_duplicates_removal/blob/develop/docs/CHANGELOG.md).
+
+### Problems are named instead of hidden
+- "Your collection looks clean" appears only when every file could be read.
+  Otherwise the result names the photos, videos and folders that could not be
+  read, and says what HEIC photos need.
+- A folder or drive that cannot be opened is reported. Before, it looked empty.
+- **Merge** lists every file and folder that could not be read or moved, and
+  "Scan source subfolders recursively" now works.
+- **Compare Scan** always shows its result, also when nothing matches.
+- The HTML report counts the groups you have to check yourself separately. They
+  were counted as removed before.
+
+### Undo
+- **Revert All** uses the folder of the scan on screen, also when the output
+  folder was changed since. It also brings back files you moved to another folder
+  from the review.
+- Nothing is moved while the undo log cannot be written.
+
+### Settings that now work everywhere
+- **Send to Recycle Bin** also applies to Accept & Move and to scans that move
+  files at once. The app cannot revert those moves; restore the files from the
+  Recycle Bin.
+- **Prefer rich metadata** had no effect. Of two equally good copies, the one
+  that still has its camera data is now kept.
+
+### Review screen
+- The mouse wheel and the arrow, Page Up, Page Down, Home and End keys scroll.
+  Left and Right turn pages, and the button with the keyboard focus has a frame.
+- The result after a move can be scrolled and lists every file.
+- Questions and messages follow dark mode.
+- Checking videos has its own step number instead of "Phase ?/6".
+
+### Other fixes
+- Stopping a scan no longer throws away saved results, so the next scan is
+  faster. Quick scans no longer leave incomplete values for full scans.
+- An XMP edit file shared by a RAW and a JPEG goes with the RAW, and stays when
+  the RAW stays.
+- Organize by Date names a replaced file that could not be deleted.
+- Calibration from the review removes its temporary files.
+- A setting changed right before the app is closed is saved.
+- The app asks for updates once at the start instead of twice.
+
+## v1.4.2 (2026-12-27, not published on its own)
 
 ### Fixed: files offered for the trash that should stay
 - **Keep all formats** now also covers photos. When the same photo is there as

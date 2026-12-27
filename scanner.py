@@ -14,7 +14,7 @@ from collections import defaultdict
 import numpy as _np
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Literal, Optional
+from typing import Callable, Container, Iterable, List, Literal, Optional
 
 # ── Recursion-depth safety net ───────────────────────────────────────────────
 # Raise Python's default 1 000-frame recursion limit when scanning very large
@@ -37,6 +37,7 @@ import imagehash
 
 from config import Settings
 from metadata import (
+    count_metadata_fields,
     extract_date_from_filename,
     extract_date_from_exif,
     extract_date_from_exif_from_img,
@@ -48,6 +49,7 @@ from media_formats import (  # noqa: F401  (re-exported: many callers import fro
     RAW_EXTENSIONS,
     VIDEO_EXTENSIONS,
     format_of,
+    walk_files,
 )
 import media_decode
 
@@ -259,6 +261,8 @@ class ImageRecord:
     # RAW files only: where the hashed picture came from (media_decode.RAW_*).
     # Decides which match threshold applies against a camera JPEG.
     hash_source: str = ""
+    # Which optional values are real, see library.FileRecord.measured.
+    measured: str = ""
     # Videos only: length in seconds, None when unknown.
     duration: "Optional[float]" = None
     # Videos only: what was read from the file (video_match.VideoInfo).
@@ -314,6 +318,10 @@ class DuplicateGroup:
 
 
 # ── histogram computation ─────────────────────────────────────────────────────
+
+# Stands for "not measured" (Quick mode): the brightness check then lets all pass.
+_NO_BRIGHTNESS: float = 128.0
+
 
 def _compute_histogram(img: Image.Image) -> list[float]:
     """
@@ -444,6 +452,43 @@ def _clone_record(rep: ImageRecord, path: Path) -> ImageRecord:
     return clone_record(rep, path)
 
 
+def _measured(settings: Settings) -> str:
+    """Which of dHash, histogram and brightness a scan with *settings* reads."""
+    return "".join(letter for letter, used in (
+        ("d", settings.use_dual_hash), ("h", settings.use_histogram),
+        ("b", settings.dark_protection)) if used)
+
+
+def _cache_covers(cached, path: Path, settings: Settings) -> bool:
+    """False when the entry lacks something this scan compares.
+
+    Quick mode leaves out some values and stores a stand-in; the full scan
+    used to take those for real.
+    """
+    if path.suffix.lower() in RAW_EXTENSIONS:
+        return True                         # RAW files always get all values
+    has = getattr(cached, "measured", "")
+    if not has:
+        # Written by a version before 1.4.3: recognise the stand-ins.
+        has = "".join((
+            "d" if cached.dhash.strip("0") else "",
+            "h" if cached.histogram else "",
+            "b" if cached.brightness != _NO_BRIGHTNESS else ""))
+    return set(_measured(settings)) <= set(has)
+
+
+def _from_cache(cached, path: Path, settings: Settings) -> "Optional[ImageRecord]":
+    """The record a fresh read of *path* would give, or None: too small."""
+    if settings.min_dimension > 0 and max(
+            cached.width, cached.height) < settings.min_dimension:
+        return None
+    rec = cached.to_image_record()
+    rec.path = path             # the cache knows it by its real path
+    if not settings.dark_protection and path.suffix.lower() not in RAW_EXTENSIONS:
+        rec.brightness = _NO_BRIGHTNESS
+    return rec
+
+
 def collect_images(
     folder: Path,
     skip_paths: set[Path],
@@ -454,6 +499,7 @@ def collect_images(
     failed_paths: Optional[list] = None,
     library_cache: "Optional[dict]" = None,
     trust_library: bool = False,
+    lost_folders: Optional[list] = None,
 ) -> List[ImageRecord]:
     """
     Walk folder, compute phash/dhash/histogram/brightness for every qualifying image.
@@ -480,31 +526,13 @@ def collect_images(
     # never scanned at all.
     raw_files: "list[tuple[tuple[Path, str], Path]]" = []
 
-    if settings.recursive:
-        for root, dirs, files in os.walk(folder):
-            root_path = Path(root).resolve()
-            dirs[:] = [
-                d for d in dirs
-                if (root_path / d).resolve() not in skip_paths
-                and d not in skip_names_set
-            ]
-            for fname in files:
-                fpath = Path(root) / fname
-                ext = fpath.suffix.lower()
-                if ext in IMAGE_EXTENSIONS:
-                    all_image_paths.append(fpath)
-                elif ext in RAW_EXTENSIONS:
-                    raw_files.append(((root_path, fpath.stem.lower()), fpath))
-    else:
-        for fname in os.listdir(folder):
-            fpath = folder / fname
-            if not fpath.is_file():
-                continue
-            ext = fpath.suffix.lower()
-            if ext in IMAGE_EXTENSIONS:
-                all_image_paths.append(fpath)
-            elif ext in RAW_EXTENSIONS:
-                raw_files.append(((folder.resolve(), fpath.stem.lower()), fpath))
+    for root_path, fpath in walk_files(
+            folder, IMAGE_EXTENSIONS | RAW_EXTENSIONS, settings.recursive,
+            skip_paths, skip_names_set, lost_folders):
+        if fpath.suffix.lower() in RAW_EXTENSIONS:
+            raw_files.append(((root_path, fpath.stem.lower()), fpath))
+        else:
+            all_image_paths.append(fpath)
 
     # If use_rawpy, also add RAW paths to process queue
     rawpy_available = False
@@ -605,9 +633,11 @@ def collect_images(
                     and not getattr(cached, "phash_r90", None)
                 ):
                     cached = None
+                if cached is not None and not _cache_covers(cached, path, settings):
+                    cached = None
             if cached is not None and (trust_library or not cached.is_stale(path)):
                 try:
-                    return i, path, cached.to_image_record(), None, True
+                    return i, path, _from_cache(cached, path, settings), None, True
                 except Exception:
                     pass  # corrupted cache entry → fall through to fresh hash
 
@@ -796,9 +826,11 @@ def collect_images(
                             and not getattr(cached, "phash_r90", None)
                         ):
                             cached = None
+                        if cached is not None and not _cache_covers(cached, path, settings):
+                            cached = None
                     if cached is not None and (trust_library or not cached.is_stale(path)):
                         try:
-                            rec = cached.to_image_record()
+                            rec = _from_cache(cached, path, settings)
                             was_cache_hit = True
                         except Exception:
                             rec = None  # fall through to fresh hash
@@ -913,7 +945,7 @@ def _hash_image(path: Path, settings: Settings) -> Optional[ImageRecord]:
         # strips the orientation tag.  EXIF is parsed from the file header during
         # open() without triggering pixel load, so this is safe after draft().
         metadata_count = 0
-        if settings.collect_metadata:
+        if settings.collect_metadata or settings.prefer_rich_metadata:
             from metadata import count_metadata_fields_from_img
             metadata_count = count_metadata_fields_from_img(img)
 
@@ -956,7 +988,7 @@ def _hash_image(path: Path, settings: Settings) -> Optional[ImageRecord]:
         ph = imagehash.phash(work)
         dh = imagehash.dhash(work) if settings.use_dual_hash else imagehash.ImageHash(_np.zeros((8, 8), dtype=bool))
         hist = _compute_histogram(work) if settings.use_histogram else []
-        brightness = _compute_brightness(work) if settings.dark_protection else 128.0
+        brightness = _compute_brightness(work) if settings.dark_protection else _NO_BRIGHTNESS
         # Rotation hashes — rotate the downscaled working image (90°/180°/270°
         # are exact axis flips, no interpolation needed).
         ph_r90  = imagehash.phash(work.rotate(90,  expand=True))
@@ -976,6 +1008,7 @@ def _hash_image(path: Path, settings: Settings) -> Optional[ImageRecord]:
         metadata_count=metadata_count,
         phash_r90=ph_r90, phash_r180=ph_r180, phash_r270=ph_r270,
         exif_date=exif_date,
+        measured=_measured(settings) or "-",
     )
 
 
@@ -1443,7 +1476,31 @@ def _split_oversized_bucket(
     return result
 
 
-def _sort_key(r: ImageRecord, settings: Settings):
+def _lean_copies(members: "Iterable[ImageRecord]", settings: Settings) -> "set[Path]":
+    """Copies that lost most of their metadata ("Prefer rich metadata").
+
+    Compared are files of one format that are equally good by resolution, or
+    by date with "keep oldest".  Under half of the fields of the richest copy
+    counts as lost.  A field more or less says nothing: an app that compresses
+    a photo often adds one of its own.
+    """
+    if not settings.prefer_rich_metadata:
+        return set()
+    equals: "dict[tuple, list[ImageRecord]]" = defaultdict(list)
+    for r in members:
+        if not r.is_video:
+            equals[(format_of(r.path), *_sort_key(r, settings)[:-2])].append(r)
+    lean: "set[Path]" = set()
+    for same in equals.values():
+        if len(same) < 2:
+            continue
+        # 0 may also mean "not counted": saved by a scan without this option.
+        counts = [r.metadata_count or count_metadata_fields(r.path) for r in same]
+        lean |= {r.path for r, n in zip(same, counts) if 2 * n < max(counts)}
+    return lean
+
+
+def _sort_key(r: ImageRecord, settings: Settings, lean: "Container[Path]" = ()):
     """Return sort key so the *best* image sorts first (ascending).
 
     When keep_all_formats is disabled, RAW files are preferred as originals over
@@ -1467,16 +1524,17 @@ def _sort_key(r: ImageRecord, settings: Settings):
         if settings.sort_by_exif_date:
             dt = extract_date_from_exif(r.path)
             if dt is not None:
-                return (raw_priority, dt.timestamp(), -r.file_size)
+                return (raw_priority, dt.timestamp(), r.path in lean, -r.file_size)
         if settings.sort_by_filename_date:
             dt = extract_date_from_filename(r.path.name)
             if dt is not None:
-                return (raw_priority, dt.timestamp(), -r.file_size)
-        return (raw_priority, r.mtime, -r.file_size)
-    # pixels strategy: prefer more pixels, then larger file size as tiebreaker.
+                return (raw_priority, dt.timestamp(), r.path in lean, -r.file_size)
+        return (raw_priority, r.mtime, r.path in lean, -r.file_size)
+    # pixels strategy: prefer more pixels, then the copy that still has its
+    # metadata (see _lean_copies), then larger file size as tiebreaker.
     # This ensures that between two same-resolution files (pHash=0 exact duplicates)
     # the less-compressed (larger file) copy is consistently chosen as the original.
-    return (raw_priority, -r.pixels, -r.file_size)
+    return (raw_priority, -r.pixels, r.path in lean, -r.file_size)
 
 
 def find_groups(
@@ -1837,7 +1895,8 @@ def _classify_group(
 
     Returns None if no previews were found (nothing to trash).
     """
-    members_sorted = sorted(members, key=lambda r: _sort_key(r, settings))
+    lean = _lean_copies(members, settings)
+    members_sorted = sorted(members, key=lambda r: _sort_key(r, settings, lean))
     global_best = members_sorted[0]
 
     # Precompute once per record so the O(n²) same-dimension loop below
@@ -1941,7 +2000,7 @@ def _classify_group(
 
             for ext, ext_indices in by_ext_cf.items():
                 ext_sorted = sorted(ext_indices,
-                                    key=lambda bi: _sort_key(members_sorted[bi], settings))
+                                    key=lambda bi: _sort_key(members_sorted[bi], settings, lean))
                 # Best copy of every shot in this format.  A burst can put
                 # several shots into one group, because each RAW resembles the
                 # JPEG next to its own; those are not copies of each other.
@@ -2244,7 +2303,8 @@ def _split_by_format(
     previews: list[ImageRecord] = []
 
     for ext_items in by_ext.values():
-        ext_sorted = sorted(ext_items, key=lambda t: _sort_key(t[1], settings))
+        lean = _lean_copies([r for _i, r in ext_items], settings)
+        ext_sorted = sorted(ext_items, key=lambda t: _sort_key(t[1], settings, lean))
 
         # Exact duplicates are always trashed regardless of size
         exact_in_ext    = [(idx, m) for idx, m in ext_sorted if idx in exact_dup_indices]

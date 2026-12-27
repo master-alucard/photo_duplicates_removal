@@ -13,13 +13,14 @@ from __future__ import annotations
 import os
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from main import App   # type-check only — avoids circular import at runtime
 
+import dialogs as messagebox
 import ui_icons
 from library import (
     Library,

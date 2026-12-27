@@ -25,6 +25,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
+from media_formats import real_names
+
 # ── Version stamps ─────────────────────────────────────────────────────────────
 
 _INDEX_VERSION      = 1
@@ -92,6 +94,9 @@ class FileRecord:
     # setting -- or was written before previews were turned upright -- are
     # hashed again; see media_decode.accepted_raw_modes().
     hash_mode:      str = ""
+    # Which optional values are real: d(Hash), h(istogram), b(rightness), "-"
+    # for none.  "" in entries written before 1.4.3 and for RAW files.
+    measured:       str = ""
 
     # ── Construction helpers ───────────────────────────────────────────────
 
@@ -113,6 +118,7 @@ class FileRecord:
             phash_r270     = d.get("phash_r270", ""),
             exif_date      = d.get("exif_date", ""),
             hash_mode      = d.get("hash_mode", ""),
+            measured       = d.get("measured", ""),
         )
 
     @classmethod
@@ -152,6 +158,7 @@ class FileRecord:
             phash_r270     = str(rec.phash_r270) if rec.phash_r270 is not None else "",
             exif_date      = _exif_date.isoformat() if _exif_date is not None else "",
             hash_mode      = hash_mode,
+            measured       = getattr(rec, "measured", "") or "",
         )
 
     # ── Conversion back to scanner type ───────────────────────────────────
@@ -192,6 +199,7 @@ class FileRecord:
             is_video   = False,  # library only caches image records
             exif_date  = _exif_date,
             hash_source = getattr(self, "hash_mode", "") or "",
+            measured    = self.measured,
         )
 
     # ── Staleness check ────────────────────────────────────────────────────
@@ -767,8 +775,15 @@ def inject_records_into_cache(cache: "Optional[dict]", records: list) -> dict:
     return cache
 
 
-def writeback_scan_results(folder: "str | Path", records: list) -> None:
-    """Persist freshly hashed *records* for *folder* so later scans skip them.
+def writeback_scan_results(folder: "str | Path", records: list,
+                           known: "Optional[dict]" = None, complete: bool = True) -> None:
+    """Persist the hashes of *records* for *folder* so later scans skip them.
+
+    Args:
+        known: the cache the scan worked with.  It holds the values of every
+            file that was read, also those a Quick scan leaves out.
+        complete: False when the scan was stopped or could not open a folder:
+            then nothing is dropped.  Otherwise files that no longer exist are.
 
     Best-effort and silent on failure -- the scan has already succeeded by the
     time this runs, and a cache-write problem must not surface as a scan error.
@@ -778,16 +793,25 @@ def writeback_scan_results(folder: "str | Path", records: list) -> None:
     try:
         folder = Path(folder)
         lib = Library.load(get_library_dir())
+        known = known or {}
         cache: dict = {}
-        for rec in records:
+        for name, rec in zip(real_names(r.path for r in records), records):
+            if name in known:
+                cache[name] = known[name]
+                continue
             try:
                 st = rec.path.stat()
-                cache[str(rec.path)] = FileRecord.from_image_record(
-                    rec, st_mtime=st.st_mtime)
+                entry = FileRecord.from_image_record(rec, st_mtime=st.st_mtime)
             except Exception:
                 # File vanished between hashing and writeback -- store without
                 # the mtime; the staleness check will re-hash it next time.
-                cache[str(rec.path)] = FileRecord.from_image_record(rec)
+                entry = FileRecord.from_image_record(rec)
+            entry.path = name
+            cache[name] = entry
+        # Not part of this scan: left out by a setting, or not reached.
+        for name, entry in lib.load_cache(str(folder)).items():
+            if name not in cache and (not complete or os.path.exists(name)):
+                cache[name] = entry
         folder_str = str(folder.resolve())
         lib.save_cache(folder_str, cache)
         drive = get_drive_info(folder)

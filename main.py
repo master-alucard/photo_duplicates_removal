@@ -12,11 +12,12 @@ import sys
 import threading
 import time
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
 import tkinter as tk
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from tkinter import filedialog, font as tkfont, ttk
 from ttkbootstrap import Style as _TtkbStyle
 
 # ── dependency check ─────────────────────────────────────────────────────────
@@ -55,24 +56,28 @@ except ImportError:
     _RAWPY_AVAILABLE = False
 
 from config import Settings, DEFAULTS, load_settings, save_settings, user_data_path
-from info_texts import INFO_TEXTS, count_of
+from info_texts import HEIC_HINT, INFO_TEXTS, count_of, unread_notes
 import theme as _theme_mod
 from theme import on_colour
 import ui_icons
 import ui_animations as _anim
 from progress_tracker import PhaseTracker
 from media_decode import is_confirmed_damaged
-from media_formats import count_media, describe_counts, is_raw
+from media_formats import count_media, describe_counts, is_heif, is_raw
 from scanner import collect_images, find_groups, scan_skip_paths
 from scan_request import ScanRequest
 from scan_pipeline import (collect_folder_records, compute_solo_originals,
                           folders_are_nested, inner_folder_of,
                           compare_roles, find_video_groups, one_record_per_file,
                           reclassify_compare_groups)
-from mover import move_groups, ops_log_path, start_new_run, trash_files
+from mover import (
+    UndoLogBusy, move_groups, ops_log_path, os_trash_available, recycled_count,
+    revert_operations, start_new_run, trash_files,
+)
 from reporter import generate_report
-from report_viewer import ReportViewer, ticked_groups
+from report_viewer import ReportViewer, follow_restored, ticked_groups
 from about_tab import build_about_tab
+import dialogs as messagebox
 import false_positives
 from library_tab import build_library_tab
 import error_handler
@@ -82,7 +87,7 @@ import error_handler
 
 SETTINGS_PATH = user_data_path("settings.json")
 HISTORY_PATH  = user_data_path("scan_history.json")
-PHASE_NAMES   = ["Discovery", "Hashing", "Comparing", "Metadata", "Moving", "Report"]
+PHASE_NAMES   = ["Discovery", "Hashing", "Videos", "Comparing", "Metadata", "Moving", "Report"]
 _CUSTOM_PHASES = ["Main folder", "Check folder", "Comparing", "Report"]
 
 # ── Material Design 3 colour tokens (light defaults, overwritten by _apply_theme) ──
@@ -254,6 +259,27 @@ _QUALITY_TIERS: list[tuple[bool, bool, bool, float, str]] = [
     (False, False, False, 1.50, "~99%"),   # 9 — all guards off
     (False, False, False, 1.50, "~98%"),   # 10 — Max speed
 ]
+
+def _uses_recycle_bin(settings: Settings) -> bool:
+    return bool(settings.use_os_trash) and os_trash_available()
+
+
+def _trash_name(to_bin: bool) -> str:
+    return "the Recycle Bin" if to_bin else "trash"
+
+
+def _nothing_found_text(files: int, unread: "list[str]") -> str:
+    """The line for a scan without duplicates.  "Clean" only when it is true."""
+    if unread:
+        return "No duplicates among the files that could be read"
+    if not files:
+        return "No photos or videos found in this folder"
+    return "No duplicates found — your collection looks clean!"
+
+
+# How many problems a message names before "…and N more".
+_MAX_LISTED_PROBLEMS = 12
+
 
 def _quality_to_params(level: int) -> tuple[bool, bool, bool]:
     """Return (use_dual_hash, use_histogram, dark_protection) for quality level 1-10."""
@@ -823,6 +849,13 @@ class App:
         self._custom_paused_state = None
         self._custom_is_paused: bool = False
         self._custom_groups:     list = []
+        self._review_moves: "dict[str, set[Path]]" = {}
+        self._phase_names:       list = list(PHASE_NAMES)
+        self._custom_lost:       list = []
+        self._custom_video_note = ""
+        self._video_note        = ""
+        self._custom_total:      int = 0
+        self._lost_folders:      list = []
         self._custom_broken:     list = []
         self._custom_report_path: Path | None = None
         self._scanning = False   # prevents concurrent scans
@@ -1493,6 +1526,7 @@ class App:
             for w in self._results_viewer_host.winfo_children():
                 if isinstance(w, ReportViewer):
                     self._scan_selection_cache = w.export_selection_cache()
+                    self._note_review_moves(w, out)
                     break
             self._results_viewer_host.pack_forget()
             for w in self._results_viewer_host.winfo_children():
@@ -1515,6 +1549,15 @@ class App:
             out_folder=out,
         )
         viewer.pack(fill=tk.BOTH, expand=True)
+
+    def _note_review_moves(self, viewer: ReportViewer, out: str) -> None:
+        """Files moved in the review can go back with Revert All, too."""
+        folder, paths = viewer.moved_files()
+        if not paths:
+            return
+        _mat_enable(self.revert_all_btn)
+        if folder and Path(folder) != Path(out or folder):
+            self._review_moves.setdefault(folder, set()).update(paths)
 
     def _show_results_tab(self) -> None:
         """Show inline scan results within the Scan tab (replaces old separate Results tab)."""
@@ -1630,14 +1673,16 @@ class App:
             parts.append(f"⚠  {n_ambig} need review")
         if i.get("n_formats"):
             parts.append(_kept_formats_text(i["n_formats"]))
+        unread = i.get("unread") or []
         if n_groups == 0:
-            parts.append("No duplicates found — your collection looks clean!")
+            parts.append(_nothing_found_text(files, unread))
         if parts:
             tk.Label(self._results_info_card,
                      text="   ·   ".join(parts),
                      font=("Segoe UI", 9), bg=_CARD_BG,
                      fg=_M_HINT5, anchor=tk.W).pack(
                          fill=tk.X, padx=16, pady=(0, 14))
+        self._add_unread_notes(self._results_info_card, unread, i.get("unread_heic"))
 
         # Show card and buttons (hide placeholder)
         self._results_placeholder.pack_forget()
@@ -1650,6 +1695,17 @@ class App:
             _anim.SlideDownReveal(self._results_info_card, duration_ms=350).play()
         except Exception:
             pass
+
+    @staticmethod
+    def _add_unread_notes(card: tk.Frame, unread: "list[str]", heic: bool) -> None:
+        """Lines at the end of a result card: what the scan could not look at."""
+        lines = [f"⚠  {note}." for note in unread]
+        if heic:
+            lines.append(HEIC_HINT)
+        for n, line in enumerate(lines):
+            tk.Label(card, text=line, font=("Segoe UI", 9), bg=_CARD_BG,
+                     fg=_M_HINT5, anchor=tk.W, justify=tk.LEFT, wraplength=900).pack(
+                         fill=tk.X, padx=16, pady=(0, 14 if n == len(lines) - 1 else 4))
 
     # ── Organize by Date tab ──────────────────────────────────────────────
 
@@ -2101,6 +2157,8 @@ class App:
         lines.append(f"{'Would be ' + done if verb else done.capitalize()}: {action_count:,}")
         lines.append(f"Skipped:  {result.get('skipped', 0):,}")
         lines.append(f"Errors:   {result.get('errors', 0):,}")
+        for path in result.get("left_overs", []):
+            lines.append(f"Replaced file could not be deleted: {path}")
         if result.get("no_date"):
             lines.append(f"No date detected → '{self.date_org_unknown_var.get() or 'unknown_date'}': "
                          f"{result['no_date']:,}")
@@ -2148,7 +2206,6 @@ class App:
                                  "for the operations log.", parent=self.root)
             return
         base = Path(self._normalize_folder_path(base_str))
-        from mover import ops_log_path, revert_operations
         log = ops_log_path(base)
         if not log.exists():
             messagebox.showinfo("No log found",
@@ -2904,11 +2961,20 @@ class App:
         if duration_s:
             _stat_cell(stats_row, _fmt_duration(duration_s), "scan time")
 
+        unread = unread_notes(self._custom_broken, self._custom_lost, self._custom_video_note)
         if n_cross == 0:
+            inside = len(self._custom_groups)
+            text = ("No matches between the two folders"
+                    + (f"   ·   {count_of(inside, 'group')} of similar files inside "
+                       "the check folder" if inside
+                       else "" if unread or not (n_main + n_check)
+                       else " — folders look clean!"))
             tk.Label(self._custom_results_info_card,
-                     text="No cross-folder duplicates found — folders look clean!",
+                     text=text,
                      font=("Segoe UI", 9), bg=_CARD_BG,
                      fg=_M_HINT5, anchor=tk.W).pack(fill=tk.X, padx=16, pady=(0, 14))
+        self._add_unread_notes(self._custom_results_info_card, unread,
+                               any(is_heif(p) for p in self._custom_broken))
 
         # Show card, buttons, divider, new-scan button; hide empty-state
         try:
@@ -2960,6 +3026,8 @@ class App:
             return
         self._custom_groups      = []
         self._custom_broken      = []
+        self._custom_lost        = []
+        self._custom_video_note  = ""
         self._custom_report_path = None
         self._custom_selection_cache = None   # clear selection cache on new scan
         _mat_disable(self._cr_accept_btn)
@@ -3077,6 +3145,8 @@ class App:
         self._custom_is_paused     = False
         self._custom_groups        = []
         self._custom_broken        = []
+        self._custom_lost          = []
+        self._custom_video_note    = ""
         self._custom_report_path   = None
         self._custom_selection_cache = None
         self._lock_settings()
@@ -3217,6 +3287,7 @@ class App:
             main_records = []
             check_records = []
             main_failed: list = []
+            lost: list = []
             check_failed: list = []
             _compare_resume = None     # ScanState for resuming mid-compare
 
@@ -3251,7 +3322,7 @@ class App:
                         progress_cb=cb,
                         stop_flag=self._custom_stop_flag,
                         pause_flag=self._custom_pause_flag,
-                        failed_paths=main_failed,
+                        failed_paths=main_failed, lost_folders=lost,
                         resume_records=_partial_main,
                     )
                     _skip_main = True   # already done
@@ -3264,7 +3335,7 @@ class App:
                         progress_cb=cb,
                         stop_flag=self._custom_stop_flag,
                         pause_flag=self._custom_pause_flag,
-                        failed_paths=check_failed,
+                        failed_paths=check_failed, lost_folders=lost,
                         resume_records=_partial_check,
                     )
                     _skip_check = True
@@ -3277,7 +3348,7 @@ class App:
                     progress_cb=cb,
                     stop_flag=self._custom_stop_flag,
                     pause_flag=self._custom_pause_flag,
-                    failed_paths=main_failed,
+                    failed_paths=main_failed, lost_folders=lost,
                     trust=request.primary_library.effective_trust,
                 )
 
@@ -3298,7 +3369,7 @@ class App:
                     progress_cb=cb,
                     stop_flag=self._custom_stop_flag,
                     pause_flag=self._custom_pause_flag,
-                    failed_paths=check_failed,
+                    failed_paths=check_failed, lost_folders=lost,
                     trust=request.check_library.effective_trust,
                 )
 
@@ -3313,6 +3384,7 @@ class App:
 
             all_records = one_record_per_file(main_records + check_records)
             self._custom_broken = main_failed + check_failed
+            self._custom_lost = lost
 
             # ── Phase 3 — find groups across both folders ─────────────────
             cb("Comparing images…", 0, 1, "Comparing")
@@ -3359,7 +3431,7 @@ class App:
                     [main_path, check_path], scan_skip_paths(out_path), settings,
                     progress_cb=cb, stop_flag=self._custom_stop_flag,
                     pause_flag=self._custom_pause_flag)
-                video_note = videos.note
+                video_note = self._custom_video_note = videos.note
                 if self._custom_pause_flag[0] and not self._custom_stop_flag[0]:
                     _save_custom_pause("check_hashing", main_records, check_records)
                     self.root.after(0, lambda: self._on_custom_done(
@@ -3391,9 +3463,10 @@ class App:
             # Phase 4 — report
             cb("Generating report…", 0, 1, "Report")
             report = generate_report(
-                combined_groups, out_path, main_path, len(all_records), settings,
+                combined_groups, out_path, main_path, len(all_records) + n_videos, settings,
                 progress_cb=cb)
             self._custom_groups      = combined_groups
+            self._custom_total       = len(all_records) + n_videos
             self._custom_report_path = report
 
             # Clean up any paused state file on successful completion
@@ -3404,6 +3477,8 @@ class App:
             save_custom_results(
                 groups=combined_groups,
                 broken_files=main_failed + check_failed,
+                lost_folders=lost,
+                video_note=video_note,
                 total_main=len(main_records),
                 total_check=len(check_records),
                 output_folder=out_path,
@@ -3423,7 +3498,7 @@ class App:
                 + (f", {n_unsure} to check by hand" if n_unsure else "")
                 + "."
                 + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
-                + (f"  {video_note}" if video_note else "")
+                + "".join(f"  {n}." for n in unread_notes(self._custom_broken, lost, video_note))
             )
             self.root.after(0, lambda: self._on_custom_done(
                 msg, success=True, dry_run=dry,
@@ -3585,7 +3660,7 @@ class App:
             if hasattr(self, "_library_ctrl"):
                 self._library_ctrl.reload()
 
-        if success and self._custom_groups:
+        if success:
             _elapsed_s = time.perf_counter() - getattr(self, "_custom_scan_start_time",
                                                         time.perf_counter())
             # Log to scan history (with note that it's a custom scan)
@@ -3634,8 +3709,8 @@ class App:
     # ── custom scan post-scan actions ──────────────────────────────────────
 
     def _custom_open_inapp_report(self) -> None:
-        if not self._custom_groups:
-            messagebox.showinfo("Review", "No custom scan results to review.", parent=self.root)
+        if not self._custom_groups and not self._custom_broken:
+            messagebox.showinfo("Review", "No duplicates to review.", parent=self.root)
             return
         out = (getattr(self, "_custom_last_scan_out", None)
                or self._custom_out_var.get().strip())
@@ -3716,10 +3791,11 @@ class App:
         if not n_files:
             messagebox.showinfo("Accept & Move", _NOTHING_TICKED, parent=self.root)
             return
+        to_bin = _uses_recycle_bin(self.settings)
         if not messagebox.askyesno(
             "Accept & Move",
-            f"Move {n_files:,} duplicate file{'s' if n_files != 1 else ''} from the "
-            "Check folder to trash?\n"
+            f"Move {count_of(n_files, 'duplicate')} from the "
+            f"Check folder to {_trash_name(to_bin)}?\n"
             "Main folder files will NOT be touched.",
             parent=self.root,
         ):
@@ -3733,15 +3809,16 @@ class App:
 
         def _do() -> None:
             try:
-                moved_prev, err_count = move_groups(chosen, Path(out), dry_run=False)
+                moved_prev, err_count = move_groups(
+                    chosen, Path(out), dry_run=False, use_os_trash=to_bin)
                 report = generate_report(
                     self._custom_groups, Path(out),
                     Path(self._custom_main_var.get()),
-                    0, self.settings,
+                    self._custom_total, replace(self.settings, dry_run=False),
                 )
                 self._custom_report_path = report
                 err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
-                msg = f"Moved {count_of(moved_prev, 'duplicate')} from check folder to trash{err_note}."
+                msg = f"Moved {count_of(moved_prev, 'duplicate')} from check folder to {_trash_name(to_bin)}{err_note}."
                 self.root.after(0, lambda: self._custom_phase_label.set(msg))
                 if self._scan_history:
                     for e in reversed(self._scan_history):
@@ -3756,6 +3833,7 @@ class App:
                 import traceback as _tb; _detail = _tb.format_exc()
                 self.root.after(0, lambda e=exc, d=_detail: error_handler.show_error(
                     self.root, "Move Failed",
+                    str(e) if isinstance(e, UndoLogBusy) else
                     "Could not move the files.\nCheck folder permissions and available disk space.",
                     detail=d))
 
@@ -4677,6 +4755,7 @@ class App:
         mode = self._merge_mode_var.get()
         keep_subfolder = self._merge_subfolder_var.get()
         move_sidecars = self._merge_sidecars_var.get()
+        recursive = self._merge_recursive_var.get()
 
         def _worker():
             try:
@@ -4687,21 +4766,23 @@ class App:
                     mode=mode,
                     keep_subfolder=keep_subfolder,
                     move_sidecars=move_sidecars,
+                    recursive=recursive,
                 )
             except Exception as exc:
                 import traceback
                 tb = traceback.format_exc()
-                self.root.after(0, lambda: self._on_merge_error(str(exc), tb))
+                self.root.after(0, lambda m=str(exc), t=tb: self._on_merge_error(m, t))
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _merge_scan_worker(
         self, main_folder: Path, source_folders: list,
         settings, mode: str, keep_subfolder: bool, move_sidecars: bool,
+        recursive: bool = True,
     ) -> None:
         """Background worker: hashes files and builds the merge plan."""
-        from merger import build_merge_plan, only_new_files
-        from scanner import collect_images, find_groups, IMAGE_EXTENSIONS, RAW_EXTENSIONS
+        from merger import build_merge_plan, only_new_files, scan_folders
+        from scanner import find_groups
 
         def _progress(msg: str, done: int, total: int, phase: str = "") -> None:
             if self._merge_stop_flag[0]:
@@ -4719,36 +4800,14 @@ class App:
             self._merge_phase_flash.trigger(),
         ))
 
-        all_folders = [main_folder] + source_folders
-        all_records = []
         library_cache: dict = {}
-
-        recursive = self._merge_recursive_var.get()
-
-        for folder in all_folders:
-            if self._merge_stop_flag[0]:
-                return
-            _progress(f"Scanning {folder.name}…", 0, 1)
-            try:
-                from scanner import collect_images
-                recs = collect_images(
-                    folder=folder,
-                    skip_paths=set(),
-                    settings=settings,
-                    library_cache=library_cache,
-                    progress_cb=lambda n, i, t, phase="Hashing": _prog_cb(n, i, t, phase),
-                    stop_flag=self._merge_stop_flag,
-                )
-                all_records.extend(recs)
-            except Exception as _exc:
-                # A failed source folder (permission denied, drive vanished
-                # mid-walk, etc.) shouldn't silently disappear from the merge
-                # plan — surface the failure so the user can investigate.
-                import sys as _sys
-                print(
-                    f"[merge-scan] collect_images failed for {folder}: {_exc}",
-                    file=_sys.stderr,
-                )
+        all_records, problems = scan_folders(
+            main_folder, source_folders, settings, recursive=recursive,
+            library_cache=library_cache,
+            progress_cb=lambda n, i, t, phase="Hashing": _prog_cb(n, i, t, phase),
+            stop_flag=self._merge_stop_flag,
+            on_folder=lambda folder: _progress(f"Scanning {folder.name}…", 0, 1),
+        )
 
         if self._merge_stop_flag[0]:
             return
@@ -4788,7 +4847,8 @@ class App:
             keep_strategy=settings.keep_strategy,
         )
 
-        self.root.after(0, lambda: self._on_merge_scan_done(plan, all_records, groups, library_cache))
+        self.root.after(0, lambda: self._on_merge_scan_done(
+            plan, all_records, groups, library_cache, problems))
 
     def _merge_progress_tick(self) -> None:
         self._merge_progress_tick_after_id = None
@@ -4804,7 +4864,8 @@ class App:
         if self._merging:
             self._merge_progress_tick_after_id = self.root.after(50, self._merge_progress_tick)
 
-    def _on_merge_scan_done(self, plan, all_records, groups, library_cache) -> None:
+    def _on_merge_scan_done(self, plan, all_records, groups, library_cache,
+                            problems=()) -> None:
         """Called on main thread when the merge scan worker finishes."""
         _set_sleep_prevention(False)
         self._merge_progress_bar.stop()
@@ -4881,8 +4942,21 @@ class App:
                 self._library_ctrl.reload()
             except Exception:
                 pass
+        self._show_merge_problems(
+            "Not everything could be read",
+            "The merge plan leaves these out. Nothing was changed:", problems)
 
-    def _on_merge_error(self, msg: str, tb: str = "") -> None:
+    def _show_merge_problems(self, title: str, intro: str, problems) -> None:
+        """Name what a merge step could not do; the status line only counts it."""
+        if not problems:
+            return
+        shown = [f"•  {p}" for p in problems[:_MAX_LISTED_PROBLEMS]]
+        if len(problems) > len(shown):
+            shown.append(f"…and {len(problems) - len(shown):,} more")
+        error_handler.show_warning(self.root, title, intro + "\n\n" + "\n".join(shown))
+
+    def _on_merge_error(self, msg: str, tb: str = "",
+                        status: str = "Merge scan failed.") -> None:
         _set_sleep_prevention(False)
         self._merge_progress_bar.stop()
         self._merging = False
@@ -4899,7 +4973,7 @@ class App:
             pass
         self._merge_active_frame.pack_forget()
         self._merge_idle_frame.pack(fill=tk.X, padx=4)
-        self._merge_phase_label.set("Merge scan failed.")
+        self._merge_phase_label.set(status)
         user_msg, detail = error_handler.format_scan_error(Exception(msg), tb)
         error_handler.show_error(self.root, "Merge Failed", user_msg, detail=detail)
 
@@ -4931,7 +5005,7 @@ class App:
         strat_label = "Largest resolution" if strat == "pixels" else "Oldest file date"
         confirm = messagebox.askyesno(
             "Apply Merge",
-            f"This will {verb} {n} file(s) to:\n"
+            f"This will {verb} {count_of(n, 'file')} to:\n"
             f"  {plan.main_folder}\n\n"
             f"Mode: {mode_label}\n"
             f"Total size: {size_str}\n"
@@ -4990,7 +5064,8 @@ class App:
             except Exception as exc:
                 import traceback
                 tb = traceback.format_exc()
-                self.root.after(0, lambda: self._on_merge_error(str(exc), tb))
+                self.root.after(0, lambda m=str(exc), t=tb: self._on_merge_error(
+                    m, t, "Merge did not finish."))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -5052,8 +5127,9 @@ class App:
         n = result["completed"]
         errs = result["errors"]
         self._merge_phase_label.set(
-            f"Apply complete: {n} file(s) {'moved' if self._merge_plan.mode == 'destructive' else 'copied'}."
-            + (f"  ({len(errs)} error(s))" if errs else "")
+            f"Apply complete: {count_of(n, 'file')} "
+            f"{'moved' if self._merge_plan.mode == 'destructive' else 'copied'}."
+            + (f"  ({count_of(len(errs), 'problem')})" if errs else "")
         )
         _mat_enable(self._merge_trash_btn)
 
@@ -5062,6 +5138,8 @@ class App:
                 self._library_ctrl.reload()
             except Exception:
                 pass
+        self._show_merge_problems(
+            "Merge finished with problems", "This did not work, the files are where they were:", errs)
 
     # ── Merge trash ───────────────────────────────────────────────────────────
 
@@ -5087,7 +5165,7 @@ class App:
             trash_count = sum(len(v) for v in plan.source_trash.values())
         confirm = messagebox.askyesno(
             "Move Duplicates to Trash",
-            f"This will move {trash_count} file(s) — {mode_desc} — to a 'trash'\n"
+            f"This will move {count_of(trash_count, 'file')} — {mode_desc} — to a 'trash'\n"
             f"subfolder next to each source file.\n\nProceed?",
             parent=self.root,
         )
@@ -5133,7 +5211,8 @@ class App:
             except Exception as exc:
                 import traceback
                 tb = traceback.format_exc()
-                self.root.after(0, lambda: self._on_merge_error(str(exc), tb))
+                self.root.after(0, lambda m=str(exc), t=tb: self._on_merge_error(
+                    m, t, "Moving duplicates to trash did not finish."))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -5157,7 +5236,12 @@ class App:
         self._merge_active_frame.pack_forget()
         self._merge_idle_frame.pack(fill=tk.X, padx=4)
         n = result["trashed"]
-        self._merge_phase_label.set(f"Trash complete: {n} file(s) moved to trash.")
+        errs = result["errors"]
+        self._merge_phase_label.set(
+            f"Trash complete: {count_of(n, 'file')} moved to trash."
+            + (f"  ({count_of(len(errs), 'problem')})" if errs else ""))
+        self._show_merge_problems(
+            "Not everything was moved to trash", "This did not work, the files are where they were:", errs)
 
     # ── Merge results card ────────────────────────────────────────────────────
 
@@ -5253,7 +5337,7 @@ class App:
                 tk.Label(row, text=f"  • {leaf}",
                          font=("Segoe UI", 9), bg=_CARD_BG, fg=_M_TEXT2,
                          anchor=tk.W).pack(side=tk.LEFT)
-                tk.Label(row, text=f"{len(trash_paths)} dup(s)",
+                tk.Label(row, text=count_of(len(trash_paths), "duplicate"),
                          font=("Segoe UI", 9), bg=_CARD_BG,
                          fg=(_M_ERROR if trash_paths else _M_HINT5),
                          anchor=tk.E).pack(side=tk.RIGHT, padx=(0, 4))
@@ -5709,6 +5793,8 @@ class App:
             "applied":     False,
             "n_solo":      n_solo,
             "n_ambiguous": n_ambiguous,
+            "unread":      unread_notes(self._broken_files, result["lost_folders"], result["video_note"]),
+            "unread_heic": any(is_heif(p) for p in self._broken_files),
             "space_saved": space_saved,
         }
         self._show_results_tab()
@@ -5732,6 +5818,9 @@ class App:
         if result.get("main_folder") and result.get("check_folder"):
             self._custom_scan_folders = (result["main_folder"], result["check_folder"])
         self._custom_broken = result["broken_files"]
+        self._custom_lost = result["lost_folders"]
+        self._custom_video_note = result["video_note"]
+        self._custom_total = result.get("total_main", 0) + result.get("total_check", 0)
 
         n_groups = len(self._custom_groups)
         n_dups   = _count_duplicates(self._custom_groups)
@@ -5799,15 +5888,21 @@ class App:
         self.scan_groups     = []
         self.scan_records    = []
         self._scan_selection_cache = None
+        self._review_moves.clear()
         self._broken_files   = []
+        self._lost_folders   = []
+        self._video_note     = ""
         self._solo_originals = []
 
         # Switch to Scan tab so user sees progress
         self._nb.select(self._tab_scan)
 
-        self._tracker = PhaseTracker(PHASE_NAMES)
+        # Videos come between reading and comparing the photos.
+        self._phase_names = [n for n in PHASE_NAMES
+                             if n != "Videos" or self.settings.include_videos]
+        self._tracker = PhaseTracker(self._phase_names)
         self._tracker.start_phase("Discovery", 1)
-        self._phase_label_var.set("Phase 1/6: Discovering images…")
+        self._phase_label_var.set(f"Phase 1/{len(self._phase_names)}: Discovering images…")
         self._progress_bar["value"] = 0
         self._progress_bar["mode"]  = "indeterminate"
         self._progress_bar.start(12)
@@ -5914,10 +6009,13 @@ class App:
         self.scan_groups     = []
         self.scan_records    = []
         self._broken_files   = []
+        self._lost_folders   = []
+        self._video_note     = ""
         self._solo_originals = []
         self.report_path     = None
         self._last_scan_info = {}
         self._scan_selection_cache = None   # clear selection cache on new scan
+        self._review_moves.clear()
         _mat_disable(self.accept_btn)
         _mat_disable(self.browser_report_btn)
         _mat_disable(self.inapp_report_btn)
@@ -5970,9 +6068,11 @@ class App:
         self._check_sleep_gap(self._tracker)
         if self._tracker.current_phase_name != phase_name:
             self._tracker.finish_phase()
-            phase_num = PHASE_NAMES.index(phase_name) + 1 if phase_name in PHASE_NAMES else "?"
             self._tracker.start_phase(phase_name, max(total, 1))
-            self._phase_label_var.set(f"Phase {phase_num}/{len(PHASE_NAMES)}: {phase_name}…")
+            names = self._phase_names
+            self._phase_label_var.set(
+                (f"Phase {names.index(phase_name) + 1}/{len(names)}: "
+                 if phase_name in names else "") + f"{phase_name}…")
             self._progress_bar.stop()
             self._progress_bar["mode"] = "determinate"
             # Brief accent flash on phase change
@@ -6073,6 +6173,7 @@ class App:
                 _already = [deserialize_record(r) for r in resume_state.records]
                 cb(f"Resuming — {len(_already)} files already hashed.", 0, 0, "Hashing")
                 failed: list = []
+                lost: list = []
 
                 # Build a merged cache: library + already-hashed records.
                 # The saved records are injected so they are not re-hashed;
@@ -6085,15 +6186,17 @@ class App:
                     stop_flag=self._stop_flag,
                     pause_flag=self._pause_flag,
                     failed_paths=failed,
+                    lost_folders=lost,
                     resume_records=_already,
                     # NOTE: the compare-scan resume paths DO write back here.
                     # Preserved as-is rather than normalized so Stage 4a stays
                     # behavior-preserving; asymmetry recorded in the commit.
                     writeback=False,
                 )
-                self._broken_files = failed
+                self._broken_files, self._lost_folders = failed, lost
             else:
                 cb("Discovering images…", 0, 1, "Discovery")
+                lost: list = []
                 failed: list = []
 
                 # ── Library cache injection ───────────────────────────────
@@ -6110,9 +6213,10 @@ class App:
                     stop_flag=self._stop_flag,
                     pause_flag=self._pause_flag,
                     failed_paths=failed,
+                    lost_folders=lost,
                     trust=_effective_trust,
                 )
-                self._broken_files = failed
+                self._broken_files, self._lost_folders = failed, lost
 
             if self._stop_flag[0]:
                 self.root.after(0, lambda: self._on_done("Stopped by user.", success=False))
@@ -6141,7 +6245,7 @@ class App:
                         "Scan paused.", success=False, paused=True))
                     return
                 _video_groups, _video_recs = videos.groups, videos.records[0]
-                video_note = videos.note
+                video_note = self._video_note = videos.note
                 # Include video records in scan_records for stats
                 self.scan_records = records + _video_recs
 
@@ -6188,9 +6292,16 @@ class App:
                 if settings.export_csv:
                     export_metadata_csv(groups, out)
 
+            moved_note = ""
             if not settings.dry_run and groups:
                 cb("Moving files…", 0, len(groups), "Moving")
-                move_groups(groups, out, dry_run=False)
+                try:
+                    move_groups(groups, out, dry_run=False,
+                                use_os_trash=settings.use_os_trash)
+                except UndoLogBusy as exc:
+                    # Keep the result; the files can be moved from it later.
+                    settings = replace(settings, dry_run=True)
+                    moved_note = " ".join(str(exc).split())
 
             # Move broken/unreadable files to trash/broken/
             broken = getattr(self, "_broken_files", [])
@@ -6222,6 +6333,8 @@ class App:
                 groups=groups,
                 solo_originals=solo_originals,
                 broken_files=getattr(self, "_broken_files", []),
+                lost_folders=self._lost_folders,
+                video_note=video_note,
                 total_scanned=len(records) + len(_video_recs),
                 output_folder=out,
                 src_folder=str(src),
@@ -6249,7 +6362,9 @@ class App:
                 f"{count_of(len(sure), 'group')}, {n_orig} kept, {count_of(n_prev, 'duplicate')}"
                 + (f", {n_ambiguous} to check by hand." if n_ambiguous else ".")
                 + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
-                + (f"  {video_note}" if video_note else "")
+                + "".join(f"  {n}." for n in unread_notes(
+                    self._broken_files, self._lost_folders, video_note))
+                + (f"  {moved_note}" if moved_note else "")
             )
             self.root.after(0, lambda: self._on_done(
                 msg, success=True, dry_run=settings.dry_run,
@@ -6360,7 +6475,7 @@ class App:
             return
         if not messagebox.askyesno(
             "Forget remembered non-duplicates",
-            f"Forget {n} remembered \"not a duplicate\" pair(s)?\n\n"
+            f"Forget {count_of(n, 'remembered pair')} marked as \"not a duplicate\"?\n\n"
             "Those matches will be proposed again on the next scan. "
             "No file is changed.",
             parent=self.root,
@@ -6469,6 +6584,8 @@ class App:
                 "n_solo":      n_solo,
                 "n_ambiguous": n_ambiguous,
                 "n_formats":   n_formats,
+                "unread":      unread_notes(self._broken_files, self._lost_folders, self._video_note),
+                "unread_heic": any(is_heif(p) for p in self._broken_files),
                 "space_saved": space_saved,
                 "duration_s":  _elapsed_s,
             })
@@ -6508,10 +6625,13 @@ class App:
         if n_dups == 0:
             error_handler.show_info(self.root, "Nothing to Move", _NOTHING_TICKED)
             return
+        to_bin = _uses_recycle_bin(self.settings)
         if not messagebox.askyesno(
             "Accept & Move",
-            f"Move {n_dups} duplicate file(s) to trash?\n"
-            "Originals stay in place. This action can be reverted via 'Revert All'.",
+            f"Move {count_of(n_dups, 'duplicate')} to {_trash_name(to_bin)}?\n"
+            "Originals stay in place. "
+            + ("You can bring files back from the Windows Recycle Bin." if to_bin
+               else "This action can be reverted via 'Revert All'."),
             parent=self.root,
         ):
             return
@@ -6533,16 +6653,17 @@ class App:
 
         def _do_move() -> None:
             try:
-                moved_prev, err_count = move_groups(chosen, Path(out), dry_run=False)
+                moved_prev, err_count = move_groups(
+                    chosen, Path(out), dry_run=False, use_os_trash=to_bin)
                 report = generate_report(
                     self.scan_groups, Path(out),
                     Path(self.settings.src_folder),
-                    len(self.scan_records), self.settings,
+                    len(self.scan_records), replace(self.settings, dry_run=False),
                 )
                 self.report_path = report
                 trash_dir = Path(out) / "trash"
                 err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
-                msg = f"Moved {count_of(moved_prev, 'duplicate')} to trash{err_note}."
+                msg = f"Moved {count_of(moved_prev, 'duplicate')} to {_trash_name(to_bin)}{err_note}."
                 self.root.after(0, lambda: self._phase_label_var.set(msg))
                 self.root.after(0, lambda: _mat_enable(self.revert_all_btn))
                 from scan_state import delete_results
@@ -6572,14 +6693,14 @@ class App:
                         )
                         messagebox.showwarning(
                             "Nothing Moved",
-                            f"No files were moved ({errs} error(s)).\n\n{detail}",
+                            f"No files were moved ({count_of(errs, 'error')}).\n\n{detail}",
                             parent=self.root,
                         )
                     else:
-                        body = f"✓  {n} duplicate(s) moved to trash."
+                        body = f"✓  {count_of(n, 'duplicate')} moved to {_trash_name(to_bin)}."
                         if errs:
-                            body += f"\n⚠  {errs} file(s) could not be moved (see operations_log.json)."
-                        body += f"\n\nTrash folder:\n{td}\n\nOpen updated HTML report?"
+                            body += f"\n⚠  {count_of(errs, 'file')} could not be moved (see operations_log.json)."
+                        body += ("" if to_bin else f"\n\nTrash folder:\n{td}") + "\n\nOpen updated HTML report?"
                         if messagebox.askyesno("Move Complete", body, parent=self.root):
                             if rpt:
                                 webbrowser.open(rpt.as_uri())
@@ -6588,6 +6709,7 @@ class App:
                 import traceback as _tb; _detail = _tb.format_exc()
                 self.root.after(0, lambda e=exc, d=_detail: error_handler.show_error(
                     self.root, "Move Failed",
+                    str(e) if isinstance(e, UndoLogBusy) else
                     "Could not move the files.\nCheck folder permissions and available disk space.",
                     detail=d))
 
@@ -6598,7 +6720,7 @@ class App:
             webbrowser.open(self.report_path.as_uri())
 
     def _open_inapp_report(self) -> None:
-        if not self.scan_groups and not self.scan_records:
+        if not self.scan_groups and not self.scan_records and not self._broken_files:
             error_handler.show_info(self.root, "No Results",
                 "No scan results yet. Run a scan first, then come back to review.")
             return
@@ -6613,7 +6735,7 @@ class App:
                     report = generate_report(
                         self.scan_groups, Path(out),
                         Path(self.settings.src_folder),
-                        len(self.scan_records), self.settings,
+                        len(self.scan_records), replace(self.settings, dry_run=False),
                     )
                     self.report_path = report
                 except Exception as _e:
@@ -6634,11 +6756,17 @@ class App:
         )
 
     def _revert_all(self) -> None:
-        out = self.settings.out_folder.strip()
+        # The folder of the scan on screen; the field may show another by now.
+        out = getattr(self, "_last_scan_out_folder", None) or self.settings.out_folder.strip()
         if not out:
             return
-        log_path = ops_log_path(Path(out))
-        if not log_path.exists():
+        # (undo log, files) -- None means everything in it.  "Change Folder" in
+        # the review sends files to another folder, which has its own log.
+        logs = [(ops_log_path(Path(out)), None)]
+        logs += [(ops_log_path(Path(folder)), sorted(paths))
+                 for folder, paths in self._review_moves.items()]
+        logs = [(log, paths) for log, paths in logs if log.exists()]
+        if not logs:
             error_handler.show_info(self.root, "Nothing to Revert",
                 "No files have been moved yet — nothing to revert.")
             return
@@ -6648,16 +6776,60 @@ class App:
             parent=self.root,
         ):
             return
+        self._phase_label_var.set("Reverting…")
 
         def _do() -> None:
-            from mover import revert_operations
-            reverted, errors = revert_operations(log_path)
-            msg = f"Reverted {count_of(reverted, 'file')}."
-            if errors:
-                msg += f" ({count_of(errors, 'error')})"
-            self.root.after(0, lambda: self._phase_label_var.set(msg))
+            restored: list = []
+            reverted = errors = in_bin = 0
+            problem = ""
+            for log, paths in logs:
+                try:
+                    done, failed = revert_operations(log, paths=paths, restored_out=restored)
+                    in_bin += recycled_count(log)
+                except OSError as exc:
+                    problem = str(exc)
+                    continue
+                reverted, errors = reverted + done, errors + failed
+            report = None
+            if restored:
+                follow_restored(self.scan_groups, self._solo_originals, restored)
+                try:
+                    report = generate_report(
+                        self.scan_groups, Path(out), Path(self.settings.src_folder),
+                        len(self.scan_records), replace(self.settings, dry_run=True))
+                except Exception as exc:
+                    print(f"[revert] report not updated: {exc}", file=sys.stderr)
+            self.root.after(0, lambda: self._on_reverted(
+                reverted, errors, in_bin, problem, report))
 
         threading.Thread(target=_do, daemon=True).start()
+
+    def _on_reverted(self, reverted: int, errors: int, in_bin: int,
+                     problem: str, report: "Path | None") -> None:
+        """The files are back, so they can be reviewed and moved again."""
+        msg = f"Reverted {count_of(reverted, 'file')}."
+        if errors:
+            msg += f" ({count_of(errors, 'error')})"
+        if in_bin:
+            msg += (f" {count_of(in_bin, 'file')} went to the Windows Recycle Bin; "
+                    "restore them there.")
+        self._phase_label_var.set(msg)
+        if reverted:
+            self._review_moves.clear()
+            if report is not None:
+                self.report_path = report
+            if self._last_scan_info:
+                # Also the entry in the history: it is the same object.
+                self._last_scan_info["applied"] = False
+                self._save_scan_history()
+                self._refresh_history_view()
+                self._update_results_tab_ui()
+            if self.scan_groups:
+                _mat_enable(self.accept_btn)
+        if problem:
+            error_handler.show_error(self.root, "Revert Failed", problem)
+        elif in_bin and not reverted:
+            error_handler.show_info(self.root, "Files Are in the Recycle Bin", msg)
 
     # ── clean shutdown ────────────────────────────────────────────────────
 
@@ -6714,7 +6886,7 @@ class App:
                 pass
 
         # 2. Cancel any pending Tk timers.
-        for attr in ("_save_after_id", "_estimate_after_id",
+        for attr in ("_estimate_after_id",
                      "_heartbeat_after_id", "_custom_estimate_after_id"):
             aid = getattr(self, attr, None)
             if aid is not None:
@@ -6724,16 +6896,13 @@ class App:
                     pass
                 setattr(self, attr, None)
 
-        # 3. Flush pending settings write (debounced at 500 ms in _schedule_save).
+        # 3. Write settings that were changed in the last half second.
         try:
-            if getattr(self, "_save_after_id", None) is None and \
-               hasattr(self, "_save_settings_now"):
-                # Nothing queued → no flush needed.
-                pass
-            elif hasattr(self, "_save_settings_now"):
+            if self._save_after_id is not None:
+                self.root.after_cancel(self._save_after_id)
                 self._save_settings_now()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[main] settings not saved on close: {exc}", file=sys.stderr)
 
         # 4. Destroy the window so the user sees immediate feedback.
         try:
@@ -6767,8 +6936,8 @@ class App:
             import time as _time
             _time.sleep(3)   # let the main window finish drawing
             try:
-                from about_tab import _check_github
-                result = _check_github()
+                from about_tab import check_once
+                result = check_once()
             except Exception:
                 return
             if not result or not result.get("url"):

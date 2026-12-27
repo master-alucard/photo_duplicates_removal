@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from mover import _transfer, _transfer_sidecar, _unique_path
+from mover import _transfer, _transfer_sidecar, _unique_path, belongs_to_raw
 
 
 # ---------------------------------------------------------------------------
@@ -58,6 +58,9 @@ class MergePlan:
     # - Destructive cross-drive: copy+delete, so the bytes ARE written to
     #   main before being unlinked from the source.
     space_delta: int = 0
+
+    # Set by apply(): the trash step then belongs to the same undo log.
+    applied: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -140,12 +143,61 @@ def only_new_files(records: list, main_folder: Path) -> list:
     mapped drive.  Such a file has two paths; as a "duplicate" of itself its
     only copy would go to the trash.
     """
-    from scan_pipeline import one_record_per_file, real_names
+    from media_formats import real_names
+    from scan_pipeline import one_record_per_file
     main_real = Path(main_folder).resolve()
     records = one_record_per_file(records)
     return [r for name, r in zip(real_names(r.path for r in records), records)
             if _is_in_folder(r.path, main_folder)
             or not _is_in_folder(Path(name), main_real)]
+
+
+def scan_folders(main_folder: Path, source_folders: "List[Path]", settings,
+                 recursive: bool = True, progress_cb: Optional[Callable] = None,
+                 stop_flag: Optional[list] = None,
+                 on_folder: "Optional[Callable[[Path], None]]" = None,
+                 library_cache: Optional[dict] = None) -> "tuple[list, list[str]]":
+    """Read all folders of a merge: (records, problems to show).
+
+    *recursive* is the switch for the source folders.  The main folder is
+    always read with its subfolders: a photo that is already there must be
+    found, otherwise it is merged a second time.  For the same reason a main
+    folder that cannot be read at all stops the merge (OSError); one that does
+    not exist yet is empty.
+    """
+    from dataclasses import replace
+
+    from info_texts import count_of
+    from scanner import collect_images
+    records: list = []
+    problems: list = []
+    for folder in [main_folder, *source_folders]:
+        if stop_flag and stop_flag[0]:
+            break
+        is_main = folder is main_folder
+        if is_main and not folder.exists():
+            continue
+        if on_folder is not None:
+            on_folder(folder)
+        failed: list = []
+        lost: list = []
+        try:
+            records += collect_images(
+                folder=folder, skip_paths=set(),
+                settings=replace(settings, recursive=is_main or recursive),
+                progress_cb=progress_cb, stop_flag=stop_flag,
+                failed_paths=failed, lost_folders=lost, library_cache=library_cache)
+        except OSError as exc:
+            if is_main:
+                raise
+            problems.append(f"{folder}: {exc.strerror or exc}")
+            continue
+        problems += [f"{path}: folder could not be opened"
+                     + (", so photos in it may be merged a second time" if is_main else "")
+                     for path in lost]
+        if failed:
+            problems.append(f"{folder}: {count_of(len(failed), 'file')} could not be read")
+    return records, problems
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +423,8 @@ def build_merge_plan(
 SIDECAR_EXTENSIONS = {".xmp", ".aae"}
 
 
-_DONE = {"move": "moved", "copy": "copied"}     # the words Revert looks for
+# The words Revert looks for: before and after the file is where it should be.
+_STATUS = {"move": ("moving", "moved"), "copy": ("copying", "copied")}
 
 
 class MergeExecutor:
@@ -404,7 +457,6 @@ class MergeExecutor:
         )
         self._progress_cb   = progress_cb
         self._move_sidecars = move_sidecars
-        self._operations: list[dict] = []
         self._log = None            # mover.OpsLog, opened with the first entry
         self._completed_ops: int = 0
 
@@ -452,22 +504,22 @@ class MergeExecutor:
                     free = _unique_path(op.dst)
                     if free != op.dst:
                         op.dst, op.renamed = free, True
-                    _transfer(op.src, op.dst, op.action)
-                    # From here on the file is in main: whatever else fails,
-                    # the log has to know it, or Revert would leave it there.
-                    self._log_op(op, status=_DONE[op.action])
+                    self._logged({
+                        "type": f"merge_{op.action}",
+                        "from": str(op.src), "to": str(op.dst),
+                        "group_id": op.group_id, "role": op.role,
+                        "renamed": op.renamed,
+                    }, lambda: _transfer(op.src, op.dst, op.action), op.action)
                     self._update_library(op)
                     if self._move_sidecars:
-                        self._handle_sidecars(op)
+                        self._handle_sidecars(op, errors)
                     self._completed_ops += 1
-                    self._flush_log(plan.main_folder)
                 except Exception as exc:
                     errors.append(f"{op.src.name}: {exc}")
-                    self._log_op(op, status=f"error: {exc}")
             else:
-                self._log_op(op, status="dry_run")
                 self._completed_ops += 1
 
+        self._close_log()
         return {
             "completed": self._completed_ops,
             "total":     total,
@@ -484,6 +536,20 @@ class MergeExecutor:
         plan    = self._plan
         errors: list[str] = []
         trashed = 0
+
+        def _trash(src: Path, trash_dir: Path) -> None:
+            nonlocal trashed
+            if self._dry_run:
+                trashed += 1
+                return
+            try:
+                trash_dir.mkdir(parents=True, exist_ok=True)
+                dest = _unique_path(trash_dir / src.name)
+                self._logged({"type": "merge_trash", "from": str(src), "to": str(dest)},
+                             lambda: _transfer(src, dest))
+                trashed += 1
+            except Exception as exc:
+                errors.append(f"{src.name}: {exc}")
 
         if plan.mode == "destructive":
             dup_ops = [op for op in plan.ops if op.role == "duplicate"]
@@ -505,24 +571,7 @@ class MergeExecutor:
                         break
                 if not src.exists():
                     continue
-                trash_dir = src.parent / "trash"
-                if not self._dry_run:
-                    try:
-                        trash_dir.mkdir(parents=True, exist_ok=True)
-                        dest = _unique_path(trash_dir / src.name)
-                        _transfer(src, dest)
-                        trashed += 1
-                        self._operations.append({
-                            "type": "merge_trash",
-                            "from": str(src),
-                            "to":   str(dest),
-                            "status": "moved",
-                        })
-                        self._flush_log(plan.main_folder)
-                    except Exception as exc:
-                        errors.append(f"{src.name}: {exc}")
-                else:
-                    trashed += 1
+                _trash(src, src.parent / "trash")
 
         else:  # nondestructive
             for sf_str, trash_paths in plan.source_trash.items():
@@ -541,25 +590,9 @@ class MergeExecutor:
                             break
                     if not src.exists():
                         continue
-                    trash_dir = Path(sf_str) / "trash"
-                    if not self._dry_run:
-                        try:
-                            trash_dir.mkdir(parents=True, exist_ok=True)
-                            dest = _unique_path(trash_dir / src.name)
-                            _transfer(src, dest)
-                            trashed += 1
-                            self._operations.append({
-                                "type": "merge_trash",
-                                "from": str(src),
-                                "to":   str(dest),
-                                "status": "moved",
-                            })
-                            self._flush_log(plan.main_folder)
-                        except Exception as exc:
-                            errors.append(f"{src.name}: {exc}")
-                    else:
-                        trashed += 1
+                    _trash(src, Path(sf_str) / "trash")
 
+        self._close_log()
         return {"trashed": trashed, "errors": errors, "dry_run": self._dry_run}
 
     # ---- Helpers -----------------------------------------------------------
@@ -611,50 +644,47 @@ class MergeExecutor:
         except Exception as exc:
             print(f"[merger] library not updated for {op.dst.name}: {exc}", file=sys.stderr)
 
-    def _handle_sidecars(self, op: MergeFileOp) -> None:
+    def _handle_sidecars(self, op: MergeFileOp, errors: "list[str]") -> None:
         for ext in SIDECAR_EXTENSIONS:
             for try_ext in (ext, ext.upper()):
                 sib = op.src.with_suffix(try_ext)
-                if sib.exists():
+                if sib.exists() and not belongs_to_raw(sib, op.src):
                     try:
                         sib_dst = _transfer_sidecar(sib, op.dst, op.action)
                         if sib_dst is not None:
-                            self._operations.append({
+                            self._open_log().add({
                                 "type": "merge_sidecar", "from": str(sib), "to": str(sib_dst),
-                                "group_id": op.group_id, "status": _DONE[op.action],
+                                "group_id": op.group_id, "status": _STATUS[op.action][1],
                             })
                     except Exception as _exc:
-                        # Sidecar failure is non-fatal but should be visible —
-                        # the primary file already moved/copied successfully.
-                        print(
-                            f"[merger] sidecar {op.action} failed for {sib.name}: {_exc}",
-                            file=sys.stderr,
-                        )
+                        # The photo itself is in place; say which edits are not.
+                        errors.append(f"{sib.name}: {_exc}")
                     break
 
-    def _log_op(self, op: MergeFileOp, status: str) -> None:
-        self._operations.append({
-            "type":     f"merge_{op.action}",
-            "from":     str(op.src),
-            "to":       str(op.dst),
-            "group_id": op.group_id,
-            "role":     op.role,
-            "renamed":  op.renamed,
-            "status":   status,
-        })
+    def _open_log(self):
+        """The undo log in the main folder.  Trashing the duplicates after a
+        merge continues its log, so that one Revert brings everything back."""
+        if self._log is None:
+            from mover import OpsLog
+            self._log = OpsLog(self._plan.main_folder, new_run=not self._plan.applied)
+            self._plan.applied = True
+        return self._log
 
-    def _flush_log(self, dest_root: Path) -> None:
-        """Write operations_log.json; called after every successful file op."""
-        from mover import OpsLog
+    def _logged(self, entry: dict, action: Callable, kind: str = "move") -> None:
+        """Run *action* with an undo entry that is written before it starts."""
+        before, after = _STATUS[kind]
+        entry["status"] = before
+        log = self._open_log()
+        number = log.begin(entry)
         try:
-            if self._log is None:
-                self._log = OpsLog(dest_root, new_run=True)
-            self._log.write_all(self._operations)
-        except Exception as _exc:
-            # The operations log is the spec's resume-from-last-action source
-            # of truth; a silent failure here would defeat drive-disconnect
-            # safety on resume.  Make it visible.
-            print(
-                f"[merger] failed to write operations log in {dest_root}: {_exc}",
-                file=sys.stderr,
-            )
+            action()
+            entry["status"] = after
+        except Exception as exc:
+            entry["status"] = f"error: {exc}"
+            raise
+        finally:
+            log.note(number)
+
+    def _close_log(self) -> None:
+        if self._log is not None:
+            self._log.save()

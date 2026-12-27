@@ -9,6 +9,26 @@ def count_of(n: int, word: str) -> str:
     return f"{n:,} {word}{'' if n == 1 else 's'}"
 
 
+HEIC_HINT = (
+    "HEIC photos are usually fine. Windows needs two extensions from the "
+    "Microsoft Store to show them: \"HEIF Image Extensions\" and \"HEVC Video "
+    "Extensions\". Install both and scan again.")
+
+
+def unread_notes(files, folders, video_note: str = "") -> "list[str]":
+    """What a scan could not look at, one sentence for each kind."""
+    notes = []
+    if files:
+        notes.append(f"{count_of(len(files), 'photo')} could not be read")
+    if folders:
+        shown = ", ".join(str(f) for f in list(folders)[:3])
+        more = f" and {len(folders) - 3:,} more" if len(folders) > 3 else ""
+        notes.append(f"{count_of(len(folders), 'folder')} could not be opened: {shown}{more}")
+    if video_note:
+        notes.append(video_note.rstrip("."))
+    return notes
+
+
 # Each entry: key -> (title, detailed_explanation)
 INFO_TEXTS: dict[str, tuple[str, str]] = {
     "threshold": (
@@ -230,12 +250,13 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
     ),
     "prefer_rich_metadata": (
         "Prefer Rich Metadata",
-        "When two images have identical resolution and format, prefer the one with "
-        "more EXIF metadata fields (camera model, GPS, lens info, etc.).\n\n"
-        "This helps keep the more 'complete' original when choosing between copies "
-        "that are otherwise equal in quality.\n\n"
+        "When two images have identical resolution and format, prefer the one that "
+        "still has its EXIF metadata (camera model, GPS, lens info, etc.).\n\n"
+        "Copies sent through messengers often lose it. A copy with less than half "
+        "of the fields of the other one counts as such; a small difference does "
+        "not matter.\n\n"
         "Tie-breaking order: resolution (if pixels strategy) or date (if oldest), "
-        "then metadata count if equal.\n\n"
+        "then metadata, then file size.\n\n"
         "Recommended: ON."
     ),
     "collect_metadata": (
@@ -465,6 +486,8 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "When enabled, .xmp (RAW edit metadata) and .aae (iPhone Live Photo / "
         "edit metadata) files that share an image's stem are relocated alongside "
         "the image file.\n\n"
+        "An .xmp shared by a RAW and a JPEG belongs to the RAW: it goes where "
+        "the RAW goes, and stays when RAW files are not included.\n\n"
         "Without this, your RAW edits and Live Photo metadata would be left "
         "behind in the source folder when you organize.\n\n"
         "Recommended: ON."

@@ -192,6 +192,8 @@ def save_results(
     src_folder: str = "",
     dry_run: bool = True,
     report_html: str = "",
+    lost_folders: list = (),
+    video_note: str = "",
 ) -> None:
     """Persist completed scan results so they can be restored after app restart."""
     path = results_path(output_folder)
@@ -207,6 +209,8 @@ def save_results(
             "groups":        [serialize_group(g) for g in groups],
             "solo_originals": [serialize_record(r) for r in solo_originals],
             "broken_files":  [str(p) for p in broken_files],
+            "lost_folders":  [str(p) for p in lost_folders],
+            "video_note":    video_note,
         }
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
@@ -235,6 +239,8 @@ def load_results(output_folder: Path) -> "Optional[dict]":
             "groups":        [deserialize_group(g) for g in data.get("groups", [])],
             "solo_originals": [deserialize_record(r) for r in data.get("solo_originals", [])],
             "broken_files":  [Path(p) for p in data.get("broken_files", [])],
+            "lost_folders":  data.get("lost_folders", []),
+            "video_note":    data.get("video_note", ""),
         }
     except Exception:
         return None
@@ -267,6 +273,8 @@ def save_custom_results(
     check_folder: str = "",
     dry_run: bool = True,
     report_html: str = "",
+    lost_folders: list = (),
+    video_note: str = "",
 ) -> None:
     """Persist completed Compare Scan results so they can be restored after app restart."""
     path = custom_results_path(output_folder)
@@ -283,6 +291,8 @@ def save_custom_results(
             "report_html":   report_html,
             "groups":        [serialize_group(g) for g in groups],
             "broken_files":  [str(p) for p in broken_files],
+            "lost_folders":  [str(p) for p in lost_folders],
+            "video_note":    video_note,
         }
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
@@ -312,6 +322,8 @@ def load_custom_results(output_folder: Path) -> "Optional[dict]":
             "report_html":  data.get("report_html", ""),
             "groups":       [deserialize_group(g) for g in data.get("groups", [])],
             "broken_files": [Path(p) for p in data.get("broken_files", [])],
+            "lost_folders":  data.get("lost_folders", []),
+            "video_note":    data.get("video_note", ""),
         }
     except Exception:
         return None
@@ -353,6 +365,7 @@ def serialize_record(rec) -> dict:
         "exif_date":  (rec.exif_date.isoformat()
                        if getattr(rec, "exif_date", None) is not None else ""),
         "hash_source": getattr(rec, "hash_source", "") or "",
+        "measured":   getattr(rec, "measured", "") or "",
         "duration":   getattr(rec, "duration", None),
     }
 
@@ -390,5 +403,6 @@ def deserialize_record(data: dict):
         is_video   = bool(data.get("is_video", False)),
         exif_date  = _exif_date,
         hash_source = data.get("hash_source", "") or "",
+        measured   = data.get("measured", "") or "",
         duration   = data.get("duration"),
     )

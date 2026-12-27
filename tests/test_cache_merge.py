@@ -52,7 +52,7 @@ def _make_file_record(path: str, mtime: float = 1_700_000_000.0,
     return FileRecord(
         path=path, mtime=mtime, size=size,
         phash="a" * 16, dhash="b" * 16,
-        histogram=[0.1] * 96, brightness=128.0,
+        histogram=[0.1] * 96, brightness=120.0,
         width=16, height=16,
     )
 

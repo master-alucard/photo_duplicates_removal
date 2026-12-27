@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Collection, Iterable, Optional
 
 # Formats Pillow opens by itself.
 _PILLOW_EXTENSIONS = frozenset({
@@ -143,3 +143,55 @@ def describe_counts(counts: "dict[str, int]", raw_on: bool = True,
         parts.append(f"{n:,} video{'' if n == 1 else 's'}"
                      + ("" if videos_on else " (off)"))
     return ", ".join(parts)
+
+
+# Windows keeps these closed on every drive; that is no news for anybody.
+_ALWAYS_CLOSED = {"system volume information", "$recycle.bin"}
+
+
+def walk_files(folder: Path, extensions: "Collection[str]", recursive: bool = True,
+               skip_paths: "Collection[Path]" = (), skip_names: "Collection[str]" = (),
+               lost: "Optional[list[Path]]" = None) -> "list[tuple[Path, Path]]":
+    """``(real folder, file)`` for every file of these types in *folder*.
+
+    A subfolder that cannot be opened is added to *lost*: without that its
+    photos look as if they did not exist.  When *folder* itself cannot be read,
+    or its drive goes away meanwhile, this raises OSError.
+    """
+    folder = Path(folder)
+    closed: "list[Path]" = []
+
+    def failed(exc: OSError) -> None:
+        where = Path(exc.filename or folder)
+        if where == folder:
+            raise exc
+        closed.append(where)
+
+    found = []
+    for root, dirs, files in os.walk(folder, onerror=failed):
+        real = Path(root).resolve()
+        found += [(real, Path(root) / f) for f in files if suffix_of(f) in extensions]
+        if not recursive:
+            break
+        dirs[:] = [d for d in dirs if d not in skip_names
+                   and (real / d).resolve() not in skip_paths]
+    if closed and not folder.exists():
+        raise OSError(f"The drive or folder is no longer available: {folder}")
+    if lost is not None:
+        lost += [p for p in closed
+                 if not _ALWAYS_CLOSED & {part.lower() for part in p.parts}]
+    return found
+
+
+def real_names(paths: "Iterable[Path]") -> "list[str]":
+    """The one true path of each file, whatever link or drive led to it.
+
+    Only folders are looked up, each once: asking for every file is slow.
+    """
+    folders: "dict[Path, Path]" = {}
+    names = []
+    for p in map(Path, paths):
+        if p.parent not in folders:
+            folders[p.parent] = p.parent.resolve()
+        names.append(str(folders[p.parent] / p.name))
+    return names

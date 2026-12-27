@@ -121,15 +121,21 @@ def generate_report(
 ) -> Path:
     report_path = output_folder / "report.html"
 
-    total_previews = sum(len(g.previews) for g in groups)
-    total_originals = sum(len(g.originals) for g in groups)
-    total_bytes_saved = sum(sum(p.file_size for p in g.previews) for g in groups)
+    # Nothing in a group that needs a decision is a duplicate yet.
+    sure = [g for g in groups if not getattr(g, "is_ambiguous", False)]
+    unsure_count = len(groups) - len(sure)
+    total_previews = sum(len(g.previews) for g in sure)
+    total_originals = sum(len(g.originals) for g in sure)
+    total_bytes_saved = sum(sum(p.file_size for p in g.previews) for g in sure)
     saved_mb = total_bytes_saved / (1024 * 1024)
     series_count = sum(1 for g in groups if g.is_series)
 
     strategy_label = "Oldest file date" if settings.keep_strategy == "oldest" else "Largest pixels"
     format_label = "Yes" if settings.keep_all_formats else "No"
     dry_run = settings.dry_run
+    unsure_stat = (f'<div class="stat"><div class="val">{unsure_count}</div>'
+                   '<div class="lbl">Groups to check by hand</div></div>'
+                   if unsure_count else "")
 
     # Decide whether to embed thumbnails based on total image count (not group
     # count) so a scan with 300 groups × 2 images doesn't try to decode 600 files.
@@ -442,12 +448,13 @@ body{{font-family:"Segoe UI",Arial,sans-serif;background:#f0f2f5;color:#1f1f1f;f
 </div>
 
 <div class="stats">
-  <div class="stat"><div class="val">{total_scanned}</div><div class="lbl">Images scanned</div></div>
-  <div class="stat"><div class="val">{len(groups)}</div><div class="lbl">Duplicate groups</div></div>
+  <div class="stat"><div class="val">{total_scanned}</div><div class="lbl">Files scanned</div></div>
+  <div class="stat"><div class="val">{len(sure)}</div><div class="lbl">Duplicate groups</div></div>
+  {unsure_stat}
   <div class="stat"><div class="val">{series_count}</div><div class="lbl">Series groups</div></div>
   <div class="stat"><div class="val">{total_originals}</div><div class="lbl">Originals kept</div></div>
-  <div class="stat"><div class="val">{total_previews}</div><div class="lbl">Previews removed</div></div>
-  <div class="stat"><div class="val">{saved_mb:.1f} MB</div><div class="lbl">Space reclaimed</div></div>
+  <div class="stat"><div class="val">{total_previews}</div><div class="lbl">{"Duplicates found" if dry_run else "Duplicates removed"}</div></div>
+  <div class="stat"><div class="val">{saved_mb:.1f} MB</div><div class="lbl">{"Space to free" if dry_run else "Space freed"}</div></div>
 </div>
 
 {no_thumbs_note}
