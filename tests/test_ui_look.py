@@ -330,4 +330,4 @@ def test_nothing_waits_for_the_wmi_service():
     assert done.returncode == 0, done.stderr
     name, release, machine = done.stdout.split()
     assert (name, machine) == ("Windows", os.environ["PROCESSOR_ARCHITECTURE"])
-    assert int(release) >= 10
+    assert release[0].isdigit(), release        # "11", "2025Server", ...
