@@ -59,7 +59,8 @@ class MergePlan:
     #   main before being unlinked from the source.
     space_delta: int = 0
 
-    # Set by apply(): the trash step then belongs to the same undo log.
+    # Set when the undo log is opened: later steps of this merge continue the
+    # same log.
     applied: bool = False
 
 
@@ -167,7 +168,6 @@ def scan_folders(main_folder: Path, source_folders: "List[Path]", settings,
     """
     from dataclasses import replace
 
-    from info_texts import count_of
     from scanner import collect_images
     records: list = []
     problems: list = []
@@ -195,8 +195,7 @@ def scan_folders(main_folder: Path, source_folders: "List[Path]", settings,
         problems += [f"{path}: folder could not be opened"
                      + (", so photos in it may be merged a second time" if is_main else "")
                      for path in lost]
-        if failed:
-            problems.append(f"{folder}: {count_of(len(failed), 'file')} could not be read")
+        problems += [f"{path}: could not be read" for path in failed]
     return records, problems
 
 
@@ -423,7 +422,8 @@ def build_merge_plan(
 SIDECAR_EXTENSIONS = {".xmp", ".aae"}
 
 
-# The words Revert looks for: before and after the file is where it should be.
+# Status in the undo log before and after a transfer.  Revert undoes moves
+# only; copies stay.
 _STATUS = {"move": ("moving", "moved"), "copy": ("copying", "copied")}
 
 

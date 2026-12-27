@@ -269,7 +269,9 @@ def generate_report(
         n_kept = len(group.originals)
         n_trashed = len(group.previews)
         kept_lbl = f"{n_kept} original{'s' if n_kept != 1 else ''} kept"
-        trash_lbl = f"{n_trashed} preview{'s' if n_trashed != 1 else ''} removed"
+        trash_lbl = f"{n_trashed} {'possible cop' if is_ambiguous else 'duplicate'}" + (
+            ("y" if n_trashed == 1 else "ies") if is_ambiguous
+            else "" if n_trashed == 1 else "s")
 
         badges = ""
         if group.is_series:
@@ -299,12 +301,12 @@ def generate_report(
         else:
             body_html = f"""
           <div class="original-col">
-            <div class="col-label keep">Kept &rarr; results/</div>
+            <div class="col-label keep">Kept</div>
             <div class="orig-grid">{orig_html}</div>
           </div>
 
           <div class="previews-col">
-            <div class="col-label trash">Moved &rarr; trash/</div>
+            <div class="col-label trash">Duplicates</div>
             <div class="preview-grid">{prev_html}</div>
           </div>"""
 
@@ -321,7 +323,7 @@ def generate_report(
       </div>""")
 
     cards_html = "\n".join(cards) if cards else (
-        '<div class="empty">No duplicate groups found. All images appear unique.</div>'
+        '<div class="empty">No duplicate groups found among the files that could be read.</div>'
     )
 
     dry_tag = (
@@ -453,8 +455,8 @@ body{{font-family:"Segoe UI",Arial,sans-serif;background:#f0f2f5;color:#1f1f1f;f
   {unsure_stat}
   <div class="stat"><div class="val">{series_count}</div><div class="lbl">Series groups</div></div>
   <div class="stat"><div class="val">{total_originals}</div><div class="lbl">Originals kept</div></div>
-  <div class="stat"><div class="val">{total_previews}</div><div class="lbl">{"Duplicates found" if dry_run else "Duplicates removed"}</div></div>
-  <div class="stat"><div class="val">{saved_mb:.1f} MB</div><div class="lbl">{"Space to free" if dry_run else "Space freed"}</div></div>
+  <div class="stat"><div class="val">{total_previews}</div><div class="lbl">{"Duplicates found" if dry_run else "Duplicates"}</div></div>
+  <div class="stat"><div class="val">{saved_mb:.1f} MB</div><div class="lbl">{"Space to free" if dry_run else "Size of duplicates"}</div></div>
 </div>
 
 {no_thumbs_note}

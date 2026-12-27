@@ -23,6 +23,7 @@ import theme
 import ui_icons
 from test_report_viewer import _get_root, _make_group, _make_viewer, _wait_until
 from test_scan_options import _texts
+from tk_keys import fire
 
 
 @pytest.fixture(scope="module")
@@ -386,3 +387,57 @@ def test_the_calibration_window_follows_the_theme(root, dark):
         panel.destroy()
     finally:
         cw._apply_theme(False)
+
+
+# ── keyboard, status line, wording ────────────────────────────────────────────
+
+def _all(widget, kind):
+    for child in widget.winfo_children():
+        if isinstance(child, kind):
+            yield child
+        yield from _all(child, kind)
+
+
+def test_sliders_work_with_the_keyboard(app):
+    slider = next(c for c in _all(app.root, tk.Canvas) if c.bind("<Home>"))
+    assert str(slider.cget("takefocus")) == "1"
+    drawn = lambda: [slider.coords(i) for i in slider.find_all()]    # noqa: E731
+    slider.configure(width=200)
+    app.root.update_idletasks()
+    states = []
+    for key in ("Home", "Right", "End", "Left"):
+        assert fire(slider, key) == "break", "the page must not scroll as well"
+        app.root.update_idletasks()
+        states.append(drawn())
+    assert states[0] != states[1] and states[2] != states[3]
+
+
+def test_the_focus_frame_does_not_move_the_button(app):
+    import main
+    for make in (tk.Frame, ttk.Frame):
+        btn = main._mat_btn(make(app.root), "View Report", lambda: None, "#1565C0")
+        assert int(btn.cget("highlightthickness")) == 2
+        assert ratio(str(btn.cget("highlightcolor")),
+                     str(btn.cget("highlightbackground"))) >= 3.0
+
+
+def test_results_screens_say_what_a_move_did(app):
+    app._say_on_results("Reverting…")
+    app._say_on_custom_results("Moving files…")
+    assert app._results_status_lbl.cget("text") == "Reverting…"
+    assert app._custom_results_status_lbl.cget("text") == "Moving files…"
+    app._say_on_results("")
+    app._say_on_custom_results("")
+
+
+def test_remaining_time_reads_naturally():
+    from main import _eta_text
+    assert _eta_text("~2m 10s") == "~2m 10s remaining"
+    assert _eta_text("calculating…") == "calculating…"
+
+
+def test_nothing_found_does_not_claim_an_empty_folder():
+    from main import _nothing_found_text
+    assert "minimum size" in _nothing_found_text(0, [])
+    assert _nothing_found_text(0, ["2 photos"]) == "None of the files could be read"
+    assert "that could be read" in _nothing_found_text(5, ["2 photos"])

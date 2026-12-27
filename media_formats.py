@@ -157,6 +157,11 @@ def describe_counts(counts: "dict[str, int]", raw_on: bool = True,
 _ALWAYS_CLOSED = {"system volume information", "$recycle.bin"}
 
 
+def skip_name_set(settings) -> "set[str]":
+    """The folder names of the "Skip folder names" field."""
+    return {s.strip() for s in settings.skip_names.split(",") if s.strip()}
+
+
 def walk_files(folder: Path, extensions: "Collection[str]", recursive: bool = True,
                skip_paths: "Collection[Path]" = (), skip_names: "Collection[str]" = (),
                lost: "Optional[list[Path]]" = None) -> "list[tuple[Path, Path]]":

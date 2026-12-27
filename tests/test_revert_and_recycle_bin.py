@@ -50,7 +50,6 @@ def bin_(monkeypatch):
         Path(path).unlink()
     monkeypatch.setattr(mover, "_send_to_os_trash", send)
     monkeypatch.setattr(mover, "os_trash_available", lambda: True)
-    monkeypatch.setattr(app_main, "os_trash_available", lambda: True)
     return gone
 
 
@@ -141,7 +140,7 @@ def test_the_review_does_not_offer_revert_for_the_recycle_bin(tmp_path, bin_, at
         viewer._on_apply()
         _get_root().update()
         text = "\n".join(_texts(viewer._results_frame))
-        assert "moved to the Recycle Bin" in text and "restore them there" in text
+        assert "Moved to Recycle Bin" in text and "restore them there" in text
         assert "Trash folder" not in text
         assert not viewer._revert_frame.winfo_manager()
         assert viewer.moved_files()[1] == set()

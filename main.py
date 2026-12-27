@@ -71,8 +71,8 @@ from scan_pipeline import (collect_folder_records, compute_solo_originals,
                           compare_roles, find_video_groups, one_record_per_file,
                           reclassify_compare_groups)
 from mover import (
-    UndoLogBusy, move_groups, ops_log_path, os_trash_available, recycled_count,
-    revert_operations, start_new_run, trash_files,
+    UndoLogBusy, move_groups, ops_log_path, recycled_count, revert_operations,
+    start_new_run, trash_files, uses_recycle_bin,
 )
 from reporter import generate_report
 from report_viewer import ReportViewer, follow_restored, ticked_groups
@@ -260,8 +260,9 @@ _QUALITY_TIERS: list[tuple[bool, bool, bool, float, str]] = [
     (False, False, False, 1.50, "~98%"),   # 10 — Max speed
 ]
 
-def _uses_recycle_bin(settings: Settings) -> bool:
-    return bool(settings.use_os_trash) and os_trash_available()
+def _eta_text(eta: str) -> str:
+    """"~2m 10s remaining", but not "calculating… remaining"."""
+    return f"{eta} remaining" if eta.startswith("~") else eta
 
 
 def _trash_name(to_bin: bool) -> str:
@@ -271,9 +272,11 @@ def _trash_name(to_bin: bool) -> str:
 def _nothing_found_text(files: int, unread: "list[str]") -> str:
     """The line for a scan without duplicates.  "Clean" only when it is true."""
     if unread:
-        return "No duplicates among the files that could be read"
+        return ("No duplicates among the files that could be read" if files
+                else "None of the files could be read")
     if not files:
-        return "No photos or videos found in this folder"
+        return ("No photos or videos to compare in this folder. File types that are "
+                "switched off and photos below the minimum size do not count.")
     return "No duplicates found — your collection looks clean!"
 
 
@@ -349,16 +352,13 @@ def _darken_color(hex_color: str, factor: float = 0.88) -> str:
         return hex_color
 
 
-def _lighten_color(hex_color: str, factor: float = 0.12) -> str:
-    """Mix a colour towards white by *factor* (0.0 = original, 1.0 = white)."""
+def _bg_of(widget) -> str:
+    """Background colour of a tk or ttk widget."""
     try:
-        r, g, b = int(hex_color[1:3], 16), int(hex_color[3:5], 16), int(hex_color[5:7], 16)
-        r = int(r + (255 - r) * factor)
-        g = int(g + (255 - g) * factor)
-        b = int(b + (255 - b) * factor)
-        return f"#{r:02x}{g:02x}{b:02x}"
-    except Exception:
-        return hex_color
+        return str(widget.cget("bg"))
+    except tk.TclError:                     # ttk widgets keep it in their style
+        style = str(widget.cget("style")) or widget.winfo_class()
+        return str(ttk.Style().lookup(style, "background")) or _BG
 
 
 def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw) -> tk.Button:
@@ -370,31 +370,24 @@ def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw) -> tk.B
     )
     # Apply colors after creation (ttkbootstrap patches tk.Button constructor)
     btn.configure(bg=bg, fg=fg, activebackground=_darken_color(bg),
-                  activeforeground=fg, padx=16, pady=6)
+                  activeforeground=fg, padx=15, pady=5)
+    # Always there, so that nothing moves when the keyboard gets to the button.
+    around = _bg_of(parent)
+    btn.configure(highlightthickness=2, highlightbackground=around,
+                  highlightcolor=on_colour(around))
     btn._mat_bg = bg
     btn._mat_fg = fg
 
     def _enter(_):
         if str(btn["state"]) != "disabled":
-            btn.configure(bg=_lighten_color(btn._mat_bg, 0.15))
+            btn.configure(bg=_darken_color(btn._mat_bg))
 
     def _leave(_):
         if str(btn["state"]) != "disabled":
             btn.configure(bg=btn._mat_bg)
 
-    def _focus_in(_):
-        """Show a visible focus ring when navigating by keyboard."""
-        if str(btn["state"]) != "disabled":
-            btn.configure(highlightthickness=2, highlightbackground="#FFFFFF",
-                          highlightcolor="#FFFFFF")
-
-    def _focus_out(_):
-        btn.configure(highlightthickness=0)
-
-    btn.bind("<Enter>",    _enter)
-    btn.bind("<Leave>",    _leave)
-    btn.bind("<FocusIn>",  _focus_in)
-    btn.bind("<FocusOut>", _focus_out)
+    btn.bind("<Enter>", _enter)
+    btn.bind("<Leave>", _leave)
     # Brief pressed-state feedback (100 ms darker bg on click)
     _anim.bind_press_feedback(btn)
     ui_icons.decorate(btn, font_size)
@@ -463,7 +456,7 @@ def _create_ttk_checkbox_images():
         d = ImageDraw.Draw(img)
         d.rounded_rectangle(
             [3, 3, S - 4, S - 4], radius=r,
-            outline="#B0B0B0", width=max(3, S // 12), fill="#FFFFFF",
+            outline="#757575", width=max(3, S // 12), fill="#FFFFFF",
         )
         box = img.resize((size, size), Image.LANCZOS)
         wide = Image.new("RGBA", (size + pad_right, size), (0, 0, 0, 0))
@@ -547,6 +540,11 @@ def _configure_material_style(style: ttk.Style) -> None:
         style.configure(f"{side}.TScrollbar", troughcolor=_M3_SURFACE2)
         style.configure(f"{side}.TProgressbar", troughcolor=_M3_SURFACE3)
     style.map("TCombobox", fieldbackground=[("readonly", _CARD_BG)])
+
+    style.configure("secondary.Outline.TButton", foreground=_M_TEXT2)
+    style.configure("Treeview.Heading", font=_font_bold, background=_M3_SURFACE2)
+    style.configure("Dev.TCheckbutton", background=_M_DEV_BG)
+    _theme_mod.register_ttk_styles("Dev.TCheckbutton")
 
     # ── Treeview (accent selection) ──────────────────────────────────────
     style.configure("Treeview", rowheight=42)
@@ -894,7 +892,7 @@ class App:
         tk.Label(hdr, text="Image Deduper",
                  font=("Segoe UI", 14, "bold"), bg=_M_HEADER_BG, fg="white").pack(
             side=tk.LEFT, padx=20, pady=10)
-        tk.Label(hdr, text="Find & remove duplicate images",
+        tk.Label(hdr, text="Find and move duplicate photos and videos",
                  font=("Segoe UI", 9), bg=_M_HEADER_BG, fg=_M_HEADER_SUB).pack(
             side=tk.LEFT, padx=(0, 8))
 
@@ -1420,7 +1418,7 @@ class App:
 
         self.stop_btn = _mat_btn(self._scan_active_frame, "■  Stop",
                                  self._stop_scan, _BTN_ERROR)
-        self.stop_btn.pack(side=tk.LEFT, padx=(8, 4))
+        self.stop_btn.pack(side=tk.LEFT, padx=(4, 4))
 
         self.pause_btn = _mat_btn(self._scan_active_frame, "⏸  Pause",
                                   self._pause_scan, _M_AMBER, fg=on_colour(_M_AMBER))
@@ -1470,7 +1468,7 @@ class App:
         btn_row = self._results_btn_row
 
         self.inapp_report_btn = _mat_btn(btn_row, "📋  View Report",
-                                         self._open_inapp_report, _BTN_PRIMARY, font_size=10)
+                                         self._open_inapp_report, _BTN_PRIMARY)
         self.inapp_report_btn.pack(side=tk.LEFT, padx=(0, 6))
         _mat_disable(self.inapp_report_btn)
 
@@ -1487,6 +1485,13 @@ class App:
         self.revert_all_btn = _mat_btn(btn_row, "⟲  Revert All", self._revert_all, _BTN_WARNING)
         self.revert_all_btn.pack(side=tk.LEFT, padx=4)
         _mat_disable(self.revert_all_btn)
+
+        # What a move or Revert All does and did; the Progress card with the
+        # same line is not on this screen.
+        self._results_status_var = tk.StringVar()
+        self._results_status_lbl = tk.Label(
+            sf, textvariable=self._results_status_var, font=("Segoe UI", 9),
+            bg=_BG, fg=_M_TEXT2, anchor=tk.W, justify=tk.LEFT, wraplength=900)
 
         # Divider
         self._results_divider = tk.Frame(sf, height=1, bg=_M_DIVIDER)
@@ -1566,6 +1571,16 @@ class App:
         self._scan_btn_bar.pack_forget()
         self._scan_inline_result_frame.pack(fill=tk.BOTH, expand=True)
 
+    def _say_on_results(self, text: str) -> None:
+        """Show *text* on the results screen and in the Progress card."""
+        self._phase_label_var.set(text)
+        self._results_status_var.set(text)
+
+    def _say_on_custom_results(self, text: str) -> None:
+        """The same for Compare Scan."""
+        self._custom_phase_label.set(text)
+        self._custom_results_status_var.set(text)
+
     def _hide_results_tab(self) -> None:
         """Restore the scan form by hiding the inline results view."""
         self._scan_inline_result_frame.pack_forget()
@@ -1576,7 +1591,7 @@ class App:
         self._results_summary_frame.pack(fill=tk.BOTH, expand=True)
         # Restore scan form panels in original pack order
         self._scan_form_outer.pack(fill=tk.BOTH, expand=True)
-        self._prog_frame.pack(fill=tk.X, side=tk.BOTTOM)
+        self._prog_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=20, pady=(0, 2))
         self._scan_btn_bar.pack(fill=tk.X, side=tk.BOTTOM)
 
     def _update_results_tab_ui(self, extra: "dict | None" = None) -> None:
@@ -1668,9 +1683,9 @@ class App:
         # Summary line
         parts: list[str] = []
         if n_solo:
-            parts.append(f"✓  {n_solo:,} safe originals")
+            parts.append(f"✓  {count_of(n_solo, 'safe original')}")
         if n_ambig:
-            parts.append(f"⚠  {n_ambig} need review")
+            parts.append(f"⚠  {count_of(n_ambig, 'group')} to review")
         if i.get("n_formats"):
             parts.append(_kept_formats_text(i["n_formats"]))
         unread = i.get("unread") or []
@@ -1680,7 +1695,7 @@ class App:
             tk.Label(self._results_info_card,
                      text="   ·   ".join(parts),
                      font=("Segoe UI", 9), bg=_CARD_BG,
-                     fg=_M_HINT5, anchor=tk.W).pack(
+                     fg=_M_TEXT2, anchor=tk.W, justify=tk.LEFT, wraplength=900).pack(
                          fill=tk.X, padx=16, pady=(0, 14))
         self._add_unread_notes(self._results_info_card, unread, i.get("unread_heic"))
 
@@ -1688,7 +1703,8 @@ class App:
         self._results_placeholder.pack_forget()
         self._results_info_card.pack(fill=tk.X, padx=16, pady=(16, 8))
         self._results_btn_row.pack(fill=tk.X, padx=16, pady=6)
-        self._results_divider.pack(fill=tk.X, padx=16, pady=14)
+        self._results_status_lbl.pack(fill=tk.X, padx=20)
+        self._results_divider.pack(fill=tk.X, padx=16, pady=(4, 14))
         self._results_new_frame.pack(pady=10)
         # Slide-down reveal animation on the results card
         try:
@@ -2157,6 +2173,8 @@ class App:
         lines.append(f"{'Would be ' + done if verb else done.capitalize()}: {action_count:,}")
         lines.append(f"Skipped:  {result.get('skipped', 0):,}")
         lines.append(f"Errors:   {result.get('errors', 0):,}")
+        for path in result.get("sidecar_errors", []):
+            lines.append(f"Edit file not moved or copied: {path}")
         for path in result.get("left_overs", []):
             lines.append(f"Replaced file could not be deleted: {path}")
         if result.get("no_date"):
@@ -2240,9 +2258,15 @@ class App:
         tab = self._tab_history
 
         header = tk.Frame(tab, bg=_BG)
-        header.pack(fill=tk.X, padx=8, pady=(10, 4))
+        header.pack(fill=tk.X, padx=20, pady=(10, 4))
         tk.Label(header, text="Scan History", font=("Segoe UI", 10, "bold"),
                  bg=_BG, fg=_M_TEXT1).pack(side=tk.LEFT)
+
+        # Before the table: that takes all the room there is, and the button
+        # was only visible in a high window.
+        btn_bar = tk.Frame(tab, bg=_BG)
+        btn_bar.pack(side=tk.BOTTOM, fill=tk.X, padx=20, pady=(0, 8))
+        _mat_btn(btn_bar, "Clear History", self._clear_history, _BTN_SECONDARY).pack(side=tk.LEFT)
 
         cols = ("date", "duration", "src", "files", "groups", "dups", "dup_pct", "dry_run", "applied")
         self._hist_tree = ttk.Treeview(tab, columns=cols, show="headings",
@@ -2265,8 +2289,8 @@ class App:
 
         vsb = ttk.Scrollbar(tab, orient="vertical", command=self._hist_tree.yview)
         self._hist_tree.configure(yscrollcommand=vsb.set)
-        vsb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 6), pady=6)
-        self._hist_tree.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 6))
+        vsb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 20), pady=(0, 6))
+        self._hist_tree.pack(fill=tk.BOTH, expand=True, padx=(20, 0), pady=(0, 6))
 
         # Empty state: shown when the history list is empty
         self._hist_empty_frame = tk.Frame(tab, bg=_BG)
@@ -2279,10 +2303,6 @@ class App:
         tk.Label(self._hist_empty_frame,
                  text="Run your first scan and it will appear here.",
                  font=("Segoe UI", 9), bg=_BG, fg=_M_HINT3).pack(pady=(4, 0))
-
-        btn_bar = tk.Frame(tab, bg=_BG)
-        btn_bar.pack(fill=tk.X, padx=8, pady=(0, 8))
-        _mat_btn(btn_bar, "Clear History", self._clear_history, _BTN_SECONDARY).pack(side=tk.LEFT)
 
         self._refresh_history_view()
 
@@ -2520,7 +2540,7 @@ class App:
             body, text="▼  Show Advanced Settings",
             command=self._toggle_show_all,
         )
-        self._show_all_btn.pack(anchor=tk.W, padx=2, pady=(4, 6))
+        self._show_all_btn.pack(anchor=tk.W, padx=2, pady=(4, 14))
 
         def _adv(title: str) -> ttk.LabelFrame:
             f = ttk.LabelFrame(body, text=title, padding=(10, 6, 10, 8))
@@ -2632,7 +2652,7 @@ class App:
         ttk.Checkbutton(
             dev_card,
             text="Enable Developer Mode  (show full error details)",
-            variable=self.developer_mode_var,
+            variable=self.developer_mode_var, style="Dev.TCheckbutton",
         ).pack(anchor=tk.W)
 
     # ── Compare Scan tab ──────────────────────────────────────────────────
@@ -2663,7 +2683,7 @@ class App:
         def _cust_folder_row(parent, label, var, key):
             f = ttk.Frame(parent)
             f.pack(fill=tk.X, pady=3)
-            ttk.Label(f, text=label, width=22, anchor=tk.W).pack(side=tk.LEFT)
+            ttk.Label(f, text=label, width=23, anchor=tk.W).pack(side=tk.LEFT)
             ent = ttk.Entry(f, textvariable=var)
             ent.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
             self._bind_paste_normalize(ent, var)
@@ -2676,14 +2696,14 @@ class App:
             self.main_mode_var, self.trust_lib_main_var,
             browse_cmd=lambda v: self._browse_custom(v),
             change_cb=self._on_custom_folder_change,
-            label_width=22, path_var=self._custom_main_var,
+            label_width=23, path_var=self._custom_main_var,
         )
         self._lib_folder_row(
             self._custom_folders_section, "Check folder (find dups):", "custom_check_folder",
             self.check_mode_var, self.trust_lib_check_var,
             browse_cmd=lambda v: self._browse_custom(v),
             change_cb=self._on_custom_folder_change,
-            label_width=22, path_var=self._custom_check_var,
+            label_width=23, path_var=self._custom_check_var,
         )
         _cust_folder_row(self._custom_folders_section, "Output / trash folder:", self._custom_out_var, "custom_out_folder")
 
@@ -2786,7 +2806,7 @@ class App:
         c_btn_bar.pack(fill=tk.X, side=tk.BOTTOM)
         tk.Frame(c_btn_bar, height=1, bg=_M_DIVIDER).place(relx=0, rely=0, relwidth=1)
 
-        _GR = "#757575"
+        _GR = "#616161"
 
         self._custom_idle_frame = tk.Frame(c_btn_bar, bg=_M3_SURFACE2)
         self._custom_idle_frame.pack(fill=tk.X, padx=4)
@@ -2832,7 +2852,7 @@ class App:
         self._custom_stop_btn = _mat_btn(
             self._custom_active_frame, "■  Stop",
             self._stop_custom_scan, _BTN_ERROR)
-        self._custom_stop_btn.pack(side=tk.LEFT, padx=(8, 4))
+        self._custom_stop_btn.pack(side=tk.LEFT, padx=(4, 4))
 
         self._custom_pause_btn = _mat_btn(
             self._custom_active_frame, "⏸  Pause",
@@ -2899,6 +2919,11 @@ class App:
         _mat_disable(self._cr_accept_btn)
 
         # Divider
+        self._custom_results_status_var = tk.StringVar()
+        self._custom_results_status_lbl = tk.Label(
+            sf, textvariable=self._custom_results_status_var, font=("Segoe UI", 9),
+            bg=_BG, fg=_M_TEXT2, anchor=tk.W, justify=tk.LEFT, wraplength=900)
+
         self._custom_results_divider = tk.Frame(sf, height=1, bg=_M_DIVIDER)
 
         # Start New Compare Scan
@@ -2972,7 +2997,7 @@ class App:
             tk.Label(self._custom_results_info_card,
                      text=text,
                      font=("Segoe UI", 9), bg=_CARD_BG,
-                     fg=_M_HINT5, anchor=tk.W).pack(fill=tk.X, padx=16, pady=(0, 14))
+                     fg=_M_TEXT2, anchor=tk.W).pack(fill=tk.X, padx=16, pady=(0, 14))
         self._add_unread_notes(self._custom_results_info_card, unread,
                                any(is_heif(p) for p in self._custom_broken))
 
@@ -2983,7 +3008,8 @@ class App:
             pass
         self._custom_results_info_card.pack(fill=tk.X, padx=16, pady=(16, 8))
         self._custom_results_btn_row.pack(fill=tk.X, padx=16, pady=6)
-        self._custom_results_divider.pack(fill=tk.X, padx=16, pady=14)
+        self._custom_results_status_lbl.pack(fill=tk.X, padx=20)
+        self._custom_results_divider.pack(fill=tk.X, padx=16, pady=(4, 14))
         self._custom_results_new_frame.pack(pady=10)
         # Slide-down reveal animation on the results card
         try:
@@ -3013,7 +3039,7 @@ class App:
         self._custom_results_summary_frame.pack(fill=tk.BOTH, expand=True)
         # Restore form panels in original pack order
         self._custom_form_outer.pack(fill=tk.BOTH, expand=True)
-        self._custom_prog_frame.pack(fill=tk.X, side=tk.BOTTOM)
+        self._custom_prog_frame.pack(fill=tk.X, side=tk.BOTTOM, padx=20, pady=(0, 2))
         self._custom_btn_bar.pack(fill=tk.X, side=tk.BOTTOM)
 
     def _new_custom_scan(self) -> None:
@@ -3053,7 +3079,9 @@ class App:
         main  = self._custom_main_var.get().strip()
         check = self._custom_check_var.get().strip()
         if not main and not check:
+            self._custom_estimate_var.set("Select folders to see estimate.")
             return
+        self._custom_estimate_var.set("Counting files…")
 
         walk = self._walk_options(self._custom_out_var.get())
 
@@ -3149,6 +3177,7 @@ class App:
         self._custom_video_note    = ""
         self._custom_report_path   = None
         self._custom_selection_cache = None
+        self._custom_results_status_var.set("")
         self._lock_settings()
 
         # Swap button frames
@@ -3573,7 +3602,7 @@ class App:
             f"Phase {phase_num}/{len(_CUSTOM_PHASES)}: {mapped}…"
         )
         self._custom_eta_var.set(
-            f"{pct:.0f}%  ·  {eta} remaining  ·  {_ellipsize_middle(msg, 80)}"
+            f"{pct:.0f}%  ·  {_eta_text(eta)}  ·  {_ellipsize_middle(msg, 80)}"
         )
         self._update_custom_detail_log()
 
@@ -3791,7 +3820,7 @@ class App:
         if not n_files:
             messagebox.showinfo("Move Duplicates", _NOTHING_TICKED, parent=self.root)
             return
-        to_bin = _uses_recycle_bin(self.settings)
+        to_bin = uses_recycle_bin(self.settings)
         if not messagebox.askyesno(
             "Move Duplicates",
             f"Move {count_of(n_files, 'duplicate')} from the "
@@ -3805,7 +3834,9 @@ class App:
         if not out:
             return
         _mat_disable(self._cr_accept_btn)
-        self._custom_phase_label.set("Moving files…")
+        self._say_on_custom_results("Moving files…")
+        # The folder that was scanned; the field may show another one by now.
+        main_folder = (self._custom_scan_folders or (self._custom_main_var.get(), ""))[0]
 
         def _do() -> None:
             try:
@@ -3813,13 +3844,13 @@ class App:
                     chosen, Path(out), dry_run=False, use_os_trash=to_bin)
                 report = generate_report(
                     self._custom_groups, Path(out),
-                    Path(self._custom_main_var.get()),
+                    Path(main_folder),
                     self._custom_total, replace(self.settings, dry_run=False),
                 )
                 self._custom_report_path = report
                 err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
                 msg = f"Moved {count_of(moved_prev, 'duplicate')} from check folder to {_trash_name(to_bin)}{err_note}."
-                self.root.after(0, lambda: self._custom_phase_label.set(msg))
+                self.root.after(0, lambda: self._say_on_custom_results(msg))
                 if self._scan_history:
                     for e in reversed(self._scan_history):
                         if "[Custom]" in e.get("src_folder", ""):
@@ -4016,15 +4047,16 @@ class App:
         ctrl.pack(fill=tk.X)
 
         # ── Canvas slider: green recommended band drawn behind track & thumb ──
-        CANVAS_H = 26
+        CANVAS_H = 22           # and 2 px of focus frame on each side
         PAD = 10
         try:
             _cbg = parent.cget("bg")
         except Exception:
             _cbg = _CARD_BG   # card interior default
 
-        scale_c = tk.Canvas(ctrl, height=CANVAS_H, highlightthickness=0,
-                            bg=_cbg, cursor="hand2")
+        scale_c = tk.Canvas(ctrl, height=CANVAS_H, highlightthickness=2,
+                            highlightbackground=_cbg, highlightcolor=_ACCENT,
+                            takefocus=True, bg=_cbg, cursor="hand2")
         scale_c.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
 
         def _eff_rec() -> tuple:
@@ -4111,6 +4143,16 @@ class App:
             except Exception:
                 pass
 
+        def _on_key(target: "Callable[[float], float]"):
+            def move(_event) -> str:
+                try:
+                    snap = round(round(target(var.get()) / step) * step, 10)
+                    var.set(max(min_v, min(max_v, snap)))
+                except Exception:
+                    pass
+                return "break"          # or the page would scroll as well
+            return move
+
         def _snap(*_):
             try:
                 v = var.get()
@@ -4121,6 +4163,13 @@ class App:
                 pass
 
         scale_c.bind("<Button-1>",       _on_input)
+        scale_c.bind("<Button-1>",       lambda _e: scale_c.focus_set(), add="+")
+        for keys, target in ((("Left", "Down"), lambda v: v - step),
+                             (("Right", "Up"),  lambda v: v + step),
+                             (("Home",),        lambda _v: min_v),
+                             (("End",),         lambda _v: max_v)):
+            for name in keys:
+                scale_c.bind(f"<{name}>", _on_key(target))
         scale_c.bind("<B1-Motion>",      _on_input)
         scale_c.bind("<ButtonRelease-1>", _snap)
         scale_c.bind("<Configure>",       _draw)
@@ -4479,7 +4528,7 @@ class App:
             banner,
             text=(
                 "Merge consolidates files from multiple source folders into a single main folder.\n"
-                "Only originals are moved/copied — duplicates are never duplicated into main.\n"
+                "Only originals are moved or copied. Duplicates are not added to the main folder.\n"
                 "Scan first (non-destructive preview), then click Apply Merge to execute."
             ),
             bg=_M_INFO_BG, fg=_M_INFO_FG,
@@ -4538,7 +4587,7 @@ class App:
             _segment_btn(mode_card, lbl, self._merge_mode_var, val,
                          self._on_setting_change, 22).grid(row=row, column=0, pady=1)
             tk.Label(mode_card, text=desc, bg=_CARD_BG, fg=_M_HINT2,
-                     font=("Segoe UI", 8), wraplength=640, justify=tk.LEFT,
+                     font=("Segoe UI", 8), wraplength=760, justify=tk.LEFT,
                      ).grid(row=row, column=1, sticky=tk.W, padx=(12, 0))
 
         # ── Key settings ──────────────────────────────────────────────────
@@ -4907,7 +4956,8 @@ class App:
         # than letting the user click Apply on an empty plan.
         if plan.n_to_main == 0 and plan.n_groups == 0:
             self._merge_phase_label.set(
-                "Nothing to merge — sources contain only files already in main."
+                "Nothing to merge: no readable photo in the source folders is missing in "
+                "the main folder. Videos are not merged."
             )
         else:
             _mat_enable(self._merge_apply_btn)
@@ -5047,6 +5097,7 @@ class App:
         except Exception:
             pass
         _set_sleep_prevention(True)
+        move_sidecars = self._merge_sidecars_var.get()
 
         def _worker():
             try:
@@ -5057,7 +5108,7 @@ class App:
                     pause_flag=self._merge_pause_flag,
                     drive_disconnect_paths=self._merge_drive_disconnect_paths,
                     progress_cb=lambda m, d, t: self._on_merge_progress(m, d, t),
-                    move_sidecars=self._merge_sidecars_var.get(),
+                    move_sidecars=move_sidecars,
                 )
                 result = executor.apply()
                 self.root.after(0, lambda r=result: self._on_merge_apply_done(r))
@@ -5153,6 +5204,7 @@ class App:
         # about to remove before they click yes.
         if plan.mode == "destructive":
             mode_desc = "duplicates left in source folders"
+            where = "next to each source file"
             # Mode A duplicates are recorded as ops with src == dst (see
             # merger.py comment "dst unused for trash").
             trash_count = sum(
@@ -5162,11 +5214,12 @@ class App:
             )
         else:
             mode_desc = "intra-folder duplicates in each source folder"
+            where = "inside each source folder"
             trash_count = sum(len(v) for v in plan.source_trash.values())
         confirm = messagebox.askyesno(
             "Move Duplicates to Trash",
             f"This will move {count_of(trash_count, 'file')} — {mode_desc} — to a 'trash'\n"
-            f"subfolder next to each source file.\n\nProceed?",
+            f"folder {where}.\n\nProceed?",
             parent=self.root,
         )
         if not confirm:
@@ -5195,6 +5248,7 @@ class App:
         except Exception:
             pass
         _set_sleep_prevention(True)
+        move_sidecars = self._merge_sidecars_var.get()
 
         def _worker():
             try:
@@ -5204,7 +5258,7 @@ class App:
                     stop_flag=self._merge_stop_flag,
                     pause_flag=self._merge_pause_flag,
                     drive_disconnect_paths=self._merge_drive_disconnect_paths,
-                    move_sidecars=self._merge_sidecars_var.get(),
+                    move_sidecars=move_sidecars,
                 )
                 result = executor.trash_duplicates()
                 self.root.after(0, lambda r=result: self._on_merge_trash_done(r))
@@ -5497,6 +5551,7 @@ class App:
         self.recursive_var.set(d.recursive)
         self.skip_names_var.set(d.skip_names)
         self.dry_var.set(d.dry_run)
+        self._custom_dry_var.set(d.dry_run)     # the one that is saved
         self.os_trash_var.set(getattr(d, "use_os_trash", False))
         self.remember_nondup_var.set(
             getattr(d, "apply_remembered_nonduplicates", True))
@@ -5641,7 +5696,9 @@ class App:
     def _update_estimate(self) -> None:
         src = self.src_var.get().strip()
         if not src or not Path(src).is_dir():
+            self._estimate_var.set("Select a source folder to see estimate.")
             return
+        self._estimate_var.set("Counting files…")
 
         walk = self._walk_options(self.out_var.get())
 
@@ -5804,7 +5861,7 @@ class App:
         self._update_results_tab_ui()
         self._phase_label_var.set(
             f"Previous scan ({ts})  ·  {count_of(n_groups, 'group')}, {count_of(n_prev, 'duplicate')}.  "
-            "Switch to Results tab to review."
+            "Press View Report to review."
         )
 
     def _check_custom_last_results(self) -> None:
@@ -5891,6 +5948,7 @@ class App:
         self.scan_groups     = []
         self.scan_records    = []
         self._scan_selection_cache = None
+        self._results_status_var.set("")
         self._review_moves.clear()
         self._broken_files   = []
         self._lost_folders   = []
@@ -6104,7 +6162,7 @@ class App:
         else:
             file_info = rate_str
         self._eta_var.set(
-            f"{pct:.0f}%  ·  {eta} remaining{file_info}  ·  {_ellipsize_middle(msg, 60)}"
+            f"{pct:.0f}%  ·  {_eta_text(eta)}{file_info}  ·  {_ellipsize_middle(msg, 60)}"
         )
         self._update_detail_log()
 
@@ -6226,7 +6284,7 @@ class App:
                 return
 
             if self._pause_flag[0]:
-                self._save_pause_state(records, out, settings, compare_i=0, union_parent=[])
+                self._save_pause_state(src, records, out, settings, compare_i=0, union_parent=[])
                 self.root.after(0, lambda: self._on_done("Scan paused.", success=False, paused=True))
                 return
 
@@ -6242,7 +6300,7 @@ class App:
                     progress_cb=cb, stop_flag=self._stop_flag,
                     pause_flag=self._pause_flag)
                 if self._pause_flag[0] and not self._stop_flag[0]:
-                    self._save_pause_state(records, out, settings, compare_i=0,
+                    self._save_pause_state(src, records, out, settings, compare_i=0,
                                            union_parent=[])
                     self.root.after(0, lambda: self._on_done(
                         "Scan paused.", success=False, paused=True))
@@ -6382,11 +6440,11 @@ class App:
             tb = traceback.format_exc()
             self.root.after(0, lambda e=exc, t=tb: self._on_error(str(e), t))
 
-    def _save_pause_state(self, records, out, settings, compare_i, union_parent) -> None:
+    def _save_pause_state(self, src, records, out, settings, compare_i, union_parent) -> None:
         from scan_state import ScanState, save_state, state_path, serialize_record
         from dataclasses import asdict
         state = ScanState(
-            source_folder=str(self.src_var.get()),
+            source_folder=str(src),
             output_folder=str(out),
             settings_snapshot=asdict(settings),
             phase="hashing",
@@ -6628,7 +6686,7 @@ class App:
         if n_dups == 0:
             error_handler.show_info(self.root, "Nothing to Move", _NOTHING_TICKED)
             return
-        to_bin = _uses_recycle_bin(self.settings)
+        to_bin = uses_recycle_bin(self.settings)
         if not messagebox.askyesno(
             "Move Duplicates",
             f"Move {count_of(n_dups, 'duplicate')} to {_trash_name(to_bin)}?\n"
@@ -6652,7 +6710,7 @@ class App:
                 "Re-run the scan with a valid output folder.")
             return
         _mat_disable(self.accept_btn)
-        self._phase_label_var.set("Moving files…")
+        self._say_on_results("Moving files…")
 
         def _do_move() -> None:
             try:
@@ -6667,7 +6725,7 @@ class App:
                 trash_dir = Path(out) / "trash"
                 err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
                 msg = f"Moved {count_of(moved_prev, 'duplicate')} to {_trash_name(to_bin)}{err_note}."
-                self.root.after(0, lambda: self._phase_label_var.set(msg))
+                self.root.after(0, lambda: self._say_on_results(msg))
                 self.root.after(0, lambda: _mat_enable(self.revert_all_btn))
                 from scan_state import delete_results
                 delete_results(Path(out))
@@ -6779,7 +6837,7 @@ class App:
             parent=self.root,
         ):
             return
-        self._phase_label_var.set("Reverting…")
+        self._say_on_results("Reverting…")
 
         def _do() -> None:
             restored: list = []
@@ -6816,7 +6874,7 @@ class App:
         if in_bin:
             msg += (f" {count_of(in_bin, 'file')} went to the Windows Recycle Bin; "
                     "restore them there.")
-        self._phase_label_var.set(msg)
+        self._say_on_results(msg)
         if reverted:
             self._review_moves.clear()
             if report is not None:

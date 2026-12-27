@@ -232,10 +232,10 @@ class TestGroupCards:
         _, html = _run([g], tmp_path)
         assert "2 originals kept" in html
 
-    def test_previews_label_removed(self, tmp_path):
+    def test_duplicates_label(self, tmp_path):
         g = _simple_group(tmp_path, n_originals=1, n_previews=3, group_id="g0001")
         _, html = _run([g], tmp_path)
-        assert "3 previews removed" in html
+        assert "3 duplicates" in html
 
 
 # ═════════════════════════════════════════════════════════════════════════════

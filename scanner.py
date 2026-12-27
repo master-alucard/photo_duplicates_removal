@@ -6,7 +6,6 @@ series detection, RAW companion matching, and pause/resume support.
 from __future__ import annotations
 
 import datetime
-import os
 import re
 import sys as _sys
 import time as _time
@@ -44,6 +43,7 @@ from metadata import (
 )
 
 from media_formats import (  # noqa: F401  (re-exported: many callers import from here)
+    skip_name_set,
     HEIF_EXTENSIONS,
     IMAGE_EXTENSIONS,
     RAW_EXTENSIONS,
@@ -515,7 +515,7 @@ def collect_images(
                         When False (default) each cached entry is validated via
                         FileRecord.is_stale() before being trusted.
     """
-    skip_names_set = {s.strip() for s in settings.skip_names.split(",") if s.strip()}
+    skip_names_set = skip_name_set(settings)
 
     # ── discovery ──────────────────────────────────────────────────────────
 

@@ -84,6 +84,11 @@ def os_trash_available() -> bool:
         return False
 
 
+def uses_recycle_bin(settings) -> bool:
+    """True when removed files go to the Recycle Bin and not to trash/."""
+    return bool(getattr(settings, "use_os_trash", False)) and os_trash_available()
+
+
 def _send_to_os_trash(path: Path) -> None:
     """Send one file to the OS Recycle Bin / Trash. Raises on failure."""
     import send2trash
@@ -477,6 +482,7 @@ def organize_by_date_standalone(
     moved = copied = skipped = errors = no_date = 0
     sidecar_count = 0
     left_overs: list[str] = []          # replaced files that could not be deleted
+    sidecar_errors: list[str] = []
     real_folder = {d: d.resolve() for d in {p.parent for p in files}}
     own = {_norm(real_folder[p.parent] / p.name) for p in files}
 
@@ -570,6 +576,7 @@ def organize_by_date_standalone(
                                 "status": "moved" if operation == "move" else "copied",
                             })
                         except Exception as exc:
+                            sidecar_errors.append(f"{sib}: {exc}")
                             log.add({
                                 "type": "organize_sidecar", "op": operation,
                                 "from": str(sib), "to": str(dest.with_suffix(sib.suffix)),
@@ -595,6 +602,7 @@ def organize_by_date_standalone(
         "no_date": no_date,
         "sidecars": sidecar_count,
         "left_overs": left_overs,
+        "sidecar_errors": sidecar_errors,
         "operations": operations,
         "dry_run": dry_run,
         "dest_root": str(dest_root),

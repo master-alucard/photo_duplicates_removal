@@ -147,7 +147,7 @@ def _make_checkbox_pair(
     size: int = 22,
     check_fill: str = "#2E7D32",
     check_outline: str = "#1B5E20",
-    box_outline: str = "#B0B0B0",
+    box_outline: str = "#757575",
     box_fill: str = "#FFFFFF",
 ) -> "tuple[ImageTk.PhotoImage, ImageTk.PhotoImage]":
     """Render a crisp unchecked/checked checkbox pair at 4× and downscale."""
@@ -213,10 +213,10 @@ _M_TEXT1        = "#1B1B1F"
 _M_TEXT2        = "#49454F"
 _M_TEXT3        = "#79747E"
 _M_SOLO_TINT    = "#E1F5FE"
-_M_SOLO_BORDER  = "#0288D1"
+_M_SOLO_BORDER  = "#01579B"
 _M_BROKEN_TINT  = "#FCE4EC"
 _M_BROKEN_BDR   = "#AD1457"
-_M_MANUAL      = "#5C6BC0"
+_M_MANUAL      = "#3F51B5"
 _M_MANUAL_TINT = "#E8EAF6"
 _M_MANUAL_HDR  = "#EDE7F6"
 _M_MANUAL_DARK = "#4527A0"
@@ -269,10 +269,10 @@ def _apply_theme(dark: bool = False) -> None:
     else:
         _M_PURPLE       = "#6A1B9A"
         _M_SOLO_TINT    = "#E1F5FE"
-        _M_SOLO_BORDER  = "#0288D1"
+        _M_SOLO_BORDER  = "#01579B"
         _M_BROKEN_TINT  = "#FCE4EC"
         _M_BROKEN_BDR   = "#AD1457"
-        _M_MANUAL       = "#5C6BC0"
+        _M_MANUAL       = "#3F51B5"
         _M_MANUAL_TINT  = "#E8EAF6"
         _M_MANUAL_HDR   = "#EDE7F6"
         _M_MANUAL_DARK  = "#4527A0"
@@ -581,6 +581,31 @@ def _fit_text(widget: tk.Widget, text: str, width: int) -> str:
     return text[:head] + "…" + text[len(text) - (lo - head):]
 
 
+def _fit_parts(widget: tk.Widget, parts: "list[str]", width: int) -> str:
+    """As many whole *parts* as fit, from the left; "…" stands for the rest."""
+    font = tkfont.Font(font=widget.cget("font"))
+    for n in range(len(parts), 0, -1):
+        text = "  ·  ".join(parts[:n] + (["…"] if n < len(parts) else []))
+        if width <= 1 or font.measure(text) <= width:
+            return text
+    return _fit_text(widget, parts[0], width) if parts else ""
+
+
+def _fit_path(widget: tk.Widget, text: str, width: int) -> str:
+    """Shorten the path in "Label: path" from its start; its end says most."""
+    font = tkfont.Font(font=widget.cget("font"))
+    label, colon, path = text.partition(": ")
+    if width <= 1 or not colon or font.measure(text) <= width:
+        return _fit_text(widget, text, width)
+    folders = Path(path).parts
+    for start in (label, label.split()[0]):
+        for n in range(1, len(folders)):
+            short = f"{start}: …{os.sep}" + os.sep.join(folders[n:])
+            if font.measure(short) <= width:
+                return short
+    return _fit_text(widget, text, width)
+
+
 # Widgets that use the arrow keys themselves.
 _KEEP_THEIR_KEYS = {"Entry", "TEntry", "TCombobox", "Text", "Listbox", "Spinbox",
                     "TSpinbox", "Scale", "TScale", "Radiobutton", "TRadiobutton",
@@ -874,9 +899,13 @@ class ReportViewer(tk.Frame):
         ).pack(side=tk.LEFT, padx=18, pady=12)
 
         n_groups   = len(self._groups)
-        n_previews = sum(len(g.previews) for g in self._groups)
+        n_sure, n_unsure = (sum(len(g.previews) for g in self._groups
+                                if bool(getattr(g, "is_ambiguous", False)) == unsure)
+                            for unsure in (False, True))
         n_series   = sum(1 for g in self._groups if g.is_series)
-        parts = [count_of(n_groups, "group"), count_of(n_previews, "preview")]
+        parts = [count_of(n_groups, "group"), count_of(n_sure, "duplicate")]
+        if n_unsure:
+            parts.append(f"{n_unsure:,} possible {'copy' if n_unsure == 1 else 'copies'}")
         if n_series:
             parts.append(f"{n_series} series")
         if self._solo_originals:
@@ -886,7 +915,6 @@ class ReportViewer(tk.Frame):
         # Right side of header: status, revert, apply
         self._status_lbl = _tklabel(hdr, bg=_RV_HEADER_BG, fg=_RV_HEADER_STATS,
                                     text="", font=("Segoe UI", 9))
-        self._status_lbl.pack(side=tk.RIGHT, padx=12)
 
         # Revert buttons — always created, revealed only after first successful apply
         self._revert_frame = _tkframe(hdr, bg=_RV_HEADER_BG)
@@ -906,12 +934,15 @@ class ReportViewer(tk.Frame):
             hdr, "📁  Change Folder", self._on_change_folder,
             _RV_HEADER_BG, fg=_RV_HEADER_STATS, font_size=9)
         self._change_folder_btn.pack(side=tk.RIGHT, padx=(0, 4), pady=8)
+        # Left of the buttons, or every message would push them aside.
+        self._status_lbl.pack(side=tk.RIGHT, padx=12)
 
         # The numbers, and below them where "Move Duplicates" puts the files.
         # Side by side they did not fit, and the path was cut off mid-word.
         info = _tkframe(hdr, bg=_RV_HEADER_BG)
         info.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 12))
         self._header_info = info        # gives way to the Revert buttons
+        self._number_parts = parts
         self._numbers_text = "  ·  ".join(parts)
         self._numbers_lbl = _tklabel(
             info, bg=_RV_HEADER_BG, fg=_RV_HEADER_STATS,
@@ -2257,8 +2288,8 @@ class ReportViewer(tk.Frame):
 
     def _to_bin(self) -> bool:
         """True when files go to the Windows Recycle Bin."""
-        from mover import os_trash_available
-        return bool(getattr(self._settings, "use_os_trash", False)) and os_trash_available()
+        from mover import uses_recycle_bin
+        return uses_recycle_bin(self._settings)
 
     def _destination_text(self) -> str:
         return ("Files go to the Windows Recycle Bin" if self._to_bin()
@@ -2271,10 +2302,10 @@ class ReportViewer(tk.Frame):
         # Next to the Revert buttons of a small window there is no room for
         # them; "T...ash" helps nobody.  Change Folder has both as its tooltip.
         room = width >= 120 or width <= 1       # 1: not laid out yet
-        lbl.configure(text=_fit_text(
+        lbl.configure(text=_fit_path(
             lbl, self._destination_text(), width - 4) if room else "")
-        self._numbers_lbl.configure(text=_fit_text(
-            self._numbers_lbl, self._numbers_text, width - 4) if room else "")
+        self._numbers_lbl.configure(text=_fit_parts(
+            self._numbers_lbl, self._number_parts, width - 4) if room else "")
 
     def _trash_folder(self) -> Path:
         """Where "Move Duplicates" puts the files."""
@@ -2373,7 +2404,7 @@ class ReportViewer(tk.Frame):
         dry = False  # Move Duplicates always performs the real move
         _use_os_trash = self._to_bin()
 
-        self._apply_btn.configure(state=tk.DISABLED)
+        _mat_disable(self._apply_btn)
         self._status_lbl.configure(
             text="Moving to the Recycle Bin…" if _use_os_trash else "Moving to trash…")
         self.update_idletasks()
@@ -2435,10 +2466,10 @@ class ReportViewer(tk.Frame):
         be ticked after the first round), Revert while something was moved."""
         if self._files_left():
             if not self._apply_btn.winfo_manager():
-                # In front of the numbers: packed last, it got no room at all.
+                # Where it was; packed last, it got no room at all.
                 self._apply_btn.pack(side=tk.RIGHT, padx=(4, 12), pady=8,
-                                     before=self._header_info)
-            self._apply_btn.configure(state=tk.NORMAL)
+                                     before=self._change_folder_btn)
+            _mat_enable(self._apply_btn)
         else:
             self._apply_btn.pack_forget()
         if self._revertable():
@@ -2514,6 +2545,9 @@ class ReportViewer(tk.Frame):
         elif errors and moved == 0:
             title = "Failed — no files moved"
             title_color = _M_ERROR
+        elif errors:
+            title = f"{count_of(moved, 'file')} moved, {len(errors):,} could not be moved"
+            title_color = _M_WARNING
         else:
             title = ("Done — duplicates moved to the Recycle Bin" if to_bin
                      else "Done — duplicates moved to trash")
@@ -2641,7 +2675,7 @@ class ReportViewer(tk.Frame):
         self._render_page(self._current_page)
         # Re-enable apply button
         try:
-            self._apply_btn.configure(state=tk.NORMAL)
+            _mat_enable(self._apply_btn)
         except Exception:
             pass
 

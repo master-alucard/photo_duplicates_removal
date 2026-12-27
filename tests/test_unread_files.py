@@ -103,8 +103,8 @@ def test_the_html_report_counts_unsure_groups_on_their_own(tmp_path, dry):
     stats = _stats(generate_report([sure, unsure], tmp_path, tmp_path, 9, settings))
     size = sum(r.file_size for r in sure.previews) / (1024 * 1024)
     assert stats["Duplicate groups"] == "1" and stats["Groups to check by hand"] == "1"
-    assert stats["Duplicates found" if dry else "Duplicates removed"] == str(len(sure.previews))
-    assert stats["Space to free" if dry else "Space freed"] == f"{size:.1f} MB"
+    assert stats["Duplicates found" if dry else "Duplicates"] == str(len(sure.previews))
+    assert stats["Space to free" if dry else "Size of duplicates"] == f"{size:.1f} MB"
     assert stats["Originals kept"] == str(len(sure.originals))
     assert "Groups to check by hand" not in _stats(
         generate_report([sure], tmp_path, tmp_path, 9, settings))

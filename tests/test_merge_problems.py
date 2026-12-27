@@ -71,7 +71,7 @@ def test_photos_and_subfolders_that_cannot_be_read_are_named(folders, monkeypatc
     records, problems = merger.scan_folders(main, [phone], Settings())
     assert _names(records) == ["b.jpg"]
     text = "\n".join(problems)
-    assert str(phone / "deep") in text and "1 file could not be read" in text
+    assert str(phone / "deep") in text and f"{phone / 'broken.jpg'}: could not be read" in text
     assert "merged a second time" in next(p for p in problems if str(main / "old") in p)
 
 

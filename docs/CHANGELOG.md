@@ -13,7 +13,19 @@ version, newest first, and write the section before tagging.
 - The estimate before a scan no longer counts files in the output folder.
 - One name per action on all tabs: **View Report**, **HTML Report** and
   **Move Duplicates**. The buttons "Review In-App", "Browser Report" and "Accept
-  & Move" have these names now; nothing else about them changed.
+  & Move" have these names now; nothing else about them changed. "Delete" on the
+  Library tab is **Remove**, because it only takes the folder off the list.
+- After a move or **Revert All**, the results screen says what happened.
+- Sliders in Settings can be moved with the arrow keys, and the Y and N keys
+  answer Yes/No questions again.
+- **Clear History** is visible at every window size.
+- The review tells sure duplicates and possible copies apart in its counts.
+- When only some files could be moved, the title of the result says so.
+- Merge names every photo that could not be read, and Organize by Date every edit
+  file (XMP, AAE) that could not be moved.
+- Clearer messages for an unplugged drive and for folders with nothing to compare,
+  and corrected help texts for "Keep all formats" and the date options.
+- Boxes, buttons and headings are easier to see in light and dark mode.
 
 ## v1.4.3 (2026-12-27)
 

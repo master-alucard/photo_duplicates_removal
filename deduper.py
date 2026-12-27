@@ -52,7 +52,7 @@ from typing import Iterable
 
 import false_positives
 from config import Settings, load_settings, user_data_path
-from media_formats import VIDEO_EXTENSIONS, walk_files
+from media_formats import VIDEO_EXTENSIONS, skip_name_set, walk_files
 from mover import move_groups, ops_log_path, start_new_run
 from scanner import DuplicateGroup, collect_images, find_groups, scan_skip_paths
 
@@ -329,7 +329,7 @@ def main(argv: "list[str] | None" = None) -> int:
         )
         videos_skipped = len(walk_files(
             scan_folder, VIDEO_EXTENSIONS, settings.recursive, skip_paths,
-            {s.strip() for s in settings.skip_names.split(",") if s.strip()}))
+            skip_name_set(settings)))
         groups, _ = find_groups(records, settings, progress_cb=progress_cb)
     except Exception as exc:
         print(f"ERROR: scan failed: {exc}", file=sys.stderr)

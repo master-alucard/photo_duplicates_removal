@@ -92,18 +92,28 @@ def decorate(widget: tk.Widget, font_size: int = 9) -> tk.Widget:
     half = pad // 2 if pad >= 8 else 0
     space = max(1, tkfont.Font(font=widget.cget("font")).measure(" "))
     state = {"symbol": symbol, "words": words}
+    # A picture makes the button a little lower or higher than its words alone;
+    # the inner space evens that out, or a row of buttons looks crooked.
+    pady = widget.winfo_pixels(widget.cget("pady"))
+    even: "list[int]" = []
 
     def draw() -> None:
         plain = str(widget.cget("state")) == "disabled"
         symbol, words = state["symbol"], state["words"]
         if plain or not symbol:
-            configure(image="", compound=tk.NONE, text=words, padx=pad)
+            configure(image="", compound=tk.NONE, text=words, padx=pad, pady=pady)
             return
         rgb = widget.winfo_rgb(str(widget.cget("fg")))
         icon = render(symbol, "#%02x%02x%02x" % tuple(c >> 8 for c in rgb), px, half)
         widget._icon_image = ImageTk.PhotoImage(icon, master=widget)  # keep a reference
         configure(image=widget._icon_image, compound=tk.LEFT, padx=pad - half,
                   text=words + " " * round(half / space))
+        if not even:
+            with_icon = widget.winfo_reqheight()
+            configure(image="", compound=tk.NONE)
+            even.append(max(0, pady + (widget.winfo_reqheight() - with_icon) // 2))
+            configure(image=widget._icon_image, compound=tk.LEFT)
+        configure(pady=even[0])
 
     def configure_and_draw(cnf=None, **kw):
         result = configure(cnf, **kw)

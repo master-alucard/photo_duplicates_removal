@@ -37,7 +37,7 @@ LIGHT = {
     "PRIMARY_TINT":  "#E8EFF9",
     "SUCCESS_TINT":  "#E8F5E9",
     "ERROR_TINT":    "#FFE4E6",
-    "WARNING_TINT":  "#FFE0B2",
+    "WARNING_TINT":  "#FFE6C2",
     "UNSURE_TINT":   "#FFF3E0",   # groups the scan leaves to the user
     "UNSURE_FG":     "#BF360C",
     # caption / hint text
@@ -109,7 +109,7 @@ DARK = {
     "BTN_SUCCESS":   "#2E7D32",
     "BTN_ERROR":     "#D32F2F",
     "BTN_WARNING":   "#BF360C",
-    "BTN_SECONDARY": "#607D8B",
+    "BTN_SECONDARY": "#546E7A",
     # semantic aliases
     "PRIMARY_TINT":  "#1A2733",
     "SUCCESS_TINT":  "#1B2E1B",
@@ -213,8 +213,10 @@ def adapt_ttkbootstrap() -> None:
       are applied again here, once, instead of in every place that needs them.
     * Its accent colour becomes ours, so check boxes, radio buttons and
       "Browse" are the same blue as everything else.
+    * Unticked boxes and radio buttons get an outline one can see.
     """
     import tkinter as tk
+    from ttkbootstrap.style import Colors
     from ttkbootstrap.themes.standard import STANDARD_THEMES
 
     for dark, name in THEME_NAMES.items():
@@ -226,6 +228,14 @@ def adapt_ttkbootstrap() -> None:
             STANDARD_THEMES[name]["colors"]["border"] = p["DIVIDER"]
         else:       # scroll handles, field borders, slider tracks: were near white
             STANDARD_THEMES[name]["colors"].update(border="#BCC2CA", light=p["SURFACE3"])
+
+    blend = Colors.make_transparent
+    if not getattr(blend, "_strong_outlines", False):
+        def make_transparent(alpha, *args, **kwargs):
+            # 0.4 is used for the outline of what is switched off, and only there.
+            return blend(0.8 if alpha == 0.4 else alpha, *args, **kwargs)
+        make_transparent._strong_outlines = True
+        Colors.make_transparent = staticmethod(make_transparent)
 
     def keep_look(init):
         def __init__(self, *args, **kwargs):
