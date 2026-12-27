@@ -2261,10 +2261,7 @@ class App:
                                 parent=self.root)
             return
 
-        if undo_log_in_use(base):
-            messagebox.showinfo("Files Are Being Moved",
-                                "Files are being moved in this folder right now.\n"
-                                "Try again in a moment.", parent=self.root)
+        if self._folder_is_busy(base):
             return
         if not messagebox.askyesno(
             "Revert last run?",
@@ -2383,7 +2380,7 @@ class App:
         try:
             HISTORY_PATH.write_text(
                 json.dumps(self._scan_history, indent=2, ensure_ascii=False),
-                encoding="utf-8",
+                encoding="utf-8", errors="backslashreplace",
             )
         except Exception:
             pass
@@ -3133,6 +3130,17 @@ class App:
 
     # ── custom scan control ────────────────────────────────────────────────
 
+    def _folder_is_busy(self, folder: Path) -> bool:
+        """Says so when a move, a revert or a merge uses this folder's undo log.
+        A scan would wait for it without a word, for as long as a merge is paused."""
+        if not undo_log_in_use(folder):
+            return False
+        messagebox.showinfo("Files Are Being Moved",
+                            f"Files are being moved with this folder right now:\n{folder}\n\n"
+                            "Try again when that is done. A paused merge has to be "
+                            "resumed or stopped first.", parent=self.root)
+        return True
+
     def _start_custom_scan(self, resume_state=None) -> None:
         if self._scanning:
             error_handler.show_warning(self.root, "Scan In Progress",
@@ -3166,6 +3174,8 @@ class App:
             error_handler.show_error(self.root, "Folder Not Found",
                 "The Check folder could not be found.\nCheck that the path is correct and the drive is connected.",
                 detail=f"Path: {check}")
+            return
+        if self._folder_is_busy(out_path):
             return
         # One folder can have several names: \\nas, its address, a drive letter.
         check_path = path_through(check_path, main_path)
@@ -3906,7 +3916,8 @@ class App:
             return
         # The ticks and keep rules of the review count here too.
         chosen = ticked_groups(self._custom_groups, self._custom_selection_cache,
-                               self._is_main_folder_file())
+                               self._is_main_folder_file(),
+                               self._custom_moves.in_trash().values())
         n_files = sum(len(g.previews) for g in chosen)
         if not n_files:
             messagebox.showinfo("Move Duplicates", _NOTHING_TICKED, parent=self.root)
@@ -6041,6 +6052,8 @@ class App:
                 "The source folder could not be found.\nCheck that the path is correct and the drive is connected.",
                 detail=f"Path: {src}")
             return
+        if self._folder_is_busy(out_path):
+            return
 
         self._scanning      = True
         self._stop_flag[0]  = False
@@ -6824,7 +6837,8 @@ class App:
                 "No duplicate groups found. Run a scan first.")
             return
         # The ticks and keep rules of the review count here too.
-        chosen = ticked_groups(self.scan_groups, self._scan_selection_cache)
+        chosen = ticked_groups(self.scan_groups, self._scan_selection_cache,
+                               in_trash=self._moves.in_trash().values())
         n_dups = sum(len(g.previews) for g in chosen)
         if n_dups == 0:
             error_handler.show_info(self.root, "Nothing to Move", _NOTHING_TICKED)

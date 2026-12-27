@@ -248,6 +248,9 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "When on, files go to the operating system Recycle Bin instead. That is "
         "more familiar, but the app can no longer restore them: Revert skips "
         "those entries and you recover them from the Recycle Bin yourself.\n\n"
+        "Windows has no Recycle Bin for network folders and USB sticks and would "
+        "delete those files for good, just like a file that is too large for it. "
+        "Such files go to the trash folder instead, and the result says so.\n\n"
         "The trash step of the Merge tab always uses trash folders, whatever is "
         "set here, so that it can be reverted."
     ),
@@ -332,7 +335,8 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Most photo libraries are organized into subfolders by date, event, or album, "
         "so recursive scanning is usually the right choice.\n\n"
         "The output folder and its subfolders (results/, trash/) are automatically "
-        "excluded from scanning even in recursive mode.\n\n"
+        "excluded from scanning even in recursive mode. So are Recycle Bins and "
+        "trash folders that this app has filled.\n\n"
         "Recommended: ON."
     ),
     "skip_names": (

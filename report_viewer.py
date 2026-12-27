@@ -13,7 +13,7 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 # Limit simultaneous thumbnail-decode threads so we don't spawn hundreds at once
 _THUMB_SEMAPHORE = threading.Semaphore(12)
@@ -114,13 +114,17 @@ def _moved_away(path: Path) -> bool:
 
 
 def ticked_groups(groups: list, cache: "Optional[dict]",
-                  protected: "Optional[Callable[[Path], bool]]" = None) -> list:
+                  protected: "Optional[Callable[[Path], bool]]" = None,
+                  in_trash: "Iterable[Path]" = ()) -> list:
     """What the review's Move Duplicates would move, as copies of the groups.
 
     *cache* is ``ReportViewer.export_selection_cache()``, or None when the
     result was never reviewed.  Groups the scan was unsure about only count
-    when the user ticked them.  Files that are gone already are left out.
+    when the user ticked them.  Files that are gone already are left out, and
+    so are those *in_trash*: the records follow a moved file there, and moving
+    it again would take it away from Revert.
     """
+    in_trash = set(in_trash)
     restore_splits(groups, cache)
     group_ticks = (cache or {}).get("groups", {})
     image_ticks = (cache or {}).get("images", {})
@@ -135,7 +139,8 @@ def ticked_groups(groups: list, cache: "Optional[dict]",
     chosen = set(_spare_last_copies(groups, [r.path for _g, files in picked for r in files]))
     result = []
     for grp, files in picked:
-        files = [r for r in files if r.path in chosen and not _moved_away(r.path)]
+        files = [r for r in files if r.path in chosen and r.path not in in_trash
+                 and not _moved_away(r.path)]
         if files:
             part = copy.copy(grp)
             part.previews, part.is_ambiguous = files, False
@@ -2395,6 +2400,11 @@ class ReportViewer(tk.Frame):
             ]
         except Exception:
             pass  # is_relative_to is Python 3.9+; skip guard on older builds
+        # The same for files that went to another folder before "Change Folder".
+        went = self._moves.everything()
+        in_trash = set(self._moves.in_trash().values())
+        paths_to_trash = [p for p in paths_to_trash if p not in in_trash
+                          and not (p in went and _moved_away(p))]
 
         if not paths_to_trash:
             self._show_results_panel(0, 0, [],
@@ -2481,7 +2491,8 @@ class ReportViewer(tk.Frame):
     def _files_left(self) -> bool:
         """True while there is a duplicate that was not moved yet."""
         trash = _norm_path(self._trash_folder()) + os.sep
-        return any(r.path not in self._trashed_paths
+        in_trash = set(self._moves.in_trash().values())
+        return any(r.path not in self._trashed_paths and r.path not in in_trash
                    and not _norm_path(r.path).startswith(trash)
                    for g in self._groups for r in g.previews)
 

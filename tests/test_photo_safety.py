@@ -113,6 +113,20 @@ def test_a_folder_the_user_named_trash_is_scanned(tmp_path):
     assert _scan(tmp_path / "all", tmp_path / "out")[0] == sorted([a, b])
 
 
+def test_also_after_organize_by_date_in_the_same_folder(tmp_path):
+    """Its undo log is not about a trash folder."""
+    folder = tmp_path / "all"
+    _photo(folder / "a.jpg")
+    own = _photo(folder / "trash" / "b.jpg", 50)
+    done = organize_by_date_standalone(
+        folder, None, in_place=True, operation="move", date_format="%Y", use_exif=False,
+        use_filename=False, use_mtime=True, unknown_folder="unknown",
+        conflict_policy="rename", recursive=False, include_raw=True,
+        move_sidecars=True, dry_run=False)
+    assert done["moved"] == 1 and ops_log_path(folder).exists()
+    assert own in _scan(folder, tmp_path / "out")[0]
+
+
 def _network_name(path: Path, host: str = "localhost") -> Path:
     """The same folder as a network path; needs the shares Windows makes for
     administrators."""
@@ -253,6 +267,83 @@ def test_an_edited_duplicate_stays(tmp_path, pair):
     _kept, copy, group = pair
     _edit(copy)
     assert move_groups([group], tmp_path / "out") == (0, 1) and copy.exists()
+
+
+def test_a_thumbnail_does_not_replace_the_photo(tmp_path):
+    """Kept were the big photo and a small one; the big one is gone."""
+    from types import SimpleNamespace
+    from PIL import Image
+
+    def rec(name, width):
+        path = tmp_path / "in" / name
+        path.parent.mkdir(exist_ok=True)
+        Image.new("RGB", (width, width), "red").save(path)
+        return SimpleNamespace(path=path, width=width, height=width,
+                               file_size=path.stat().st_size, written=path.stat().st_mtime)
+    big, small, copy, thumb = (rec(n, w) for n, w in (
+        ("big.jpg", 400), ("small.jpg", 100), ("copy.jpg", 400), ("thumb.jpg", 90)))
+    group = SimpleNamespace(originals=[big, small], previews=[copy, thumb], group_id="g1")
+    big.path.unlink()
+    small_one = thumb.path                  # the record follows the file
+    assert move_groups([group], tmp_path / "out") == (1, 1)
+    assert copy.path.exists() and not small_one.exists()
+    # "Keep the oldest" may keep the smaller one on purpose.
+    group = SimpleNamespace(originals=[small], previews=[copy], group_id="g1")
+    assert move_groups([group], tmp_path / "out") == (1, 0)
+
+
+def test_merge_does_not_take_a_small_copy_for_the_photo(tmp_path):
+    from PIL import Image
+    main, phone = tmp_path / "Main", tmp_path / "Phone"
+    big = _photo(phone / "p.jpg")
+    with Image.open(big) as im:
+        im.resize((1600, 1200), Image.LANCZOS).save(big, quality=95)
+        main.mkdir()
+        im.save(main / "p.jpg", quality=95)
+    twin = _copy(big, phone / "b" / "p.jpg")
+    s = Settings()
+    records, _problems = scan_folders(main, [phone], s)
+    groups, _ = find_groups(records, s)
+    run = MergeExecutor(build_merge_plan(
+        records, groups, main, [phone], "destructive", False, "pixels"), None)
+    run.apply()
+    left = [p for p in (big, twin) if p.exists()]
+    assert len(left) == 1                       # the other one is in Main now
+    for p in main.glob("*.jpg"):
+        with Image.open(p) as im:
+            wide = im.width
+        if wide == 1600:
+            p.unlink()                          # and disappears
+    run.trash_duplicates()
+    assert left[0].exists()
+
+
+def test_large_groups_do_not_look_at_every_file_for_each(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    (tmp_path / "in").mkdir()
+    files = [tmp_path / "in" / f"{i}.jpg" for i in range(120)]
+    for f in files:
+        f.write_text("x")
+    recs = [SimpleNamespace(path=f, file_size=1, written=0.0, width=9, height=9) for f in files]
+    asked: list = []
+    real = mover._unchanged
+    monkeypatch.setattr(mover, "_unchanged", lambda *a: (asked.append(1), real(*a))[1],
+                        raising=False)
+    group = SimpleNamespace(originals=recs[:60], previews=recs[60:], group_id="g1")
+    assert move_groups([group], tmp_path / "out") == (60, 0) and len(asked) == 120
+
+
+def test_skip_file_change_check_can_still_move(tmp_path, _isolated_library):
+    """The user said that dates do not count: only the size is compared."""
+    from scan_pipeline import collect_folder_records
+    src = tmp_path / "in"
+    _copy(_photo(src / "a.jpg"), src / "b.jpg")
+    collect_folder_records(src, set(), Settings())
+    for name in ("a.jpg", "b.jpg"):
+        os.utime(src / name, (1_700_000_000, 1_700_000_000))
+    records = collect_folder_records(src, set(), Settings(), trust=True)
+    groups, _ = find_groups(records, Settings())
+    assert move_groups(ticked_groups(groups, None), tmp_path / "out") == (1, 0)
 
 
 def test_an_untouched_pair_is_moved(tmp_path, pair):

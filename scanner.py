@@ -481,14 +481,16 @@ def _cache_covers(cached, path: Path, settings: Settings) -> bool:
     return set(_measured(settings)) <= set(has)
 
 
-def _from_cache(cached, path: Path, settings: Settings) -> "Optional[ImageRecord]":
+def _from_cache(cached, path: Path, settings: Settings,
+                checked: bool = True) -> "Optional[ImageRecord]":
     """The record a fresh read of *path* would give, or None: too small."""
     if settings.min_dimension > 0 and max(
             cached.width, cached.height) < settings.min_dimension:
         return None
     rec = cached.to_image_record()
     rec.path = path             # the cache knows it by its real path
-    rec.written = cached.mtime
+    # Not compared with the file: whether it is another one now is unknown.
+    rec.written = cached.mtime if checked else 0.0
     if not settings.dark_protection and path.suffix.lower() not in RAW_EXTENSIONS:
         rec.brightness = _NO_BRIGHTNESS
     return rec
@@ -644,7 +646,8 @@ def collect_images(
                     cached = None
             if cached is not None and (trust_library or not cached.is_stale(path)):
                 try:
-                    return i, path, _from_cache(cached, path, settings), None, True
+                    return i, path, _from_cache(
+                        cached, path, settings, checked=not trust_library), None, True
                 except Exception:
                     pass  # corrupted cache entry → fall through to fresh hash
 
@@ -837,7 +840,8 @@ def collect_images(
                             cached = None
                     if cached is not None and (trust_library or not cached.is_stale(path)):
                         try:
-                            rec = _from_cache(cached, path, settings)
+                            rec = _from_cache(cached, path, settings,
+                                              checked=not trust_library)
                             was_cache_hit = True
                         except Exception:
                             rec = None  # fall through to fresh hash

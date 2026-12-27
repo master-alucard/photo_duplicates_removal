@@ -65,6 +65,47 @@ def test_a_move_during_a_revert_can_be_undone(tmp_path, monkeypatch):
     assert revert_operations(ops_log_path(out)) == (1, 0) and new.exists()
 
 
+def test_a_journal_cut_off_inside_a_letter(tmp_path):
+    """The PC went down while a move of "Фото.jpg" was written down."""
+    out = tmp_path / "out"
+    photos = [_photo(tmp_path / "in" / f"{n}.jpg", i) for i, n in enumerate("АБ")]
+    trash_files(photos, out / "trash")
+    journal = out / "operations_log.journal"
+    journal.write_bytes('[2, {"type": "preview", "from": "E:/Ф'.encode()[:-1])
+    start_new_run(out)
+    assert revert_operations(ops_log_path(out)) == (2, 0)
+    assert all(p.exists() for p in photos)
+
+
+def test_a_damaged_log_does_not_lose_the_journal(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    photos = [_photo(tmp_path / "in" / f"{i}.jpg", i) for i in range(3)]
+    with monkeypatch.context() as m:        # the PC went down before the save
+        m.setattr(mover.OpsLog, "save", lambda self: None)
+        trash_files(photos[:2], out / "trash")
+    log = ops_log_path(out)
+    log.write_bytes(b"\0" * 50)
+    trash_files(photos[2:], out / "trash")
+    back = revert_operations(log)[0]
+    for older in out.glob("operations_log_*.json"):
+        if older.read_bytes()[:1] == b"{":
+            older.replace(log)
+            back += revert_operations(log)[0]
+    assert back == 3 and all(p.exists() for p in photos)
+
+
+def test_a_file_name_that_utf8_cannot_hold(tmp_path):
+    """Half an emoji: allowed by Windows, and seen on photos from chats."""
+    odd = tmp_path / "in" / "IMG \ud83d.jpg"
+    try:
+        _copy(_photo(tmp_path / "in" / "a.jpg"), odd)
+    except OSError:
+        pytest.skip("not possible on this disk")
+    photos, out = [odd, tmp_path / "in" / "a.jpg"], tmp_path / "out"
+    assert trash_files(photos, out / "trash") == (2, [])
+    assert revert_operations(ops_log_path(out)) == (2, 0) and all(p.exists() for p in photos)
+
+
 def test_merge_asks_a_locked_log_once(tmp_path, monkeypatch, no_wait):
     from test_photo_safety import _merge
     main, phone = tmp_path / "Main", tmp_path / "Phone"
@@ -174,6 +215,100 @@ def test_a_failed_move_can_be_tried_again(real_app, shots, monkeypatch, no_wait)
     assert _copies(shots) == 3
     real_app._accept_and_move()
     assert _copies(shots) == 1
+
+
+def _fails_for(monkeypatch, name: str) -> list:
+    """The file *name* is in use until the returned list is not empty."""
+    real, free = mover._transfer, []
+
+    def transfer(src, *args, **kw):
+        if Path(src).name == name and not free:
+            raise PermissionError(13, "in use")
+        return real(src, *args, **kw)
+    monkeypatch.setattr(mover, "_transfer", transfer)
+    return free
+
+
+@pytest.mark.parametrize("to_bin", [False, True])
+def test_a_second_try_moves_only_the_rest(real_app, shots, monkeypatch, to_bin):
+    """The files of the first try are in the trash already.  On a second drive
+    with a Recycle Bin they even ended up where Revert cannot get them."""
+    monkeypatch.setattr(mover, "os_trash_available", lambda: True)
+    monkeypatch.setattr(mover, "has_recycle_bin", lambda p: "out" in Path(p).parts,
+                        raising=False)
+    monkeypatch.setattr(mover, "_send_to_os_trash", lambda p: Path(p).unlink())
+    _scan(real_app, shots)
+    real_app.settings.use_os_trash = to_bin
+    free = _fails_for(monkeypatch, real_app.scan_groups[0].previews[0].path.name)
+    real_app._accept_and_move()
+    assert _copies(shots) == 2 and str(real_app.accept_btn["state"]) == "normal"
+    free.append(1)
+    real_app._accept_and_move()
+    trash = sorted(p.name for p in (shots / "out" / "trash").iterdir())
+    assert len(trash) == 2 and not [n for n in trash if "_1" in n]
+    real_app._revert_all()
+    assert _copies(shots) == 3
+    real_app._accept_and_move()             # and everything can be moved again
+    assert _copies(shots) == 1
+
+
+def test_another_folder_in_the_review_after_a_move(real_app, shots, monkeypatch):
+    _threads(monkeypatch, report_viewer, lambda work: work())
+    _scan(real_app, shots)
+    free = _fails_for(monkeypatch, real_app.scan_groups[0].previews[0].path.name)
+    real_app._accept_and_move()
+    free.append(1)
+    viewer = _review(real_app, shots, "other")
+    try:
+        viewer._on_apply()
+        _get_root().update()
+    finally:
+        viewer.destroy()
+    assert [len(list((shots / out / "trash").iterdir())) for out in ("out", "other")] == [1, 1]
+    real_app._revert_all()
+    assert _copies(shots) == 3
+
+
+def test_a_scan_with_a_name_that_utf8_cannot_hold(real_app, shots):
+    odd = shots / "Main" / "copies" / "IMG \ud83d.jpg"
+    try:
+        (shots / "Main" / "copies" / "0 copy.jpg").rename(odd)
+    except OSError:
+        pytest.skip("not possible on this disk")
+    _scan(real_app, shots)
+    assert not [n for n in real_app.notes if "Failed" in n[0]]
+    saved = scan_state.load_results(shots / "out")
+    assert odd in [r.path for g in saved["groups"] for r in g.originals + g.previews]
+    from library import load_scan_cache
+    assert str(odd) in load_scan_cache(shots / "Main")[0]
+    real_app._accept_and_move()
+    assert _copies(shots) == 1 and Path(real_app.report_path).exists()
+    real_app._revert_all()
+    assert odd.exists()
+
+
+def test_a_scan_does_not_wait_for_a_paused_merge(real_app, shots, monkeypatch):
+    said: list = []
+    monkeypatch.setattr(app_main.messagebox, "showinfo", lambda _t, text, **_k: said.append(text))
+    monkeypatch.setattr(real_app, "_collect_settings", lambda: None)
+    monkeypatch.setattr(real_app, "_worker", lambda *_a: said.append("started"))
+    real_app.settings.src_folder = str(shots / "Main")
+    real_app.settings.out_folder = str(shots / "out")
+    ready, done = threading.Event(), threading.Event()
+
+    def merge():
+        with mover.undo_lock(shots / "out"):
+            ready.set()
+            done.wait(10)
+    other = _real_thread(target=merge)
+    other.start()
+    ready.wait(5)
+    try:
+        real_app._start_scan()
+    finally:
+        done.set()
+        other.join()
+    assert len(said) == 1 and "paused merge" in said[0] and not real_app._scanning
 
 
 def test_one_file_that_does_not_come_back(real_app, shots, monkeypatch):

@@ -493,5 +493,5 @@ body{{font-family:"Segoe UI",Arial,sans-serif;background:#f0f2f5;color:#1f1f1f;f
 </html>"""
 
     output_folder.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(page, encoding="utf-8")
+    report_path.write_text(page, encoding="utf-8", errors="xmlcharrefreplace")
     return report_path

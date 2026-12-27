@@ -169,7 +169,7 @@ class FalsePositiveStore:
         # discarded by load(), losing every prior decision.
         tmp = p.with_suffix(p.suffix + ".tmp")
         tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False),
-                       encoding="utf-8")
+                       encoding="utf-8", errors="backslashreplace")
         os.replace(tmp, p)
 
     # ── contents ─────────────────────────────────────────────────────────────

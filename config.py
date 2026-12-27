@@ -280,7 +280,7 @@ def save_settings(settings: Settings, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps(asdict(settings), indent=2, ensure_ascii=False),
-            encoding="utf-8",
+            encoding="utf-8", errors="backslashreplace",
         )
     except Exception:
         pass

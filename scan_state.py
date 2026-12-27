@@ -57,7 +57,7 @@ def save_custom_state(state: CustomScanState, path: Path) -> None:
         data = asdict(state)
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+            encoding="utf-8", errors="backslashreplace",
         )
     except Exception as exc:
         import sys
@@ -106,7 +106,7 @@ def save_state(state: ScanState, path: Path) -> None:
         data = asdict(state)
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+            encoding="utf-8", errors="backslashreplace",
         )
     except Exception as exc:
         # Non-fatal — log to stderr and continue
@@ -214,7 +214,7 @@ def save_results(
         }
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+            encoding="utf-8", errors="backslashreplace",
         )
     except Exception as exc:
         import sys
@@ -298,7 +298,7 @@ def save_custom_results(
         }
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+            encoding="utf-8", errors="backslashreplace",
         )
     except Exception as exc:
         import sys

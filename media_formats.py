@@ -169,12 +169,28 @@ TRASH_NOTE = "moved here by Image Deduper.txt"
 UNDO_LOG = "operations_log"
 
 
+def _logs_trash(log: Path) -> bool:
+    """True when this undo log is about duplicates, or cannot be read."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    if log.suffix.lower() != ".json":           # the journal, one move per line
+        return '"type": "trash"' in text or '"type": "preview"' in text
+    try:
+        return any(op.get("type") in ("trash", "preview")
+                   for op in json.loads(text)["operations"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return True
+
+
 class RemovedFolders:
     """Recognises folders whose files were deleted already, by their place.
 
     That is every Recycle Bin, and a folder "trash" the app itself has filled:
-    it has the undo log next to it, or the note of a merge in it.  A folder the
-    user has named "trash" is a folder like any other.
+    an undo log next to it says so, or the note of a merge in it.  A folder the
+    user has named "trash" is a folder like any other, also when the log of an
+    Organize by Date is next to it.
     """
 
     def __init__(self) -> None:
@@ -189,7 +205,8 @@ class RemovedFolders:
             return False
         try:
             return (os.path.exists(os.path.join(parent, name, TRASH_NOTE))
-                    or any(n.lower().startswith(UNDO_LOG) for n in os.listdir(parent)))
+                    or any(_logs_trash(Path(parent, n)) for n in os.listdir(parent)
+                           if n.lower().startswith(UNDO_LOG)))
         except OSError:
             return False
 

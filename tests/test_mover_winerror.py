@@ -194,6 +194,7 @@ class TestMoveGroups:
         f.write_bytes(b"pixel")
         preview = MagicMock()
         preview.path, preview.file_size, preview.written = f, 5, 0
+        preview.width = preview.height = 1
         group = MagicMock()
         kept = tmp_path / "kept.jpg"
         kept.write_bytes(b"pixel")

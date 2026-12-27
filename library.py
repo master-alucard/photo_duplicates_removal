@@ -320,7 +320,8 @@ def _atomic_write_json(cache_path: Path, data: dict) -> None:
     """
     payload = json.dumps(data, ensure_ascii=False)
     tmp = cache_path.with_suffix(cache_path.suffix + ".tmp")
-    tmp.write_text(payload, encoding="utf-8")
+    # errors=: half an emoji in a file name becomes a JSON escape.
+    tmp.write_text(payload, encoding="utf-8", errors="backslashreplace")
     os.replace(str(tmp), str(cache_path))
 
 
@@ -453,7 +454,7 @@ class Library:
             "folders": {k: asdict(v) for k, v in self._index.items()},
         }
         index_path.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
+            json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8", errors="backslashreplace"
         )
 
     # ── Internal helpers ───────────────────────────────────────────────────

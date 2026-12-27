@@ -19,7 +19,7 @@ from typing import Callable, List, Optional
 from media_formats import TRASH_NOTE
 from mover import (
     UndoLogBusy, _same_file, _transfer, _transfer_sidecar, _unchanged, _unique_path,
-    belongs_to_raw, count_left, undo_lock,
+    belongs_to_raw, count_left, least_pixels, pixels, undo_lock,
 )
 
 
@@ -65,6 +65,7 @@ class MergePlan:
 
     # Duplicate -> the files it is a copy of, as (path, size, last written).
     # It only goes to the trash while one of them is there, see trash_duplicates.
+    # Files much smaller than the duplicate are not on the list.
     copies_of: dict = field(default_factory=dict)
 
     # Set when the undo log is opened: later steps of this merge continue the
@@ -361,14 +362,18 @@ def build_merge_plan(
             originals_set |= {str(r.path) for r in kept if not _already_there(
                 r, there, several=len(kept) > 1)}
 
-        kept_files = [(p, getattr(r, "file_size", 0), getattr(r, "written", 0.0))
-                      for p in all_member_paths
+        kept_files = [r for p in all_member_paths
                       if (r := records_by_path.get(str(p))) is not None
                       and (str(p) in originals_set or _is_in_folder(p, main_folder))]
+        kept_sizes = [pixels(r) for r in kept_files]
 
         for member in source_members:
             if str(member) not in originals_set:
-                plan.copies_of[str(member)] = kept_files
+                least = least_pixels(
+                    pixels(records_by_path.get(str(member))), kept_sizes)
+                plan.copies_of[str(member)] = [
+                    (r.path, getattr(r, "file_size", 0), getattr(r, "written", 0.0))
+                    for r in kept_files if not pixels(r) or pixels(r) >= least]
             src_root = _find_source_root(member, source_folders)
             is_orig = str(member) in originals_set
 

@@ -262,7 +262,10 @@ photo_duplicates_removal/
    between scans*.
 5. **Trash**: moves only the selected duplicates to a `trash/` subfolder inside
    your output folder. Originals are never touched. To use the Windows
-   Recycle Bin instead, turn on the option in Settings, "Trash & Memory".
+   Recycle Bin instead, turn on the option in Settings, "Trash & Memory". Files
+   Windows would delete for good (network folders, USB sticks, files too large
+   for the bin) still go to `trash/`. A duplicate stays where it is when the photo
+   it is a copy of was deleted or changed after the scan.
 6. **Revert**: every move is logged in `operations_log.json` in the output
    folder. *Revert Selected* and *Revert All* in the review window, or
    *Revert All* on the results page, put the files back. This works until you

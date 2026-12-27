@@ -248,7 +248,7 @@ def save_metadata_json(groups: list, output_folder: Path) -> None:
         try:
             out_path.write_text(
                 json.dumps(group_data, indent=2, default=str, ensure_ascii=False),
-                encoding="utf-8",
+                encoding="utf-8", errors="backslashreplace",
             )
         except Exception:
             pass
@@ -278,7 +278,7 @@ def export_metadata_csv(groups: list, output_folder: Path) -> None:
                 rows.append(row)
 
     try:
-        with csv_path.open("w", newline="", encoding="utf-8") as f:
+        with csv_path.open("w", newline="", encoding="utf-8", errors="replace") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
             writer.writeheader()
             writer.writerows(rows)

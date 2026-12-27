@@ -231,17 +231,37 @@ def _same_file(a: Path, b: Path) -> bool:
         == (second.st_dev, second.st_ino, second.st_size, second.st_mtime_ns))
 
 
+def pixels(rec) -> int:
+    """0 when unknown."""
+    return (getattr(rec, "width", 0) or 0) * (getattr(rec, "height", 0) or 0)
+
+
+def least_pixels(own: int, kept: "Iterable[int]") -> float:
+    """How large a kept copy has to be to stand in for a duplicate with *own*
+    pixels: about as large, or as the largest one the scan kept.  A thumbnail
+    that is still there does not replace the photo."""
+    return 0.9 * min(own, max(kept, default=0))
+
+
 def _why_not(rec, group, chosen: "set[Path]") -> str:
     """Why the duplicate *rec* has to stay, or ""."""
     if not _unchanged(rec.path, getattr(rec, "file_size", 0), getattr(rec, "written", 0.0)):
-        return "was changed after the scan. Scan again."
-    kept = [r for r in group.originals or [] if r.path not in chosen]
-    there = [r for r in kept if _unchanged(
-        r.path, getattr(r, "file_size", 0), getattr(r, "written", 0.0))]
-    if not group.originals or any(not _same_file(r.path, rec.path) for r in there):
+        return "was changed after it was scanned. " + (
+            "Scan again." if getattr(rec, "written", 0.0) else
+            "Scan again, with \"Skip file change check\" turned off.")
+    if not group.originals:
         return ""
-    if there:
-        return f"stays, because it is the file to keep itself: {there[0].path}"
+    least = least_pixels(pixels(rec), [pixels(r) for r in group.originals])
+    kept = [r for r in group.originals if r.path not in chosen]
+    itself = None
+    for r in kept:                          # the first good one is enough
+        if (not pixels(r) or pixels(r) >= least) and _unchanged(
+                r.path, getattr(r, "file_size", 0), getattr(r, "written", 0.0)):
+            if not _same_file(r.path, rec.path):
+                return ""
+            itself = r.path
+    if itself:
+        return f"stays, because it is the file to keep itself: {itself}"
     names = ", ".join(r.path.name for r in (kept or group.originals)[:3])
     return f"stays, because the file to keep is gone or was changed: {names}. Scan again."
 
@@ -920,7 +940,9 @@ class OpsLog:
         except ValueError:
             damaged = True
         try:
-            lines = self._journal_path.read_text(encoding="utf-8").splitlines()
+            # Cut off inside a letter: only that line is lost.
+            lines = self._journal_path.read_text(
+                encoding="utf-8", errors="replace").splitlines()
         except OSError:
             lines = []
         known = data.setdefault("operations", [])
@@ -940,8 +962,12 @@ class OpsLog:
             self.save()                     # fold in what only the journal knows
         try:
             stamp = datetime.fromtimestamp(self.path.stat().st_mtime)
-            _retry(lambda: os.replace(self.path, _unique_path(self.path.with_name(
-                f"operations_log_{stamp:%Y-%m-%d_%H%M%S}.json"))))
+            aside = self.path.with_name(f"operations_log_{stamp:%Y-%m-%d_%H%M%S}.json")
+            _retry(lambda: os.replace(self.path, _unique_path(aside)))
+            if self._damaged and self.operations:
+                # The journal still knows these moves; they get a log of their own.
+                self._write(_unique_path(aside))
+                self._journal_path.unlink()
         except OSError as exc:              # a new log would overwrite this one
             raise UndoLogBusy(self.path) from exc
 
@@ -981,8 +1007,8 @@ class OpsLog:
         self._note(len(self.operations) - 1)
 
     def _put(self, number: int) -> None:
-        self._journal.write(json.dumps([number, self.operations[number]],
-                                       ensure_ascii=False) + "\n")
+        # Plain ASCII: Windows allows file names that UTF-8 cannot hold.
+        self._journal.write(json.dumps([number, self.operations[number]]) + "\n")
         self._journal.flush()
 
     def _note(self, number: int) -> None:
@@ -1003,7 +1029,7 @@ class OpsLog:
             except OSError:                 # a full disk, once more
                 pass
 
-    def _write(self) -> None:
+    def _write(self, place: Optional[Path] = None) -> None:
         """Replace the file in one step: a half-written log is worth nothing."""
         temp = self.path.with_suffix(".tmp")
         temp.write_text(json.dumps({
@@ -1011,8 +1037,8 @@ class OpsLog:
             "timestamp": datetime.now().isoformat(),
             "finished": self.finished,
             "operations": self.operations,
-        }, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(temp, self.path)
+        }, indent=2), encoding="utf-8")
+        os.replace(temp, place or self.path)
 
     def save(self) -> None:
         try:

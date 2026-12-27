@@ -260,6 +260,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: "list[str] | None" = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # A file name the console cannot show must not stop the run.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
 
     if args.threshold is not None and not 0 <= args.threshold <= 100:
         parser.error("--threshold must be between 0 and 100")
@@ -357,12 +361,12 @@ def main(argv: "list[str] | None" = None) -> int:
                               len(records), unread, lost, videos_skipped)
         payload = json.dumps(doc, indent=2, ensure_ascii=False)
         if args.json == "-":
-            print(payload)
+            print(json.dumps(doc, indent=2))        # ASCII, for any code page
             _report = sys.stderr
         else:
             try:
                 Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-                Path(args.json).write_text(payload, encoding="utf-8")
+                Path(args.json).write_text(payload, encoding="utf-8", errors="backslashreplace")
                 print(f"JSON written      : {args.json}", file=sys.stderr)
             except Exception as exc:
                 print(f"ERROR: could not write JSON to {args.json}: {exc}",
