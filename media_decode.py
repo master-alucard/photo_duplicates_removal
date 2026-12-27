@@ -514,15 +514,61 @@ def is_confirmed_damaged(path: "Path | str") -> bool:
         return False
     try:
         with open(path, "rb") as fh:
-            if not fh.read(16):
-                return True                       # empty file
+            head = fh.read(4096)
     except OSError:
         return False                              # locked, missing, no access
+    if not head.strip(b"\0"):
+        return True                               # empty, or nothing but zeros
+    if not head.startswith(_SIGNATURES.get(ext, ())):
+        # Something else under this name: an iPhone HEIC or a video renamed to
+        # .jpg is healthy, this program just cannot show it.
+        return False
     try:
         with Image.open(path) as img:
             img.load()
         return False
-    except (MemoryError, Image.DecompressionBombError):
+    except (MemoryError, Image.DecompressionBombError, CodecMissingError):
+        return False
+    except OSError as exc:
+        # An error number comes from Windows (the drive or the network went
+        # away while reading); Pillow's own "file is truncated" has none.
+        if exc.errno is not None or getattr(exc, "winerror", None):
+            return False
+        return ext not in _JPEG or _much_is_missing(path)
+    except Exception:
+        return True
+
+
+_JPEG = (".jpg", ".jpeg", ".jpe", ".jfif")
+_PNG, _TIFF = (b"\x89PNG",), (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+")
+_SIGNATURES = {
+    **dict.fromkeys(_JPEG, (b"\xff\xd8",)),
+    ".png": _PNG, ".apng": _PNG, ".gif": (b"GIF8",), ".bmp": (b"BM",),
+    ".webp": (b"RIFF",), ".tif": _TIFF, ".tiff": _TIFF,
+}
+
+
+def _much_is_missing(path: "Path | str") -> bool:
+    """False for a JPEG that lost only its last few bytes: the whole picture
+    is there, it just has no proper end.
+
+    With an end mark added the decoder fills what is missing with copies of
+    the last line, so the missing part shows as identical rows at the bottom.
+    """
+    import numpy as np
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return False
+    try:
+        with Image.open(io.BytesIO(data + b"\xff\xd9")) as img:
+            img.load()
+            rows = np.asarray(img.convert("L"), dtype=np.int16)
+    except MemoryError:
         return False
     except Exception:
         return True
+    differs = np.flatnonzero(np.abs(np.diff(rows, axis=0)).max(1) > 0)
+    last = int(differs[-1]) + 2 if len(differs) else 0
+    return last < len(rows) * 0.95

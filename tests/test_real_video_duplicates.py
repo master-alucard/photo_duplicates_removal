@@ -13,11 +13,14 @@ Two promises are checked from both sides:
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import imagehash
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -25,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import video_match as vm
 import video_scan
 from config import Settings
+from scanner import ImageRecord
 from video_scan import collect_videos, find_video_duplicates
 
 SECONDS = 6
@@ -254,6 +258,37 @@ class TestDoubtfulPairsNeedADecision:
         assert group.is_ambiguous and group.ambiguous_reason == vm.REASON_MUTED
         assert group.originals[0].path.name == "original.mp4", "the one with sound is kept"
 
+    def test_copy_with_a_silent_sound_track(self, folder, originals):
+        _ffmpeg("-i", originals["a"], "-af", "volume=0", "-c:v", "libx264", "-crf", "10",
+                folder / "silent.mp4")                  # newer codec run, larger file
+        shutil.copy2(originals["a"], folder / "original.mp4")
+        (group,) = _scan(folder)
+        assert group.is_ambiguous and group.ambiguous_reason == vm.REASON_MUTED
+        assert group.originals[0].path.name == "original.mp4"
+
+    def test_same_soundtrack_but_the_second_half_is_other_footage(self, folder, originals):
+        half = SECONDS / 2
+        _ffmpeg("-i", originals["a"], "-i", originals["b"], "-filter_complex",
+                f"[1:v]setpts=PTS-STARTPTS[o];[0:v][o]overlay=enable='gte(t,{half + 0.6})'",
+                "-map", "0:a", "-c:a", "copy", "-c:v", "libx264", folder / "other_cut.mp4")
+        shutil.copy2(originals["a"], folder / "original.mp4")
+        assert all(g.is_ambiguous for g in _scan(folder))
+
+    @pytest.mark.parametrize("damage", ["cut", "zeros"])
+    @pytest.mark.parametrize("strategy", ["pixels", "oldest"])
+    def test_broken_download_never_replaces_the_whole_file(
+            self, folder, originals, damage, strategy):
+        """It announces the full length and matches as far as it goes."""
+        whole = folder / "whole.mp4"
+        _ffmpeg("-i", originals["a"], "-c", "copy", "-movflags", "+faststart", whole)
+        data = whole.read_bytes()
+        keep = len(data) * 6 // 10
+        part = folder / "part.mp4"
+        part.write_bytes(data[:keep] + (b"\0" * (len(data) - keep) if damage == "zeros" else b""))
+        os.utime(part, (1e9, 1e9))                      # the older one, too
+        for group in _scan(folder, keep_strategy=strategy):
+            assert group.is_ambiguous and group.originals[0].path.name == "whole.mp4"
+
     def test_motionless_and_silent(self, folder):
         for name, crf in (("one.mp4", "18"), ("two.mp4", "30")):
             _make(folder / name, f"smptebars=size=320x240:rate=10:duration={SECONDS}", None,
@@ -352,6 +387,37 @@ def test_failed_decode_does_not_poison_the_cache(folder, originals, tmp_path, mo
         m.setattr(video_scan, "read_sound", lambda *a: False)
         assert _scan(folder, lib) == []
     assert len(_scan(folder, lib)) == 1
+
+
+@pytest.mark.parametrize("tail, expected", [
+    (b"", False), (b"\0" * 500, False), (b"\xff\xff\xff\xffsefd" + b"x" * 50, False)],
+    ids=["plain", "padding", "notes of the phone"])
+def test_whole_files_are_not_called_cut_off(tmp_path, originals, tail, expected):
+    p = tmp_path / "a.mp4"
+    p.write_bytes(originals["a"].read_bytes() + tail)
+    assert video_scan.looks_cut_off(p) == expected
+
+
+def test_stop_is_noticed_between_pairs(monkeypatch):
+    """Hundreds of clips of one length: comparing took minutes without a look
+    at the Stop button."""
+    rng = np.random.default_rng(1)
+    z = imagehash.ImageHash(np.zeros((8, 8), bool))
+    records = [ImageRecord(
+        path=Path(f"X:/none/{i}.mp4"), width=320, height=240, file_size=1000 + i, phash=z,
+        dhash=z, mtime=0.0, brightness=0.0, histogram=[], is_video=True, duration=60.0,
+        video=vm.VideoInfo(duration=60.0, has_audio=True, audio_done=True,
+                           audio=rng.integers(40, 120, (1199, 4), dtype=np.uint8)))
+        for i in range(120)]
+    calls, stop, real = [], [False], vm.audio_similarity
+
+    def counted(*a):
+        calls.append(1)
+        stop[0] = len(calls) == 5
+        return real(*a)
+    monkeypatch.setattr(vm, "audio_similarity", counted)
+    assert find_video_duplicates(records, _settings(), stop_flag=stop) == []
+    assert len(calls) == 5
 
 
 def test_stop_while_comparing(folder, originals):

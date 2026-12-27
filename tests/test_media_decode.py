@@ -134,6 +134,37 @@ class TestDamaged:
         p.write_bytes(b"\x00" * 100)
         assert not md.is_confirmed_damaged(p)
 
+    def test_nothing_but_zeros(self, tmp_path):
+        p = tmp_path / "a.jpg"
+        p.write_bytes(bytes(9000))
+        assert md.is_confirmed_damaged(p)
+
+    @pytest.mark.parametrize("head", [b"\0\0\0\x18ftypheic", b"\0\0\0\x20ftypisom", b"%PDF-1.7"],
+                             ids=["HEIC", "MP4", "PDF"])
+    def test_another_format_under_a_photo_name(self, tmp_path, head):
+        p = tmp_path / "a.jpg"
+        p.write_bytes(head + b"x" * 5000)
+        assert not md.is_confirmed_damaged(p)
+
+    @pytest.mark.parametrize("missing, damaged", [(64, False), (0.3, True)])
+    def test_only_a_real_loss_counts(self, tmp_path, missing, damaged):
+        data = jpeg_bytes(picture(1, (1500, 1000)))
+        cut = missing if missing > 1 else int(len(data) * missing)
+        p = tmp_path / "a.jpg"
+        p.write_bytes(data[:-cut])
+        with pytest.raises(OSError), Image.open(p) as img:
+            img.load()                          # Pillow refuses both
+        assert md.is_confirmed_damaged(p) == damaged
+
+    def test_drive_goes_away_while_reading(self, tmp_path, monkeypatch):
+        p = tmp_path / "a.jpg"
+        p.write_bytes(jpeg_bytes(picture(1)))
+
+        def _gone(*_a, **_k):
+            raise OSError(22, "The specified network name is no longer available")
+        monkeypatch.setattr(md.ImageFile.ImageFile, "load", _gone)
+        assert not md.is_confirmed_damaged(p)
+
     def test_healthy_missing_and_huge_files(self, tmp_path, monkeypatch):
         good = tmp_path / "good.jpg"
         good.write_bytes(jpeg_bytes(picture(1)))

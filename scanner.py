@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import sys as _sys
 import time as _time
 from collections import defaultdict
@@ -1046,6 +1047,30 @@ def _same_dimensions(a: ImageRecord, b: ImageRecord, tol_pct: float) -> bool:
             abs(a.height - b.height) / max(a.height, b.height) <= tol)
 
 
+def _shot_together(a: ImageRecord, b: ImageRecord) -> bool:
+    """True when a RAW and a photo carry a sign of being the same shot: the
+    same capture second, or -- when one of them has no date -- the same name.
+    Two numbers of one camera series (IMG_0041, IMG_0042) are two shots."""
+    name_a, name_b = (re.fullmatch(r"(.*?)(\d+)", r.path.stem.lower())
+                      for r in (a, b))
+    if (name_a and name_b and name_a[1] == name_b[1] and name_a[2] != name_b[2]):
+        return False
+    if a.exif_date is not None and b.exif_date is not None:
+        return abs((a.exif_date - b.exif_date).total_seconds()) < 1
+    return a.path.stem.lower() == b.path.stem.lower()
+
+
+def _same_picture(a: ImageRecord, b: ImageRecord) -> bool:
+    """Same content in the same format, upright or turned (not: next shot of
+    a burst)."""
+    distances = [int(a.phash - b.phash)]
+    distances += [int(a.phash - h) for h in (b.phash_r90, b.phash_r180, b.phash_r270)
+                  if h is not None]
+    distances += [int(h - b.phash) for h in (a.phash_r90, a.phash_r180, a.phash_r270)
+                  if h is not None]
+    return min(distances) <= _EXACT_DUP_PHASH
+
+
 def _can_be_similar(a: ImageRecord, b: ImageRecord, settings: Settings) -> bool:
     """
     Apply all layered similarity guards. ALL must pass for the images to be considered
@@ -1139,7 +1164,11 @@ def _can_be_similar(a: ImageRecord, b: ImageRecord, settings: Settings) -> bool:
             use_embedded = raw_source == media_decode.RAW_EMBEDDED
         else:
             use_embedded = getattr(settings, "raw_use_embedded_thumb", True)
-        if not use_embedded:
+        if not use_embedded and not _shot_together(a, b):
+            # A developed RAW and a similar-looking photo without any sign that
+            # they are one shot: in a burst the next picture is just as close.
+            pass
+        elif not use_embedded:
             # Postprocess path: use the large fixed CF threshold.
             cf_abs_threshold = int(_CF_BASE_THRESHOLD * cf_factor)
             eff_threshold = max(eff_threshold, cf_abs_threshold)
@@ -1897,20 +1926,31 @@ def _classify_group(
             for ext, ext_indices in by_ext_cf.items():
                 ext_sorted = sorted(ext_indices,
                                     key=lambda bi: _sort_key(members_sorted[bi], settings))
-                # Best copy of this format
-                best_bi = ext_sorted[0]
-                ext_is_raw = is_raw_flags[best_bi]
-                if keep_all:
-                    # All formats kept: protect the best copy of every format as a series member.
-                    series_indices.add(best_bi)
-                else:
-                    if ext_is_raw:
-                        series_indices.add(best_bi)
+                # Best copy of every shot in this format.  A burst can put
+                # several shots into one group, because each RAW resembles the
+                # JPEG next to its own; those are not copies of each other.
+                kept_here: list[int] = []
+                for bi in ext_sorted:
+                    if any(_same_picture(members_sorted[bi], members_sorted[k])
+                           for k in kept_here):
+                        exact_dup_indices.add(bi)
                     else:
-                        exact_dup_indices.add(best_bi)   # non-RAW trashed when keep_all=False
-                # Extra same-format copies are exact duplicates regardless of keep_all.
-                for dup_bi in ext_sorted[1:]:
-                    exact_dup_indices.add(dup_bi)
+                        kept_here.append(bi)
+                if keep_all or is_raw_flags[ext_sorted[0]]:
+                    series_indices.update(kept_here)
+                else:
+                    # keep_all=False: a photo goes when the RAW of that very
+                    # shot is here, and stays when it is only a neighbour's.
+                    raws = [members_sorted[k] for k in cf_bucket_indices
+                            if is_raw_flags[k]]
+                    for bi in kept_here:
+                        photo = members_sorted[bi]
+                        if (len(kept_here) == 1 or any(
+                                r.path.stem.lower() == photo.path.stem.lower()
+                                or _same_picture(r, photo) for r in raws)):
+                            exact_dup_indices.add(bi)
+                        else:
+                            series_indices.add(bi)
             is_series = True
 
     if not getattr(settings, "disable_series_detection", False):

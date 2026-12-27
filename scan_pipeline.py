@@ -75,18 +75,44 @@ def _keep_unique_formats(main: list, check: list, keep_all_formats: bool,
                          ) -> "tuple[list, list]":
     """Split Check files into (offered for trash, kept).
 
-    A RAW file is a master: when Main only has the JPEG of that shot, the RAW
-    in Check is not a duplicate of it.  With "keep all formats" on the same
-    holds the other way round.
+    A RAW file is a master: when Main only has the JPEG of that shot, or the
+    same shot in another RAW format (a camera CR2 and the DNG made from it),
+    the RAW in Check is not a duplicate of it.  With "keep all formats" on a
+    photo is not a duplicate of a RAW either.
     """
-    main_has_raw = any(is_raw(r.path) for r in main)
+    main_raw_formats = {r.path.suffix.lower() for r in main if is_raw(r.path)}
     main_has_photo = any(not is_raw(r.path) for r in main)
     offered, kept = [], []
     for r in check:
-        unique = (not main_has_raw if is_raw(r.path)
+        unique = (r.path.suffix.lower() not in main_raw_formats if is_raw(r.path)
                   else keep_all_formats and not main_has_photo)
         (kept if unique else offered).append(r)
     return offered, kept
+
+
+def compare_roles(main_folder: Path, check_folder: Path) -> Callable:
+    """Return ``path -> (in main, in check)`` for one Compare Scan.
+
+    When one folder contains the other, a file in the inner one belongs to the
+    inner folder only.
+    """
+    main_res = Path(main_folder).resolve()
+    check_res = Path(check_folder).resolve()
+    # Resolve the overlap once per scan rather than per file.
+    check_inside_main = _in_folder(check_res, main_res) and check_res != main_res
+    main_inside_check = _in_folder(main_res, check_res) and check_res != main_res
+
+    def roles(path: Path) -> "tuple[bool, bool]":
+        in_main = _in_folder(path, main_res)
+        in_check = _in_folder(path, check_res)
+        if in_main and in_check:
+            # Overlap: award the file to the deeper (more specific) folder.
+            if check_inside_main:
+                in_main = False
+            elif main_inside_check:
+                in_check = False
+        return in_main, in_check
+    return roles
 
 
 def reclassify_compare_groups(groups: list, main_folder: Path,
@@ -122,30 +148,14 @@ def reclassify_compare_groups(groups: list, main_folder: Path,
 
     Either way no file can be an original and a trash candidate at once.
     """
-    main_res = Path(main_folder).resolve()
-    check_res = Path(check_folder).resolve()
-
-    # Resolve the overlap once per call rather than per member.
-    check_inside_main = _in_folder(check_res, main_res) and check_res != main_res
-    main_inside_check = _in_folder(main_res, check_res) and check_res != main_res
-
-    def _roles(record) -> "tuple[bool, bool]":
-        in_main = _in_folder(record.path, main_res)
-        in_check = _in_folder(record.path, check_res)
-        if in_main and in_check:
-            # Overlap: award the file to the deeper (more specific) folder.
-            if check_inside_main:
-                in_main = False
-            elif main_inside_check:
-                in_check = False
-        return in_main, in_check
+    roles_of = compare_roles(main_folder, check_folder)
 
     cross_groups: list = []
     within_check_groups: list = []
 
     for g in groups:
         members = list(g.originals) + list(g.previews)
-        roles = [(r, *_roles(r)) for r in members]
+        roles = [(r, *roles_of(r.path)) for r in members]
         from_main = [r for r, in_m, _ in roles if in_m]
         from_check = [r for r, _, in_c in roles if in_c]
 
@@ -186,16 +196,35 @@ class VideoResult:
     note: str = ""      # what the user has to know; "" when all went well
 
 
+class _AnyFlag:
+    """Looks like a stop flag, set when any of *flags* is."""
+
+    def __init__(self, *flags: list) -> None:
+        self._flags = flags
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __getitem__(self, _index: int) -> bool:
+        return any(f[0] for f in self._flags)
+
+
 def find_video_groups(folders: "list[Path]", skip_paths: "set[Path]", settings: Any,
                       progress_cb: Optional[Callable] = None,
-                      stop_flag: Optional[list] = None) -> VideoResult:
+                      stop_flag: Optional[list] = None,
+                      pause_flag: Optional[list] = None) -> VideoResult:
     """Collect and compare the videos of all *folders* together.
 
     Never raises: photos were scanned already and their result must survive.
     What went wrong ends up in ``note``.  Both scan workers used to swallow
     every error here, so a scan in which no video was compared looked exactly
     like one without video duplicates.
+
+    Pause ends the step like Stop does; what was read so far is in the cache,
+    so the resumed scan gets through it quickly.
     """
+    if pause_flag is not None:
+        stop_flag = _AnyFlag(stop_flag or [False], pause_flag)
     import video_scan
     from library import get_library_or_none
     result = VideoResult(records=[[] for _ in folders])

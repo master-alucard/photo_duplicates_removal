@@ -194,6 +194,21 @@ def build_merge_plan(
             picks.add(str(_pick_original(img_members, main_folder, keep_strategy, records_by_path)))
         return picks
 
+    def _already_there(record, there: list, several: bool) -> bool:
+        """True when main holds, or is about to get, this very picture at about
+        the same size.
+        Only then may the source copy stay behind.  *several*: the scan kept
+        more than one file, so format and content have to agree as well."""
+        for m in there:
+            if m.width * m.height * 1.1 < record.width * record.height:
+                continue
+            if not several:
+                return True
+            if (m.path.suffix.lower() == record.path.suffix.lower()
+                    and int(m.phash - record.phash) <= 2):
+                return True
+        return False
+
     def _compute_target(src_path: Path, src_root: Path) -> tuple:
         if keep_subfolder:
             try:
@@ -260,6 +275,18 @@ def build_merge_plan(
         else:
             orig = _pick_original(all_member_paths, main_folder, keep_strategy, records_by_path)
             originals_set = {str(orig)}
+
+        # The scan may keep more than one file of a group: a CR2 and its DNG,
+        # or several shots of a burst.  None of them is a duplicate here.  And
+        # when main only has a smaller copy, the better one joins it.
+        kept = list(grp.originals or [])
+        main_members = [r for r in [*kept, *(grp.previews or [])]
+                        if _is_in_folder(r.path, main_folder)]
+        if len(kept) > 1 or main_members:
+            there = main_members + [r for r in [*kept, *(grp.previews or [])]
+                                    if str(r.path) in originals_set]
+            originals_set |= {str(r.path) for r in kept if not _already_there(
+                r, there, several=len(kept) > 1)}
 
         for member in source_members:
             src_root = _find_source_root(member, source_folders)
@@ -361,6 +388,7 @@ class MergeExecutor:
         self._progress_cb   = progress_cb
         self._move_sidecars = move_sidecars
         self._operations: list[dict] = []
+        self._log = None            # mover.OpsLog, opened with the first entry
         self._completed_ops: int = 0
 
     # ---- Public API --------------------------------------------------------
@@ -592,23 +620,17 @@ class MergeExecutor:
 
     def _flush_log(self, dest_root: Path) -> None:
         """Write operations_log.json; called after every successful file op."""
-        log_path = dest_root / "operations_log.json"
-        log = {
-            "version":    1,
-            "timestamp":  datetime.now().isoformat(),
-            "operations": self._operations,
-        }
+        from mover import OpsLog
         try:
-            log_path.write_text(
-                json.dumps(log, indent=2, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            if self._log is None:
+                self._log = OpsLog(dest_root, new_run=True)
+            self._log.write_all(self._operations)
         except Exception as _exc:
             # The operations log is the spec's resume-from-last-action source
             # of truth; a silent failure here would defeat drive-disconnect
             # safety on resume.  Make it visible.
             print(
-                f"[merger] failed to write operations log at {log_path}: {_exc}",
+                f"[merger] failed to write operations log in {dest_root}: {_exc}",
                 file=sys.stderr,
             )
 

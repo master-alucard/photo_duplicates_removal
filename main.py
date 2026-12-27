@@ -13,6 +13,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from typing import Callable
 
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, ttk
@@ -65,10 +66,11 @@ from scanner import collect_images, find_groups, scan_skip_paths
 from scan_request import ScanRequest
 from scan_pipeline import (collect_folder_records, compute_solo_originals,
                           folders_are_nested, inner_folder_of,
-                          find_video_groups, reclassify_compare_groups)
-from mover import move_groups, ops_log_path
+                          compare_roles, find_video_groups,
+                          reclassify_compare_groups)
+from mover import move_groups, ops_log_path, start_new_run, trash_files
 from reporter import generate_report
-from report_viewer import ReportViewer
+from report_viewer import ReportViewer, ticked_groups
 from about_tab import build_about_tab
 import false_positives
 from library_tab import build_library_tab
@@ -269,20 +271,6 @@ def _set_interactive_state(widget: tk.Widget, state: str) -> None:
             pass
     for child in widget.winfo_children():
         _set_interactive_state(child, state)
-
-
-def _unique_dest(folder: Path, name: str) -> Path:
-    """Return a non-colliding path inside folder for the given filename."""
-    p = folder / name
-    if not p.exists():
-        return p
-    stem, suffix = Path(name).stem, Path(name).suffix
-    i = 1
-    while True:
-        p = folder / f"{stem}_{i}{suffix}"
-        if not p.exists():
-            return p
-        i += 1
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -541,9 +529,32 @@ def _configure_material_style(style: ttk.Style) -> None:
 
 # ── app icon ─────────────────────────────────────────────────────────────────
 
+_NOTHING_TICKED = (
+    "There is nothing to move.\n\n"
+    "Either no group is ticked, or the ticked files were moved already. "
+    "Groups the scan was not sure about have to be ticked in the review first.")
+
+
 def _count_duplicates(groups: list) -> int:
     """Files that go to the trash on Accept & Move; unsure groups never do."""
     return sum(len(g.previews) for g in groups if not g.is_ambiguous)
+
+
+def _forget_destroyed_widgets(root: tk.Misc) -> None:
+    """Drop closed widgets from ttkbootstrap's list.
+
+    It tells every widget it ever saw about a theme change.  A drop-down of a
+    review that was closed raised an error there, and Night Mode was applied
+    to half of the window.
+    """
+    try:
+        from ttkbootstrap.publisher import Channel, Publisher
+        for channel in Channel:
+            for sub in Publisher.get_subscribers(channel):
+                if not root.tk.getboolean(root.tk.call("winfo", "exists", str(sub.name))):
+                    Publisher.unsubscribe(sub.name)
+    except Exception as exc:
+        print(f"[theme] {exc}", file=sys.stderr)
 
 
 def _kept_formats_text(n: int) -> str:
@@ -2364,7 +2375,7 @@ class App:
             _mat_disable(self._calib_apply_btn)
 
         self._calib_info_lbl = ttk.Label(calib_sec, textvariable=self._calib_info_var,
-                                         foreground=_M_SUCCESS if self.settings.calibrated_threshold > 0 else "#999",
+                                         foreground=_M_SUCCESS if self.settings.calibrated_threshold > 0 else _M_HINT5,
                                          font=("Segoe UI", 8, "bold"))
         self._calib_info_lbl.pack(anchor=tk.W, pady=(2, 2))
 
@@ -3051,6 +3062,7 @@ class App:
         # Freeze this scan's output folder so later edits to the field can't
         # redirect the accept/manual-trash moves (#159 class, compare scan).
         self._custom_last_scan_out = out
+        self._custom_scan_folders = (main, check)
         self._custom_stop_flag[0]  = False
         self._custom_pause_flag[0] = False
         self._custom_is_paused     = False
@@ -3190,6 +3202,7 @@ class App:
 
         try:
             out_path.mkdir(parents=True, exist_ok=True)
+            start_new_run(out_path)
             skip_paths = scan_skip_paths(out_path)
 
             main_records = []
@@ -3300,6 +3313,7 @@ class App:
                 stop_flag=self._custom_stop_flag,
                 pause_flag=self._custom_pause_flag,
                 resume_state=_compare_resume,
+                kept_formats_out=(kept_formats := []),
             )
 
             if self._custom_stop_flag[0]:
@@ -3334,8 +3348,14 @@ class App:
             if settings.include_videos and not self._custom_stop_flag[0]:
                 videos = find_video_groups(
                     [main_path, check_path], scan_skip_paths(out_path), settings,
-                    progress_cb=cb, stop_flag=self._custom_stop_flag)
+                    progress_cb=cb, stop_flag=self._custom_stop_flag,
+                    pause_flag=self._custom_pause_flag)
                 video_note = videos.note
+                if self._custom_pause_flag[0] and not self._custom_stop_flag[0]:
+                    _save_custom_pause("check_hashing", main_records, check_records)
+                    self.root.after(0, lambda: self._on_custom_done(
+                        "Compare Scan paused (videos).", success=False, paused=True))
+                    return
                 if not self._custom_stop_flag[0]:
                     _video_groups_raw = self._apply_remembered_nonduplicates(
                         videos.groups, settings)
@@ -3392,7 +3412,9 @@ class App:
                 f"{len(cross_groups)} cross-folder matches ({n_cross} dups from check folder)"
                 + (f",  {len(within_check_groups)} within-check groups ({n_inner} dups)" if n_inner else "")
                 + (f", {n_unsure} to check by hand" if n_unsure else "")
-                + "." + (f"  {video_note}" if video_note else "")
+                + "."
+                + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
+                + (f"  {video_note}" if video_note else "")
             )
             self.root.after(0, lambda: self._on_custom_done(
                 msg, success=True, dry_run=dry,
@@ -3656,6 +3678,7 @@ class App:
             settings=self.settings,
             on_close_cb=_on_close,
             selection_cache=self._custom_selection_cache,
+            protected=self._is_main_folder_file(),
             out_folder=out,
         )
         viewer.pack(fill=tk.BOTH, expand=True)
@@ -3664,13 +3687,30 @@ class App:
         if self._custom_report_path and self._custom_report_path.exists():
             webbrowser.open(self._custom_report_path.as_uri())
 
+    def _is_main_folder_file(self) -> "Callable[[Path], bool]":
+        """Test for files of the main folder of the Compare Scan on screen."""
+        main, check = getattr(self, "_custom_scan_folders", None) or (
+            self._custom_main_var.get().strip(), self._custom_check_var.get().strip())
+        if not main or not check:
+            return lambda _path: False
+        roles = compare_roles(Path(main), Path(check))
+        return lambda path: roles(path)[0]
+
     def _custom_accept_and_move(self) -> None:
         if not self._custom_groups:
             messagebox.showwarning("Accept & Move", "No groups to move.", parent=self.root)
             return
+        # The ticks and keep rules of the review count here too.
+        chosen = ticked_groups(self._custom_groups, self._custom_selection_cache,
+                               self._is_main_folder_file())
+        n_files = sum(len(g.previews) for g in chosen)
+        if not n_files:
+            messagebox.showinfo("Accept & Move", _NOTHING_TICKED, parent=self.root)
+            return
         if not messagebox.askyesno(
             "Accept & Move",
-            "Move duplicate files from the Check folder to trash?\n"
+            f"Move {n_files:,} duplicate file{'s' if n_files != 1 else ''} from the "
+            "Check folder to trash?\n"
             "Main folder files will NOT be touched.",
             parent=self.root,
         ):
@@ -3684,10 +3724,7 @@ class App:
 
         def _do() -> None:
             try:
-                moved_prev, err_count = move_groups(
-                    self._custom_groups, Path(out),
-                    dry_run=False,
-                )
+                moved_prev, err_count = move_groups(chosen, Path(out), dry_run=False)
                 report = generate_report(
                     self._custom_groups, Path(out),
                     Path(self._custom_main_var.get()),
@@ -4165,11 +4202,24 @@ class App:
             self.ratio_var.set(self.settings.calibrated_preview_ratio)
             self._on_setting_change()
 
+    def _keep_review_choices(self) -> None:
+        """Remember the ticks of a review that is about to be destroyed."""
+        for host, attr in (("_results_viewer_host", "_scan_selection_cache"),
+                           ("_custom_results_viewer_host", "_custom_selection_cache")):
+            frame = getattr(self, host, None)
+            for w in (frame.winfo_children() if frame is not None else ()):
+                if isinstance(w, ReportViewer):
+                    setattr(self, attr, w.export_selection_cache())
+
     def _on_dark_mode_toggle(self, *_) -> None:
         """Apply the new theme live by rebuilding the entire UI."""
         dark = self.dark_mode_var.get()
         self.settings.dark_mode = dark
         save_settings(self.settings, SETTINGS_PATH)
+
+        # An open review is torn down below; its ticks have to survive that.
+        self._keep_review_choices()
+        _forget_destroyed_widgets(self.root)
 
         # Switch ttkbootstrap theme + re-apply colour constants in every module
         self._ttkb_style.theme_use(_theme_mod.THEME_NAMES[dark])
@@ -5405,7 +5455,7 @@ class App:
                 _mat_enable(self._custom_last_calib_btn)
             self._calib_info_var.set(self._calib_info_text())
             try:
-                fg = _M_SUCCESS if self.settings.calibrated_threshold > 0 else "#999"
+                fg = _M_SUCCESS if self.settings.calibrated_threshold > 0 else _M_HINT5
                 self._calib_info_lbl.configure(foreground=fg)
             except Exception:
                 pass
@@ -5669,6 +5719,8 @@ class App:
             return
 
         self._custom_groups = result["groups"]
+        if result.get("main_folder") and result.get("check_folder"):
+            self._custom_scan_folders = (result["main_folder"], result["check_folder"])
         self._custom_broken = result["broken_files"]
 
         n_groups = len(self._custom_groups)
@@ -5998,6 +6050,7 @@ class App:
 
         try:
             out.mkdir(parents=True, exist_ok=True)
+            start_new_run(out)
             skip_paths = scan_skip_paths(out)
 
             if resume_state and resume_state.phase == "comparing":
@@ -6069,7 +6122,14 @@ class App:
             if settings.include_videos:
                 videos = find_video_groups(
                     [src], skip_paths, settings,
-                    progress_cb=cb, stop_flag=self._stop_flag)
+                    progress_cb=cb, stop_flag=self._stop_flag,
+                    pause_flag=self._pause_flag)
+                if self._pause_flag[0] and not self._stop_flag[0]:
+                    self._save_pause_state(records, out, settings, compare_i=0,
+                                           union_parent=[])
+                    self.root.after(0, lambda: self._on_done(
+                        "Scan paused.", success=False, paused=True))
+                    return
                 _video_groups, _video_recs = videos.groups, videos.records[0]
                 video_note = videos.note
                 # Include video records in scan_records for stats
@@ -6125,19 +6185,13 @@ class App:
             # Move broken/unreadable files to trash/broken/
             broken = getattr(self, "_broken_files", [])
             if not settings.dry_run and broken:
-                broken_dir = out / "trash" / "broken"
-                broken_dir.mkdir(parents=True, exist_ok=True)
-                for bp in broken:
-                    try:
-                        bp = Path(bp) if not isinstance(bp, Path) else bp
-                        # "Could not be opened" is not proof of damage: a RAW of
-                        # a new camera, a HEIC without a codec, a locked file or
-                        # a huge panorama are fine and stay where they are.
-                        if is_confirmed_damaged(bp):
-                            import shutil as _sh
-                            _sh.move(str(bp), str(_unique_dest(broken_dir, bp.name)))
-                    except Exception:
-                        pass
+                # "Could not be opened" is not proof of damage: a RAW of a new
+                # camera, a HEIC without a codec, a locked file or a huge
+                # panorama are fine and stay where they are.
+                damaged = [p for p in map(Path, broken) if is_confirmed_damaged(p)]
+                if damaged:
+                    # Logged like every other move, so Revert All brings them back.
+                    trash_files(damaged, out / "trash" / "broken", log_folder=out)
 
             cb("Generating report…", 0, 1, "Report")
             report = generate_report(groups, out, src,
@@ -6438,11 +6492,11 @@ class App:
             error_handler.show_warning(self.root, "Nothing to Move",
                 "No duplicate groups found. Run a scan first.")
             return
-        n_dups = _count_duplicates(self.scan_groups)
+        # The ticks and keep rules of the review count here too.
+        chosen = ticked_groups(self.scan_groups, self._scan_selection_cache)
+        n_dups = sum(len(g.previews) for g in chosen)
         if n_dups == 0:
-            error_handler.show_info(self.root, "Nothing to Move",
-                "All groups are flagged for manual review (ambiguous).\n"
-                "No files to move automatically.")
+            error_handler.show_info(self.root, "Nothing to Move", _NOTHING_TICKED)
             return
         if not messagebox.askyesno(
             "Accept & Move",
@@ -6469,9 +6523,7 @@ class App:
 
         def _do_move() -> None:
             try:
-                moved_prev, err_count = move_groups(
-                    self.scan_groups, Path(out), dry_run=False
-                )
+                moved_prev, err_count = move_groups(chosen, Path(out), dry_run=False)
                 report = generate_report(
                     self.scan_groups, Path(out),
                     Path(self.settings.src_folder),

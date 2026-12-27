@@ -1,7 +1,10 @@
 """tests/test_raw_matching.py -- RAW files in a whole scan (collect + compare)."""
+import datetime
 import sys
 from pathlib import Path
 
+import imagehash
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -85,6 +88,59 @@ def test_one_shot_as_two_raw_formats(tmp_path, monkeypatch, keep_all, trashed):
         "a.DNG": {"preview": shot, "size": (1500, 1000)}}, {})
     _, groups = _scan(f, _settings(keep_all_formats=keep_all))
     assert sum(len(g.previews) for g in groups) == trashed
+
+
+class TestBursts:
+    """RAW files without a preview are developed, which leaves them as far from
+    their own JPEG as from the one of the next shot."""
+
+    @staticmethod
+    def _record(name: str, turned_bits: "set[int]", second: "int | None" = 0):
+        bits = np.random.default_rng(3).integers(0, 2, 64).astype(bool)
+        bits[list(turned_bits)] ^= True
+        h = imagehash.ImageHash(bits.reshape(8, 8))
+        return scanner.ImageRecord(
+            path=Path("X:/burst") / name, width=6000, height=4000, file_size=1000,
+            phash=h, dhash=h, mtime=1.0, brightness=120.0,
+            histogram=list(np.linspace(1, 3, 48) / 32),
+            hash_source=md.RAW_FALLBACK if name.endswith(".dng") else "",
+            exif_date=None if second is None else datetime.datetime(2026, 5, 1, 12, 0, second))
+
+    def _burst(self, names, **kw):
+        # JPEG one -- 8 bits -- RAW one -- 4 bits -- JPEG two -- 8 bits -- RAW two
+        first, second = names
+        return [self._record(f"{first}.jpg", set(), **kw),
+                self._record(f"{first}.dng", set(range(8)), **kw),
+                self._record(f"{second}.jpg", set(range(12)), **kw),
+                self._record(f"{second}.dng", set(range(4, 12)), **kw)]
+
+    @pytest.mark.parametrize("keep_all, trashed", [
+        (True, []), (False, ["one.jpg", "two.jpg"])])
+    def test_two_shots_in_one_second_stay_two_shots(self, keep_all, trashed):
+        groups, _ = scanner.find_groups(self._burst(["one", "two"]),
+                                        _settings(keep_all_formats=keep_all))
+        gone = sorted(n for g in groups if not g.is_ambiguous for n in _names(g.previews))
+        assert gone == trashed
+
+    def test_photo_whose_own_raw_is_missing_stays(self):
+        records = self._burst(["one", "two"])[:3]
+        groups, _ = scanner.find_groups(records, _settings(keep_all_formats=False))
+        gone = [n for g in groups if not g.is_ambiguous for n in _names(g.previews)]
+        assert gone == ["one.jpg"]
+
+    @pytest.mark.parametrize("a, b, together", [
+        (("x.dng", 1), ("y.jpg", 1), True), (("x.dng", 1), ("y.jpg", 2), False),
+        (("x.dng", None), ("x.jpg", 1), True), (("x.dng", None), ("y.jpg", 1), False),
+        (("IMG_0041.dng", 1), ("IMG_0042.jpg", 1), False),
+        (("IMG_0041.dng", 1), ("IMG_0041.jpg", 1), True)])
+    def test_signs_of_one_shot(self, a, b, together):
+        a, b = (self._record(name, set(), second) for name, second in (a, b))
+        assert scanner._shot_together(a, b) == together
+
+    def test_a_real_copy_in_a_burst_is_still_found(self):
+        records = [*self._burst(["one", "two"]), self._record("one copy.jpg", {0})]
+        groups, _ = scanner.find_groups(records, _settings())
+        assert [_names(g.previews) for g in groups] in ([["one copy.jpg"]], [["one.jpg"]])
 
 
 class TestEditedAfterTheRaw:

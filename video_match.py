@@ -40,6 +40,11 @@ colour shift           2.1 levels at most       (not changed)
 better when zoomed     0.015 at most            0.021 at least
 =====================  ======================  =========================
 
+Re-encoded copies agree at every single moment (0.53 at worst, 0.76 without one
+dark clip) and their sound tracks are equally long to 1 %.  A pair that agrees
+only in part is therefore never confirmed: it may be other footage under the
+same soundtrack, or a download that stopped half way.
+
 A verdict is ``SAME`` (offered as a duplicate), ``REVIEW`` (shown for a manual
 decision, never moved automatically) or ``DIFFERENT``.
 """
@@ -73,6 +78,9 @@ _AUDIO_DIFFERENT = 0.50
 _PICTURE_SAME = 0.88
 _PICTURE_SAME_SILENT = 0.90
 _PICTURE_EDITED = 0.60
+_PICTURE_LOW = 0.80             # 20th percentile over the compared moments
+_PICTURE_WORST = 0.45           # below this one moment shows something else
+_AUDIO_COVERAGE = 0.80          # shorter sound track / longer one
 _PICTURE_HOPELESS = 0.35
 _MOVE_SAME = 0.60
 _MOVE_DIFFERENT = 0.30
@@ -85,6 +93,10 @@ _ZOOMS = (0.02, 0.04, 0.06, 0.10, 0.14)     # cut off on each side
 REASON_EDITED = ("Same recording, but the picture was changed "
                  "(cropped, stabilised or recoloured).")
 REASON_MUTED = "Same picture, but one copy has no sound."
+REASON_PART = ("The sound is the same, but part of the video shows a "
+               "different picture.")
+REASON_DAMAGED = ("One of these files looks damaged or cut short. Check that "
+                  "the one you keep plays to the end.")
 REASON_SOUND = "The picture matches, but the sound is not quite the same."
 REASON_STILL = ("The picture barely moves and there is no sound to compare, "
                 "so these could be two different recordings.")
@@ -115,6 +127,10 @@ class VideoInfo:
     file_mtime: float = 0.0
     # Moment in seconds -> uint8 (48, 32), see FRAME_ROWS.
     frames: "dict[float, np.ndarray]" = field(default_factory=dict)
+    # Found out while comparing, never cached: the file ends too early, and
+    # "another copy reads better than this one".
+    cut_off: bool = False
+    suspect: bool = False
 
     @property
     def readable(self) -> bool:
@@ -184,31 +200,72 @@ def audio_similarity(a: VideoInfo, others: "Sequence[VideoInfo]") -> np.ndarray:
     out = np.full(len(others), np.nan, dtype=np.float32)
     if not a.usable_audio:
         return out
-    # Only curves that cover the same stretch of time can be stacked together.
-    by_start: "dict[float, list[int]]" = {}
+    # Only curves that share the same stretch of time can be stacked together.
+    # Each pair is judged on its own overlap: a third video with a short sound
+    # track must not shorten what the others are compared on.
+    stacks: "dict[tuple[float, int], list[int]]" = {}
     for i, o in enumerate(others):
-        if o.usable_audio:
-            by_start.setdefault(o.audio_start, []).append(i)
-    for start, idx in by_start.items():
-        begin = max(a.audio_start, start)
-        ca = a.audio[round((begin - a.audio_start) / AUDIO_HOP_S):]
-        cut = round((begin - start) / AUDIO_HOP_S)
-        n = min([len(ca)] + [len(others[i].audio) - cut for i in idx])
-        if n < _AUDIO_MIN_VALUES:
+        if not o.usable_audio:
             continue
-        A = ca[:n].astype(np.float32)
-        B = np.stack([others[i].audio[cut:cut + n] for i in idx]).astype(np.float32)
-        best = np.full(len(idx), -1.0, dtype=np.float32)
-        shifts = min(AUDIO_MAX_SHIFT, n - _AUDIO_MIN_VALUES)
-        for lag in range(-shifts, shifts + 1):
-            x = A[max(0, lag):n + min(0, lag)]
-            y = B[:, max(0, -lag):n - max(0, lag)]
-            x = x - x.mean(0)
-            y = y - y.mean(1, keepdims=True)
-            norm = np.sqrt((x * x).sum() * (y * y).sum((1, 2))) + 1e-6
-            best = np.maximum(best, np.einsum("ij,kij->k", x, y) / norm)
-        out[idx] = best
+        skip_a, skip_o = _audio_skips(a, o)
+        n = min(len(a.audio) - skip_a, len(o.audio) - skip_o)
+        if n >= 100:
+            n -= n % 20         # whole seconds, so that few stacks are needed
+        if n >= _AUDIO_MIN_VALUES:
+            stacks.setdefault((o.audio_start, n), []).append(i)
+    for (_start, n), idx in stacks.items():
+        skip_a, skip_o = _audio_skips(a, others[idx[0]])
+        out[idx] = _best_correlation(
+            a.audio[skip_a:skip_a + n].astype(np.float32),
+            np.stack([others[i].audio[skip_o:skip_o + n] for i in idx]).astype(np.float32))
     return out
+
+
+def _audio_skips(a: VideoInfo, b: VideoInfo) -> "tuple[int, int]":
+    """Values to skip on each side so that both curves start together."""
+    begin = max(a.audio_start, b.audio_start)
+    return (round((begin - a.audio_start) / AUDIO_HOP_S),
+            round((begin - b.audio_start) / AUDIO_HOP_S))
+
+
+def _best_correlation(A: np.ndarray, B: np.ndarray) -> np.ndarray:
+    """Highest correlation of A (n, bands) with each B (k, n, bands) over all
+    small time shifts.  One matrix product for all shifts: comparing every pair
+    of a few hundred videos one shift at a time took minutes."""
+    k, n, bands = B.shape
+    B = B - B.mean(1, keepdims=True)
+    reach = min(AUDIO_MAX_SHIFT, n - _AUDIO_MIN_VALUES)
+    lags = range(-reach, reach + 1)
+    X = np.zeros((n, bands, len(lags)), dtype=np.float32)
+    for c, lag in enumerate(lags):
+        x = A[max(0, lag):n + min(0, lag)]
+        X[max(0, -lag):n - max(0, lag), :, c] = x - x.mean(0)
+    products = B.reshape(k, -1) @ X.reshape(n * bands, -1)
+
+    # Spread of B inside each shifted window: the whole minus the cut-off ends.
+    def running(part: np.ndarray) -> np.ndarray:
+        return np.concatenate([np.zeros((k, 1, bands), np.float32),
+                               np.cumsum(part, 1)], 1)
+    head, tail = B[:, :reach], B[:, n - reach:][:, ::-1]
+    head1, tail1 = running(head), running(tail)
+    head2, tail2 = running(head * head), running(tail * tail)
+    whole1, whole2 = B.sum(1), (B * B).sum(1)
+    best = np.full(k, -1.0, dtype=np.float32)
+    for c, lag in enumerate(lags):
+        h, t = max(0, -lag), max(0, lag)
+        s1 = whole1 - head1[:, h] - tail1[:, t]
+        s2 = whole2 - head2[:, h] - tail2[:, t]
+        spread = np.maximum((s2 - s1 * s1 / (n - h - t)).sum(1), 0.0)
+        norm = np.sqrt(float((X[..., c] ** 2).sum()) * spread) + 1e-6
+        best = np.maximum(best, products[:, c] / norm)
+    return best
+
+
+def audio_coverage(a: VideoInfo, b: VideoInfo) -> float:
+    """How long the shorter sound track is compared with the longer (0 - 1)."""
+    skip_a, skip_b = _audio_skips(a, b)
+    la, lb = len(a.audio) - skip_a, len(b.audio) - skip_b
+    return max(0, min(la, lb)) / max(la, lb, 1)
 
 
 # ── picture ───────────────────────────────────────────────────────────────────
@@ -249,6 +306,9 @@ class PictureMatch:
     blank: int = 0              # moments where neither had
     median: float = 0.0
     low: float = 0.0            # 20th percentile
+    worst: float = 1.0          # the moment that agrees least
+    missing_a: int = 0          # moments only the other file could deliver
+    missing_b: int = 0
     movement: Optional[float] = None    # None = nothing moves
     edited: bool = False        # recoloured, brightened or cropped
 
@@ -293,9 +353,12 @@ def _looks_edited(pairs: "list[tuple[np.ndarray, np.ndarray]]",
 def compare_pictures(a: VideoInfo, b: VideoInfo, times: "Sequence[float]",
                      look_for_edits: bool = False) -> PictureMatch:
     scores, seq_a, seq_b, pairs, blank = [], [], [], [], 0
+    missing_a = missing_b = 0
     for t in times:
         fa, fb = a.frames.get(t), b.frames.get(t)
         if fa is None or fb is None:
+            missing_a += fa is None and fb is not None
+            missing_b += fb is None and fa is not None
             continue
         na, nb = _normalised(fa), _normalised(fb)
         if na is None and nb is None:
@@ -308,11 +371,13 @@ def compare_pictures(a: VideoInfo, b: VideoInfo, times: "Sequence[float]",
         seq_a.append(na)
         seq_b.append(nb)
         pairs.append((fa, fb))
-    result = PictureMatch(samples=len(scores), blank=blank)
+    result = PictureMatch(samples=len(scores), blank=blank,
+                          missing_a=missing_a, missing_b=missing_b)
     if not scores:
         return result
     result.median = float(np.median(scores))
     result.low = float(np.percentile(scores, 20))
+    result.worst = float(min(scores))
     if len(seq_a) >= 3:
         A, B = np.stack(seq_a), np.stack(seq_b)
         dA, dB = A - A.mean(0), B - B.mean(0)
@@ -325,7 +390,67 @@ def compare_pictures(a: VideoInfo, b: VideoInfo, times: "Sequence[float]",
     return result
 
 
+def quick_scores(a: VideoInfo, others: "Sequence[VideoInfo]",
+                 times: "Sequence[float]",
+                 cache: "dict[tuple[int, float], object]") -> np.ndarray:
+    """Median picture agreement of *a* with each of *others* (NaN = no picture
+    to compare).  Same result as ``compare_pictures(...).median``, for many
+    videos at once.  *cache* keeps the prepared frames between calls."""
+    size = FRAME_SIDE * FRAME_SIDE
+
+    def prepared(v: VideoInfo, t: float):
+        key = (id(v), t)
+        if key not in cache:
+            frame = v.frames.get(t)
+            if frame is None:
+                cache[key] = None               # could not be read
+            else:
+                f = _normalised(frame)
+                cache[key] = False if f is None else f.ravel() / size   # False = blank
+        return cache[key]
+
+    rows = []
+    for t in times:
+        mine = prepared(a, t)
+        if mine is None:
+            continue
+        theirs = [prepared(o, t) for o in others]
+        score = np.full(len(others), np.nan, dtype=np.float32)
+        there = [i for i, f in enumerate(theirs) if f is not None and f is not False]
+        blank = [i for i, f in enumerate(theirs) if f is False]
+        if mine is False:
+            score[there] = 0.0                  # content against nothing
+        else:
+            score[blank] = 0.0
+            if there:
+                score[there] = np.stack([theirs[i] for i in there]) @ (mine * size)
+        rows.append(score)
+    if not rows:
+        return np.full(len(others), np.nan, dtype=np.float32)
+    table = np.stack(rows)
+    out = np.full(len(others), np.nan, dtype=np.float32)
+    known = ~np.isnan(table).all(0)
+    if known.any():
+        out[known] = np.nanmedian(table[:, known], axis=0)
+    return out
+
+
 # ── verdict ───────────────────────────────────────────────────────────────────
+
+def weaker_side(a: VideoInfo, b: VideoInfo, picture: PictureMatch) -> int:
+    """Which file reads worse than its counterpart: -1 (a), 1 (b) or 0.
+
+    A download that stopped half way still announces its full length and
+    matches perfectly up to that point.
+    """
+    if a.cut_off != b.cut_off:
+        return -1 if a.cut_off else 1
+    if picture.missing_a != picture.missing_b:
+        return -1 if picture.missing_a > picture.missing_b else 1
+    if a.usable_audio and b.usable_audio and audio_coverage(a, b) < _AUDIO_COVERAGE:
+        return -1 if len(a.audio) < len(b.audio) else 1
+    return 0
+
 
 def judge(a: VideoInfo, b: VideoInfo, sound: float,
           picture: PictureMatch) -> "tuple[str, str]":
@@ -333,6 +458,14 @@ def judge(a: VideoInfo, b: VideoInfo, sound: float,
 
     *sound* is NaN when at least one side has no usable sound.
     """
+    verdict, reason = _judge_contents(a, b, sound, picture)
+    if verdict == SAME and weaker_side(a, b, picture):
+        return REVIEW, REASON_DAMAGED
+    return verdict, reason
+
+
+def _judge_contents(a: VideoInfo, b: VideoInfo, sound: float,
+                    picture: PictureMatch) -> "tuple[str, str]":
     shorter = min(a.duration or 0.0, b.duration or 0.0)
     gap = abs((a.duration or 0.0) - (b.duration or 0.0))
     p = picture
@@ -352,6 +485,8 @@ def judge(a: VideoInfo, b: VideoInfo, sound: float,
 
     if known_sound:
         if sound >= _AUDIO_SAME and p.median >= _PICTURE_SAME and not moves_differently:
+            if p.low < _PICTURE_LOW or p.worst < _PICTURE_WORST:
+                return REVIEW, REASON_PART
             return (REVIEW, REASON_EDITED) if p.edited else (SAME, "")
         if (sound >= _AUDIO_STRONG and p.median >= _PICTURE_EDITED
                 and shorter >= 3 and gap <= 0.35):
@@ -362,7 +497,7 @@ def judge(a: VideoInfo, b: VideoInfo, sound: float,
         return DIFFERENT, ""
 
     # No sound to compare: the picture has to prove it alone.
-    if p.median < _PICTURE_SAME_SILENT or p.low < 0.80 or moves_differently:
+    if p.median < _PICTURE_SAME_SILENT or p.low < _PICTURE_LOW or moves_differently:
         return DIFFERENT, ""
     if p.movement is None:
         if gap <= 0.35 and p.median >= 0.97:
@@ -370,8 +505,10 @@ def judge(a: VideoInfo, b: VideoInfo, sound: float,
         return DIFFERENT, ""
     if p.movement < _MOVE_SAME:
         return DIFFERENT, ""
-    if a.usable_audio != b.usable_audio and a.has_audio != b.has_audio:
-        return REVIEW, REASON_MUTED
+    if a.usable_audio != b.usable_audio:
+        return REVIEW, REASON_MUTED     # no track, or a track without any sound
+    if p.worst < _PICTURE_WORST:
+        return REVIEW, REASON_EDITED
     return (REVIEW, REASON_EDITED) if p.edited else (SAME, "")
 
 

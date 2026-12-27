@@ -160,10 +160,9 @@ class TestRevertSkipsOsTrashEntries:
         """A log holding both kinds must restore the folder move and skip the
         recycle-bin entry without reporting an error.
 
-        The log is built directly rather than by two trash_files() calls,
-        because _write_ops_log OVERWRITES rather than appends (its caller's
-        docstring says otherwise -- see the note in the commit). Constructing
-        the fixture keeps this test about revert's logic, which is what changed.
+        The log is built directly rather than by two trash_files() calls, to
+        keep this test about revert's logic; tests/test_undo_log.py covers how
+        the log grows.
         """
         from mover import ops_log_path, revert_operations
 

@@ -197,8 +197,9 @@ def register_ttk_styles(*names: str) -> None:
     from ttkbootstrap import Style
     style = Style.get_instance()
     if style is not None and style.theme is not None:
-        for name in names:
-            style._register_ttkstyle(name)
+        register = getattr(style, "_register_ttkstyle", None)   # private there
+        for name in names if register else ():
+            register(name)
 
 
 def adapt_ttkbootstrap() -> None:

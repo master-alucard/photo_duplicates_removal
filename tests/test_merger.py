@@ -33,6 +33,7 @@ from merger import (
 )
 from library import FileRecord, Library
 from config import Settings
+from scanner import DuplicateGroup
 
 
 # ---------------------------------------------------------------------------
@@ -65,6 +66,7 @@ class _FakeRecord:
     def __init__(self, path: Path, width: int = 100, height: int = 100,
                  mtime: float = 1_700_000_000.0, file_size: int = 5000):
         self.path = path
+        self.phash = 0          # every stub shows the same picture
         self.width = width
         self.height = height
         self.mtime = mtime
@@ -1223,6 +1225,43 @@ class TestExecutorLibraryIntegration:
 if __name__ == "__main__":
     import pytest as _pytest
     _pytest.main([__file__, "-v"])
+
+
+def _kept_and_left(tmp_path, group, mode="destructive"):
+    records = [*group.originals, *group.previews]
+    plan = build_merge_plan(records, [group], tmp_path / "main", [tmp_path / "src"],
+                            mode, False, "pixels")
+    return ({op.src.name for op in plan.ops if op.role == "original"},
+            {op.src.name for op in plan.ops if op.role == "duplicate"})
+
+
+def _group_of(originals, previews):
+    return DuplicateGroup(originals=originals, previews=previews, is_series=False,
+                          is_ambiguous=False, group_id="g1")
+
+
+def test_every_file_the_scan_kept_goes_to_main(tmp_path):
+    """A CR2 and the DNG made from it are both masters; the DNG was trashed."""
+    src = tmp_path / "src"
+    group = _group_of([_FakeRecord(src / "a.CR2"), _FakeRecord(src / "a.DNG")],
+                      [_FakeRecord(src / "copy.CR2")])
+    assert _kept_and_left(tmp_path, group) == ({"a.CR2", "a.DNG"}, {"copy.CR2"})
+
+
+def test_a_format_main_has_already_is_not_added_again(tmp_path):
+    src = tmp_path / "src"
+    group = _group_of([_FakeRecord(src / "a.CR2"), _FakeRecord(src / "a.DNG")],
+                      [_FakeRecord(tmp_path / "main" / "a.CR2")])
+    assert _kept_and_left(tmp_path, group) == ({"a.DNG"}, {"a.CR2"})
+
+
+@pytest.mark.parametrize("width, joins_main", [(100, False), (400, True)])
+def test_a_larger_copy_joins_the_small_one_in_main(tmp_path, width, joins_main):
+    """Main has the messenger copy, the source has the original."""
+    group = _group_of([_FakeRecord(tmp_path / "src" / "full.mp4", width=width)],
+                      [_FakeRecord(tmp_path / "main" / "small.mp4")])
+    kept, left = _kept_and_left(tmp_path, group)
+    assert (kept == {"full.mp4"}) == joins_main and (left == {"full.mp4"}) != joins_main
 
 
 def test_groups_that_need_a_decision_are_merged_like_unique_files(tmp_path):

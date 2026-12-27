@@ -49,6 +49,25 @@ class TestJudgeWithSound:
     def test_worst_measured_copies_still_match(self, sound, median, movement):
         assert _judge(sound, _pic(median, movement=movement)) == SAME
 
+    @pytest.mark.parametrize("low, worst", [(0.3, 0.1), (0.98, 0.2)],
+                             ids=["half replaced", "one scene replaced"])
+    def test_same_soundtrack_partly_other_footage(self, low, worst):
+        picture = _pic(0.99, low=low)
+        picture.worst = worst
+        assert vm.judge(_info(), _info(), 0.99, picture) == (REVIEW, vm.REASON_PART)
+
+    @pytest.mark.parametrize("sign", ["ends too early", "moment missing", "sound stops"])
+    def test_damaged_copy_goes_to_review(self, sign):
+        good, bad, picture = _info(), _info(), _pic(0.99)
+        if sign == "ends too early":
+            bad.cut_off = True
+        elif sign == "moment missing":
+            picture.missing_b = 1
+        else:
+            bad.audio = bad.audio[:100]
+        assert vm.judge(good, bad, 0.99, picture) == (REVIEW, vm.REASON_DAMAGED)
+        assert vm.weaker_side(good, bad, picture) == 1
+
     def test_other_sound_means_other_video(self):
         assert _judge(0.45, _pic(0.99)) == DIFFERENT
 
@@ -103,6 +122,12 @@ class TestJudgeWithoutSound:
 
     def test_muted_copy_goes_to_review(self):
         verdict, reason = self._j(_pic(0.98, movement=0.95), a=_info(audio=True))
+        assert (verdict, reason) == (REVIEW, vm.REASON_MUTED)
+
+    def test_a_silent_sound_track_counts_as_muted(self):
+        silent = _info(audio=False)
+        silent.has_audio = True
+        verdict, reason = vm.judge(_info(), silent, NAN, _pic(0.98, movement=0.95))
         assert (verdict, reason) == (REVIEW, vm.REASON_MUTED)
 
     def test_too_few_frames(self):
@@ -163,6 +188,25 @@ class TestComparePictures:
         frames = {t: still for t in self.TIMES}
         got = vm.compare_pictures(_info(frames=frames), _info(frames=frames), self.TIMES)
         assert got.movement is None
+
+
+def test_quick_scores_equal_the_full_comparison():
+    times = [1.0, 2.0]
+    rng = np.random.default_rng(5)
+
+    def video(*frames):
+        return VideoInfo(duration=9, frames={t: f for t, f in zip(times, frames) if f is not None})
+    full = lambda: rng.integers(0, 255, (48, 32)).astype(np.uint8)
+    blank = np.full((48, 32), 16, np.uint8)
+    f = [full() for _ in range(4)]
+    videos = [video(f[0], f[1]), video(f[0], f[2]), video(blank, f[1]), video(None, f[3]),
+              video(blank, blank), video(None, None)]
+    for a in videos:
+        quick = vm.quick_scores(a, videos, times, {})
+        for b, score in zip(videos, quick):
+            slow = vm.compare_pictures(a, b, times)
+            assert (np.isnan(score) if not slow.samples
+                    else score == pytest.approx(slow.median, abs=1e-4))
 
 
 class TestEdits:
@@ -248,6 +292,14 @@ class TestSound:
         s = _sound(4, knots=9)
         moved = np.concatenate([np.zeros(shift_ms * 4, np.int16), s])
         assert vm.audio_similarity(self._with(s), [self._with(moved)])[0] > 0.85
+
+    def test_a_short_third_video_does_not_change_the_answer(self):
+        """All curves used to be cut to the shortest one in the row."""
+        chime = _sound(9, 1.2)
+        a, b = (self._with(np.concatenate([chime, _sound(seed)])) for seed in (1, 2))
+        alone = vm.audio_similarity(a, [b])[0]
+        got = vm.audio_similarity(a, [b, self._with(chime)])
+        assert got[0] == alone < 0.5 and got[1] > 0.95
 
     def test_silence_and_hum_are_not_evidence(self):
         assert vm.loudness_curve(np.zeros(80000, np.int16)) is None

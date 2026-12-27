@@ -460,6 +460,10 @@ class TestReclassifyKeepsWhatIsUnique:
         cross = self._run(tmp_path, ["a.nef"], ["a.jpg"], keep_all)
         assert sum(len(g.previews) for g in cross) == offered
 
+    def test_another_raw_format_is_not_offered(self, tmp_path):
+        """Main has the CR2, Check the DNG made from it."""
+        assert self._run(tmp_path, ["a.cr2"], ["a.dng"]) == []
+
     def test_better_copy_in_check_needs_a_decision(self, tmp_path):
         [g] = self._run(tmp_path, ["a.jpg"], ["b.jpg"], sizes={"b.jpg": (200, 200)})
         assert g.is_ambiguous and "higher resolution" in g.ambiguous_reason
@@ -538,6 +542,12 @@ class TestFindVideoGroups:
         monkeypatch.setattr(video_scan, "find_video_duplicates", _boom)
         got = find_video_groups([self._clips(tmp_path / "a", "1.mp4")], set(), _settings())
         assert got.groups == [] and "disk gone" in got.note
+
+    def test_pause_ends_the_step_like_stop(self, tmp_path, fake):
+        from scan_pipeline import find_video_groups
+        a = self._clips(tmp_path / "a", "1.mp4")
+        assert find_video_groups([a], set(), _settings(), stop_flag=[False],
+                                 pause_flag=[True]).groups == []
 
     def test_stop(self, tmp_path, fake):
         from scan_pipeline import find_video_groups

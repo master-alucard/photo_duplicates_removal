@@ -26,6 +26,7 @@ import sys
 import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -174,6 +175,40 @@ def read_frame(path: Path, moment: float) -> Optional[np.ndarray]:
     if len(result.stdout) < size:
         return None
     return np.frombuffer(result.stdout[:size], np.uint8).reshape(vm.FRAME_ROWS, n)
+
+
+_MP4_FAMILY = {".mp4", ".mov", ".m4v", ".3gp", ".3g2"}
+
+
+def looks_cut_off(path: Path) -> bool:
+    """True when an MP4 / MOV file ends before the data its header announces.
+
+    Reads a few bytes per section, no decoding.  Only the picture data and the
+    index count: some phones add their own notes at the end of the file, and
+    those are not always well formed.
+    """
+    if path.suffix.lower() not in _MP4_FAMILY:
+        return False
+    try:
+        total = path.stat().st_size
+        with open(path, "rb") as fh:
+            pos = 0
+            for _ in range(10_000):
+                fh.seek(pos)
+                head = fh.read(16)
+                if len(head) < 8:
+                    return False
+                size, kind = int.from_bytes(head[:4], "big"), head[4:8]
+                if size == 1 and len(head) == 16:
+                    size = int.from_bytes(head[8:], "big")
+                if size < 8:
+                    return False                # 0 = "until the end of the file"
+                if pos + size > total:
+                    return kind in (b"mdat", b"moov", b"moof")
+                pos += size
+    except OSError:
+        pass
+    return False
 
 
 def video_thumbnail(path: Path, max_px: int = 480):
@@ -368,7 +403,7 @@ def collect_videos(
 def _quality_key(settings, same_codec: bool) -> Callable:
     """Sort key that puts the copy worth keeping first."""
     if getattr(settings, "keep_strategy", "pixels") == "oldest":
-        return lambda r: (r.mtime, -r.file_size)
+        return lambda r: (_suspect(r), r.mtime, -r.file_size)
 
     def key(r):
         v = r.video or vm.VideoInfo()
@@ -376,9 +411,15 @@ def _quality_key(settings, same_codec: bool) -> Callable:
         # not (a converted H.264 copy is often larger than the HEVC original),
         # so there the older file goes first.
         tail = (-r.file_size, r.mtime) if same_codec else (r.mtime, -r.file_size)
-        return (-r.width * r.height, not v.has_audio, -round(v.fps / 5),
+        # usable_audio: a silent sound track is worth no more than none.
+        return (v.suspect, -r.width * r.height, not v.usable_audio,
+                not v.has_audio, -round(v.fps / 5),
                 not v.created, *tail)
     return key
+
+
+def _suspect(r) -> bool:
+    return bool(r.video is not None and r.video.suspect)
 
 
 def _ranked(members: list, settings) -> list:
@@ -444,8 +485,16 @@ def _judge_pairs(records: list, pairs: "list[tuple[int, list[int]]]",
     if _stopped(stop):
         return {}
 
+    def step(what: str, done: int, total: int) -> bool:
+        """Report progress; False when the user pressed Stop."""
+        if reader.progress_cb and total > 50 and done % 25 == 0:
+            reader.progress_cb(f"{what} {done}/{total}", done, total, "Videos")
+        return not _stopped(stop)
+
     alive: "list[tuple[int, int, float]]" = []
-    for i, near in pairs:
+    for n, (i, near) in enumerate(pairs):
+        if not step("Matching sound", n, len(pairs)):
+            return {}
         for j, s in zip(near, vm.audio_similarity(infos[i], [infos[j] for j in near])):
             if math.isnan(s) or s >= vm._AUDIO_DIFFERENT:
                 alive.append((i, j, float(s)))
@@ -460,26 +509,44 @@ def _judge_pairs(records: list, pairs: "list[tuple[int, list[int]]]",
         return {}
 
     likely, times = [], {}
-    for i, j, s in alive:
-        quick = vm.compare_pictures(infos[i], infos[j], vm.quick_times(shorter(i, j)))
-        if quick.samples and quick.median < vm._PICTURE_HOPELESS:
-            continue
-        moments = vm.frame_times(shorter(i, j))
-        if s >= vm._AUDIO_STRONG and len(moments) > 8:
-            moments = moments[::2]              # the sound already vouches
-        likely.append((i, j, s))
-        times[i, j] = moments
+    prepared: dict = {}
+    by_first = [(i, list(group)) for i, group in groupby(alive, key=lambda p: p[0])]
+    for n, (i, group) in enumerate(by_first):
+        if not step("Matching pictures", n, len(by_first)):
+            return {}
+        # candidate_pairs() puts the shortest video first, so one set of
+        # moments serves the whole row.
+        quick = vm.quick_scores(infos[i], [infos[j] for _i, j, _s in group],
+                                vm.quick_times(infos[i].duration), prepared)
+        for (_i, j, s), score in zip(group, quick):
+            if score < vm._PICTURE_HOPELESS:    # False for NaN: nothing known
+                continue
+            moments = vm.frame_times(shorter(i, j))
+            if s >= vm._AUDIO_STRONG and len(moments) > 8:
+                moments = moments[::2]          # the sound already vouches
+            likely.append((i, j, s))
+            times[i, j] = moments
+    prepared.clear()
     reader.frames({(x, t) for i, j, _s in likely for t in times[i, j] for x in (i, j)},
                   "Checking likely copies")
     if _stopped(stop):
         return {}
 
-    return {
-        (min(i, j), max(i, j)): vm.judge(
-            infos[i], infos[j], s,
-            vm.compare_pictures(infos[i], infos[j], times[i, j], look_for_edits=True))
-        for i, j, s in likely
-    }
+    for x in {x for i, j, _s in likely for x in (i, j)}:
+        infos[x].cut_off = looks_cut_off(records[x].path)
+    verdicts = {}
+    for n, (i, j, s) in enumerate(likely):
+        if not step("Judging likely copies", n, len(likely)):
+            return {}
+        picture = vm.compare_pictures(infos[i], infos[j], times[i, j],
+                                      look_for_edits=True)
+        verdict = vm.judge(infos[i], infos[j], s, picture)
+        verdicts[min(i, j), max(i, j)] = verdict
+        if verdict[0] != vm.DIFFERENT:
+            side = vm.weaker_side(infos[i], infos[j], picture)
+            if side:
+                infos[i if side < 0 else j].suspect = True
+    return verdicts
 
 
 def _save_new_details(records: list, changed: "set[int]", library) -> None:
@@ -588,6 +655,13 @@ def find_video_duplicates(
             if _stopped(stop_flag):
                 _save_new_details(video_records, reader.changed, library)
                 return []
+            for i in readable:      # exact copies share what was found out
+                known = video_records[i].video
+                for c in copies[i][1:]:
+                    if video_records[c].video is not None:
+                        video_records[c].video.audio = known.audio
+                        video_records[c].video.audio_start = known.audio_start
+                        video_records[c].video.suspect = known.suspect
             index = {i: n for n, i in enumerate(readable)}
             local = {tuple(sorted((index[i], index[j]))): v
                      for (i, j), v in verdicts.items()}
@@ -613,7 +687,11 @@ def find_video_duplicates(
                             settings)
             rest = _ranked([ranked[u][0] for u in unit_indices if len(ranked[u]) == 1],
                            settings)
-            review.append((first + rest, reason))
+            # Except a damaged or silent one: never suggest keeping that.
+            files = first + rest
+            sound = any(r.video.usable_audio for r in files)
+            files.sort(key=lambda r: (_suspect(r), sound and not r.video.usable_audio))
+            review.append((files, reason))
 
         # Neither file could be read, but format and size agree to the byte.
         broken: "dict[tuple, list]" = defaultdict(list)
