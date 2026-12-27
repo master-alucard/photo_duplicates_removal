@@ -89,6 +89,22 @@ def restore_splits(groups: list, cache: "Optional[dict]") -> None:
             groups[idx].previews = [members[p] for p in trash]
 
 
+def follow_restored(groups: list, solo: list,
+                    restored: "list[tuple[Path, Path, Path]]") -> None:
+    """Point the records at the files again after a revert.
+
+    *restored* is what mover.revert_operations() hands out: old place, place
+    in the trash, place now (another name when the old one was taken).
+    """
+    now_at = {}
+    for old, trash, now in restored:
+        now_at[trash] = now
+        if now != old:
+            now_at[old] = now
+    for rec in [r for g in groups for r in [*g.originals, *g.previews]] + list(solo):
+        rec.path = now_at.get(rec.path, rec.path)
+
+
 def _moved_away(path: Path) -> bool:
     """True when the file is gone but its folder is there.  With the folder
     missing too, a drive is probably not connected, and that has to be said."""
@@ -859,13 +875,13 @@ class ReportViewer(tk.Frame):
         self._numbers_lbl.pack(fill=tk.X)
         _bind_tooltip(self._numbers_lbl, self._numbers_text)
         _bind_tooltip(self._change_folder_btn,
-                      lambda: f"{self._numbers_text}\nTrash folder: {self._trash_folder()}")
+                      lambda: f"{self._numbers_text}\n{self._destination_text()}")
         self._trash_folder_lbl = _tklabel(
             info, bg=_RV_HEADER_BG, fg=_RV_HEADER_STATS,
             font=("Segoe UI", 8), anchor=tk.W, width=1)
         self._trash_folder_lbl.pack(fill=tk.X)
         self._trash_folder_lbl.bind("<Configure>", self._show_trash_folder)
-        _bind_tooltip(self._trash_folder_lbl, lambda: str(self._trash_folder()))
+        _bind_tooltip(self._trash_folder_lbl, self._destination_text)
         self._show_trash_folder()
 
         # ── Header separator line ─────────────────────────────────────────
@@ -1243,17 +1259,18 @@ class ReportViewer(tk.Frame):
         prev_col.grid(row=0, column=2, sticky="nsew")
 
         _dup_kind = "Videos" if _is_video_group else "Duplicates"
+        _goal = "Recycle Bin" if self._to_bin() else "trash/"
         if apply_state == "full":
-            prev_lbl_text = f"{_dup_kind} trashed ✓  →  trash/"
+            prev_lbl_text = f"{_dup_kind} trashed ✓  →  {_goal}"
             prev_lbl_fg   = _M_SUCCESS
         elif apply_state == "partial":
-            prev_lbl_text = f"{_dup_kind} — {n_trashed}/{n_checked} trashed  →  trash/"
+            prev_lbl_text = f"{_dup_kind} — {n_trashed}/{n_checked} trashed  →  {_goal}"
             prev_lbl_fg   = _M_WARNING
         elif _unsure:
-            prev_lbl_text = "Possible copies — tick the ones to move to trash/"
+            prev_lbl_text = f"Possible copies — tick the ones to move to {_goal}"
             prev_lbl_fg   = _M_UNSURE_FG
         else:
-            prev_lbl_text = f"{_dup_kind} to trash  →  trash/"
+            prev_lbl_text = f"{_dup_kind} to trash  →  {_goal}"
             prev_lbl_fg   = _M_ERROR
         _prev_lbl = tk.Label(
             prev_col, text=prev_lbl_text,
@@ -2177,6 +2194,23 @@ class ReportViewer(tk.Frame):
 
     # ── apply / revert ────────────────────────────────────────────────────────
 
+    def moved_files(self) -> "tuple[str, set[Path]]":
+        """(output folder, files moved to its trash from this screen)."""
+        return self._out_folder or "", self._revertable()
+
+    def _revertable(self) -> "set[Path]":
+        """Moved files the app can bring back; not those in the Recycle Bin."""
+        return self._trashed_paths & set(self._trash_where)
+
+    def _to_bin(self) -> bool:
+        """True when files go to the Windows Recycle Bin."""
+        from mover import os_trash_available
+        return bool(getattr(self._settings, "use_os_trash", False)) and os_trash_available()
+
+    def _destination_text(self) -> str:
+        return ("Files go to the Windows Recycle Bin" if self._to_bin()
+                else f"Trash folder: {self._trash_folder()}")
+
     def _show_trash_folder(self, event: "tk.Event | None" = None) -> None:
         """Write the destination into the header, shortened to what fits."""
         lbl = self._trash_folder_lbl
@@ -2185,7 +2219,7 @@ class ReportViewer(tk.Frame):
         # them; "T...ash" helps nobody.  Change Folder has both as its tooltip.
         room = width >= 120 or width <= 1       # 1: not laid out yet
         lbl.configure(text=_fit_text(
-            lbl, f"Trash folder: {self._trash_folder()}", width - 4) if room else "")
+            lbl, self._destination_text(), width - 4) if room else "")
         self._numbers_lbl.configure(text=_fit_text(
             self._numbers_lbl, self._numbers_text, width - 4) if room else "")
 
@@ -2284,10 +2318,11 @@ class ReportViewer(tk.Frame):
             return
 
         dry = False  # Move Duplicates always performs the real move
-        _use_os_trash = bool(getattr(self._settings, "use_os_trash", False))
+        _use_os_trash = self._to_bin()
 
         self._apply_btn.configure(state=tk.DISABLED)
-        self._status_lbl.configure(text="Moving to trash…")
+        self._status_lbl.configure(
+            text="Moving to the Recycle Bin…" if _use_os_trash else "Moving to trash…")
         self.update_idletasks()
 
         def _do() -> None:
@@ -2309,7 +2344,7 @@ class ReportViewer(tk.Frame):
                 except Exception:
                     pass
             self.after(0, lambda t=newly_trashed: self._on_apply_done(
-                t, moved, kept, errors, trash_dir, dry))
+                t, moved, kept, errors, None if _use_os_trash else trash_dir, dry))
 
         threading.Thread(target=_do, daemon=True).start()
 
@@ -2332,7 +2367,8 @@ class ReportViewer(tk.Frame):
         # Re-render so cards immediately reflect trashed state
         self._render_page(self._current_page)
         self._show_results_panel(moved, kept, errors, trash_dir=trash_dir, dry=dry,
-                                 trashed_paths=list(newly_trashed))
+                                 trashed_paths=sorted(newly_trashed),
+                                 to_bin=trash_dir is None)
 
     def _files_left(self) -> bool:
         """True while there is a duplicate that was not moved yet."""
@@ -2352,7 +2388,7 @@ class ReportViewer(tk.Frame):
             self._apply_btn.configure(state=tk.NORMAL)
         else:
             self._apply_btn.pack_forget()
-        if self._trashed_paths:
+        if self._revertable():
             self._show_revert_buttons()
         else:
             self._revert_frame.pack_forget()
@@ -2372,6 +2408,7 @@ class ReportViewer(tk.Frame):
         dry: bool = False,
         note: str = "",
         trashed_paths: Optional[list] = None,
+        to_bin: bool = False,
     ) -> None:
         """Hide the canvas/nav and show an inline results card with a Back button."""
         self._status_lbl.configure(text="")
@@ -2417,7 +2454,8 @@ class ReportViewer(tk.Frame):
             title = "Failed — no files moved"
             title_color = _M_ERROR
         else:
-            title = "Done — duplicates moved to trash"
+            title = ("Done — duplicates moved to the Recycle Bin" if to_bin
+                     else "Done — duplicates moved to trash")
             title_color = _M_SUCCESS
 
         tk.Label(card, text=title,
@@ -2433,11 +2471,15 @@ class ReportViewer(tk.Frame):
             tk.Label(row, text=value, font=("Segoe UI", 9, "bold"),
                      bg=_M_SURFACE, fg=fg).pack(side=tk.LEFT)
 
-        action = "Would move" if dry else "Moved to trash"
+        action = ("Would move" if dry else "Moved to Recycle Bin" if to_bin
+                  else "Moved to trash")
         _stat_row(f"{action}:", f"{moved} file{'s' if moved != 1 else ''}",
                   fg=_M_SUCCESS if moved > 0 else _M_TEXT2)
         if trash_dir:
             _stat_row("Trash folder:", str(trash_dir), fg=_M_TEXT2)
+        elif to_bin and moved:
+            _stat_row("To bring files back:", "open the Windows Recycle Bin and restore them there",
+                      fg=_M_TEXT2)
         if kept > 0:
             _stat_row("Kept (unchecked):", f"{kept} file{'s' if kept != 1 else ''}")
         if errors:
@@ -2541,14 +2583,22 @@ class ReportViewer(tk.Frame):
         def _worker() -> None:
             from mover import revert_operations
             restored: "list[tuple[Path, Path, Path]]" = []
-            reverted, errors = revert_operations(
-                self._ops_log_path, paths=paths, restored_out=restored)
-            msg = f"Reverted {reverted} file{'s' if reverted != 1 else ''}."
+            try:
+                reverted, errors = revert_operations(
+                    self._ops_log_path, paths=paths, restored_out=restored)
+            except OSError as exc:          # the undo log is in use
+                self.after(0, lambda m=str(exc): self._on_revert_failed(m))
+                return
+            msg = f"Reverted {count_of(reverted, 'file')}."
             if errors:
-                msg += f" ({errors} error{'s' if errors != 1 else ''})"
+                msg += f" ({count_of(errors, 'error')})"
             self.after(0, lambda: self._on_revert_done(msg, restored))
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_revert_failed(self, msg: str) -> None:
+        self._status_lbl.config(text="")
+        error_handler.show_error(self, "Revert Failed", user_msg=msg)
 
     def _note_restored(self, restored: "list[tuple[Path, Path, Path]]") -> None:
         """Update the review for files that left the trash again."""
@@ -3269,7 +3319,7 @@ class ReportViewer(tk.Frame):
             return
         trash_dir = Path(out) / "trash" if out else paths[0].parent / "trash"
         dry = bool(self._settings.dry_run) if self._settings else False
-        _use_os_trash = bool(getattr(self._settings, "use_os_trash", False))
+        _use_os_trash = self._to_bin()
 
         self._trash_sel_btn.configure(state=tk.DISABLED)
         self._status_lbl.configure(text="Moving selected to trash…")
@@ -3286,9 +3336,10 @@ class ReportViewer(tk.Frame):
                 moved, errors = len(went), [str(exc)]
             # Build items list for the duplicates card
             items: list[dict] = [
-                {"original": p, "trash": tp or trash_dir / p.name,
+                {"original": p, "trash": tp or trash_dir / p.name, "bin": tp is None,
                  "rec": self._path_to_record(p)}
                 for p, tp in went]
+            self._trash_where.update({p: tp for p, tp in went if tp is not None and not dry})
             self.after(0, lambda: self._on_trash_selected_done(items, moved, errors, trash_dir, dry))
 
         threading.Thread(target=_do, daemon=True).start()
@@ -3308,8 +3359,10 @@ class ReportViewer(tk.Frame):
         if trash_dir and not dry and moved > 0:
             from mover import ops_log_path as _ops_log_path_fn
             self._ops_log_path = _ops_log_path_fn(trash_dir.parent)
-            self._show_revert_buttons()
-        msg = f"Moved {moved} file{'s' if moved != 1 else ''} to trash."
+            if self._revertable():
+                self._show_revert_buttons()
+        where = "the Recycle Bin" if any(it["bin"] for it in items) and not dry else "trash"
+        msg = f"Moved {count_of(moved, 'file')} to {where}."
         if errors:
             msg += f"  ({len(errors)} error{'s' if len(errors) != 1 else ''})"
         if dry:
@@ -3382,7 +3435,9 @@ class ReportViewer(tk.Frame):
         ).pack(side=tk.LEFT, padx=12, pady=8)
         _tklabel(
             head, bg=_M_ERROR_TINT, fg=_M_TEXT3,
-            text="Images you manually moved to trash — click Revert to restore",
+            text=("Images you moved to the Windows Recycle Bin — restore them there"
+                  if all(it.get("bin") for it in self._manual_trashed_items)
+                  else "Images you manually moved to trash — click Revert to restore"),
             font=("Segoe UI", 8),
         ).pack(side=tk.LEFT, padx=4)
 
@@ -3420,6 +3475,10 @@ class ReportViewer(tk.Frame):
                          text=f"{rec.width}×{rec.height}  {rec.size_label()}",
                          font=("Segoe UI", 8)).pack()
 
+            if item.get("bin"):
+                _tklabel(cell, bg=_M_ERROR_TINT, fg=_M_TEXT3, text="in the Recycle Bin",
+                         font=("Segoe UI", 8)).pack(pady=(3, 0))
+                continue
             _mat_btn(cell, "↩ Revert",
                      lambda it=item: self._on_revert_manual_item(it),
                      bg=_M_WARNING_TINT, fg=_M_WARNING, font_size=7).pack(pady=(3, 0))

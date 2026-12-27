@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
@@ -69,9 +70,12 @@ from scan_pipeline import (collect_folder_records, compute_solo_originals,
                           folders_are_nested, inner_folder_of,
                           compare_roles, find_video_groups, one_record_per_file,
                           reclassify_compare_groups)
-from mover import move_groups, ops_log_path, start_new_run, trash_files
+from mover import (
+    UndoLogBusy, move_groups, ops_log_path, os_trash_available, recycled_count,
+    revert_operations, start_new_run, trash_files,
+)
 from reporter import generate_report
-from report_viewer import ReportViewer, ticked_groups
+from report_viewer import ReportViewer, follow_restored, ticked_groups
 from about_tab import build_about_tab
 import false_positives
 from library_tab import build_library_tab
@@ -254,6 +258,14 @@ _QUALITY_TIERS: list[tuple[bool, bool, bool, float, str]] = [
     (False, False, False, 1.50, "~99%"),   # 9 — all guards off
     (False, False, False, 1.50, "~98%"),   # 10 — Max speed
 ]
+
+def _uses_recycle_bin(settings: Settings) -> bool:
+    return bool(settings.use_os_trash) and os_trash_available()
+
+
+def _trash_name(to_bin: bool) -> str:
+    return "the Recycle Bin" if to_bin else "trash"
+
 
 def _nothing_found_text(files: int, unread: "list[str]") -> str:
     """The line for a scan without duplicates.  "Clean" only when it is true."""
@@ -836,6 +848,7 @@ class App:
         self._custom_paused_state = None
         self._custom_is_paused: bool = False
         self._custom_groups:     list = []
+        self._review_moves: "dict[str, set[Path]]" = {}
         self._custom_lost:       list = []
         self._custom_total:      int = 0
         self._lost_folders:      list = []
@@ -1509,6 +1522,7 @@ class App:
             for w in self._results_viewer_host.winfo_children():
                 if isinstance(w, ReportViewer):
                     self._scan_selection_cache = w.export_selection_cache()
+                    self._note_review_moves(w, out)
                     break
             self._results_viewer_host.pack_forget()
             for w in self._results_viewer_host.winfo_children():
@@ -1531,6 +1545,15 @@ class App:
             out_folder=out,
         )
         viewer.pack(fill=tk.BOTH, expand=True)
+
+    def _note_review_moves(self, viewer: ReportViewer, out: str) -> None:
+        """Files moved in the review can go back with Revert All, too."""
+        folder, paths = viewer.moved_files()
+        if not paths:
+            return
+        _mat_enable(self.revert_all_btn)
+        if folder and Path(folder) != Path(out or folder):
+            self._review_moves.setdefault(folder, set()).update(paths)
 
     def _show_results_tab(self) -> None:
         """Show inline scan results within the Scan tab (replaces old separate Results tab)."""
@@ -2177,7 +2200,6 @@ class App:
                                  "for the operations log.", parent=self.root)
             return
         base = Path(self._normalize_folder_path(base_str))
-        from mover import ops_log_path, revert_operations
         log = ops_log_path(base)
         if not log.exists():
             messagebox.showinfo("No log found",
@@ -3760,10 +3782,11 @@ class App:
         if not n_files:
             messagebox.showinfo("Accept & Move", _NOTHING_TICKED, parent=self.root)
             return
+        to_bin = _uses_recycle_bin(self.settings)
         if not messagebox.askyesno(
             "Accept & Move",
-            f"Move {n_files:,} duplicate file{'s' if n_files != 1 else ''} from the "
-            "Check folder to trash?\n"
+            f"Move {count_of(n_files, 'duplicate')} from the "
+            f"Check folder to {_trash_name(to_bin)}?\n"
             "Main folder files will NOT be touched.",
             parent=self.root,
         ):
@@ -3777,15 +3800,16 @@ class App:
 
         def _do() -> None:
             try:
-                moved_prev, err_count = move_groups(chosen, Path(out), dry_run=False)
+                moved_prev, err_count = move_groups(
+                    chosen, Path(out), dry_run=False, use_os_trash=to_bin)
                 report = generate_report(
                     self._custom_groups, Path(out),
                     Path(self._custom_main_var.get()),
-                    self._custom_total, self.settings,
+                    self._custom_total, replace(self.settings, dry_run=False),
                 )
                 self._custom_report_path = report
                 err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
-                msg = f"Moved {count_of(moved_prev, 'duplicate')} from check folder to trash{err_note}."
+                msg = f"Moved {count_of(moved_prev, 'duplicate')} from check folder to {_trash_name(to_bin)}{err_note}."
                 self.root.after(0, lambda: self._custom_phase_label.set(msg))
                 if self._scan_history:
                     for e in reversed(self._scan_history):
@@ -3800,6 +3824,7 @@ class App:
                 import traceback as _tb; _detail = _tb.format_exc()
                 self.root.after(0, lambda e=exc, d=_detail: error_handler.show_error(
                     self.root, "Move Failed",
+                    str(e) if isinstance(e, UndoLogBusy) else
                     "Could not move the files.\nCheck folder permissions and available disk space.",
                     detail=d))
 
@@ -5852,6 +5877,7 @@ class App:
         self.scan_groups     = []
         self.scan_records    = []
         self._scan_selection_cache = None
+        self._review_moves.clear()
         self._broken_files   = []
         self._lost_folders   = []
         self._solo_originals = []
@@ -5973,6 +5999,7 @@ class App:
         self.report_path     = None
         self._last_scan_info = {}
         self._scan_selection_cache = None   # clear selection cache on new scan
+        self._review_moves.clear()
         _mat_disable(self.accept_btn)
         _mat_disable(self.browser_report_btn)
         _mat_disable(self.inapp_report_btn)
@@ -6247,9 +6274,16 @@ class App:
                 if settings.export_csv:
                     export_metadata_csv(groups, out)
 
+            moved_note = ""
             if not settings.dry_run and groups:
                 cb("Moving files…", 0, len(groups), "Moving")
-                move_groups(groups, out, dry_run=False)
+                try:
+                    move_groups(groups, out, dry_run=False,
+                                use_os_trash=settings.use_os_trash)
+                except UndoLogBusy as exc:
+                    # Keep the result; the files can be moved from it later.
+                    settings = replace(settings, dry_run=True)
+                    moved_note = " ".join(str(exc).split())
 
             # Move broken/unreadable files to trash/broken/
             broken = getattr(self, "_broken_files", [])
@@ -6310,6 +6344,7 @@ class App:
                 + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
                 + "".join(f"  {n}." for n in unread_notes(self._broken_files, self._lost_folders))
                 + (f"  {video_note}" if video_note else "")
+                + (f"  {moved_note}" if moved_note else "")
             )
             self.root.after(0, lambda: self._on_done(
                 msg, success=True, dry_run=settings.dry_run,
@@ -6570,10 +6605,13 @@ class App:
         if n_dups == 0:
             error_handler.show_info(self.root, "Nothing to Move", _NOTHING_TICKED)
             return
+        to_bin = _uses_recycle_bin(self.settings)
         if not messagebox.askyesno(
             "Accept & Move",
-            f"Move {n_dups} duplicate file(s) to trash?\n"
-            "Originals stay in place. This action can be reverted via 'Revert All'.",
+            f"Move {count_of(n_dups, 'duplicate')} to {_trash_name(to_bin)}?\n"
+            "Originals stay in place. "
+            + ("You can bring files back from the Windows Recycle Bin." if to_bin
+               else "This action can be reverted via 'Revert All'."),
             parent=self.root,
         ):
             return
@@ -6595,16 +6633,17 @@ class App:
 
         def _do_move() -> None:
             try:
-                moved_prev, err_count = move_groups(chosen, Path(out), dry_run=False)
+                moved_prev, err_count = move_groups(
+                    chosen, Path(out), dry_run=False, use_os_trash=to_bin)
                 report = generate_report(
                     self.scan_groups, Path(out),
                     Path(self.settings.src_folder),
-                    len(self.scan_records), self.settings,
+                    len(self.scan_records), replace(self.settings, dry_run=False),
                 )
                 self.report_path = report
                 trash_dir = Path(out) / "trash"
                 err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
-                msg = f"Moved {count_of(moved_prev, 'duplicate')} to trash{err_note}."
+                msg = f"Moved {count_of(moved_prev, 'duplicate')} to {_trash_name(to_bin)}{err_note}."
                 self.root.after(0, lambda: self._phase_label_var.set(msg))
                 self.root.after(0, lambda: _mat_enable(self.revert_all_btn))
                 from scan_state import delete_results
@@ -6638,10 +6677,10 @@ class App:
                             parent=self.root,
                         )
                     else:
-                        body = f"✓  {n} duplicate(s) moved to trash."
+                        body = f"✓  {count_of(n, 'duplicate')} moved to {_trash_name(to_bin)}."
                         if errs:
-                            body += f"\n⚠  {errs} file(s) could not be moved (see operations_log.json)."
-                        body += f"\n\nTrash folder:\n{td}\n\nOpen updated HTML report?"
+                            body += f"\n⚠  {count_of(errs, 'file')} could not be moved (see operations_log.json)."
+                        body += ("" if to_bin else f"\n\nTrash folder:\n{td}") + "\n\nOpen updated HTML report?"
                         if messagebox.askyesno("Move Complete", body, parent=self.root):
                             if rpt:
                                 webbrowser.open(rpt.as_uri())
@@ -6650,6 +6689,7 @@ class App:
                 import traceback as _tb; _detail = _tb.format_exc()
                 self.root.after(0, lambda e=exc, d=_detail: error_handler.show_error(
                     self.root, "Move Failed",
+                    str(e) if isinstance(e, UndoLogBusy) else
                     "Could not move the files.\nCheck folder permissions and available disk space.",
                     detail=d))
 
@@ -6675,7 +6715,7 @@ class App:
                     report = generate_report(
                         self.scan_groups, Path(out),
                         Path(self.settings.src_folder),
-                        len(self.scan_records), self.settings,
+                        len(self.scan_records), replace(self.settings, dry_run=False),
                     )
                     self.report_path = report
                 except Exception as _e:
@@ -6696,11 +6736,17 @@ class App:
         )
 
     def _revert_all(self) -> None:
-        out = self.settings.out_folder.strip()
+        # The folder of the scan on screen; the field may show another by now.
+        out = getattr(self, "_last_scan_out_folder", None) or self.settings.out_folder.strip()
         if not out:
             return
-        log_path = ops_log_path(Path(out))
-        if not log_path.exists():
+        # (undo log, files) -- None means everything in it.  "Change Folder" in
+        # the review sends files to another folder, which has its own log.
+        logs = [(ops_log_path(Path(out)), None)]
+        logs += [(ops_log_path(Path(folder)), sorted(paths))
+                 for folder, paths in self._review_moves.items()]
+        logs = [(log, paths) for log, paths in logs if log.exists()]
+        if not logs:
             error_handler.show_info(self.root, "Nothing to Revert",
                 "No files have been moved yet — nothing to revert.")
             return
@@ -6710,16 +6756,60 @@ class App:
             parent=self.root,
         ):
             return
+        self._phase_label_var.set("Reverting…")
 
         def _do() -> None:
-            from mover import revert_operations
-            reverted, errors = revert_operations(log_path)
-            msg = f"Reverted {count_of(reverted, 'file')}."
-            if errors:
-                msg += f" ({count_of(errors, 'error')})"
-            self.root.after(0, lambda: self._phase_label_var.set(msg))
+            restored: list = []
+            reverted = errors = in_bin = 0
+            problem = ""
+            for log, paths in logs:
+                try:
+                    done, failed = revert_operations(log, paths=paths, restored_out=restored)
+                    in_bin += recycled_count(log)
+                except OSError as exc:
+                    problem = str(exc)
+                    continue
+                reverted, errors = reverted + done, errors + failed
+            report = None
+            if restored:
+                follow_restored(self.scan_groups, self._solo_originals, restored)
+                try:
+                    report = generate_report(
+                        self.scan_groups, Path(out), Path(self.settings.src_folder),
+                        len(self.scan_records), replace(self.settings, dry_run=True))
+                except Exception as exc:
+                    print(f"[revert] report not updated: {exc}", file=sys.stderr)
+            self.root.after(0, lambda: self._on_reverted(
+                reverted, errors, in_bin, problem, report))
 
         threading.Thread(target=_do, daemon=True).start()
+
+    def _on_reverted(self, reverted: int, errors: int, in_bin: int,
+                     problem: str, report: "Path | None") -> None:
+        """The files are back, so they can be reviewed and moved again."""
+        msg = f"Reverted {count_of(reverted, 'file')}."
+        if errors:
+            msg += f" ({count_of(errors, 'error')})"
+        if in_bin:
+            msg += (f" {count_of(in_bin, 'file')} went to the Windows Recycle Bin; "
+                    "restore them there.")
+        self._phase_label_var.set(msg)
+        if reverted:
+            self._review_moves.clear()
+            if report is not None:
+                self.report_path = report
+            if self._last_scan_info:
+                # Also the entry in the history: it is the same object.
+                self._last_scan_info["applied"] = False
+                self._save_scan_history()
+                self._refresh_history_view()
+                self._update_results_tab_ui()
+            if self.scan_groups:
+                _mat_enable(self.accept_btn)
+        if problem:
+            error_handler.show_error(self.root, "Revert Failed", problem)
+        elif in_bin and not reverted:
+            error_handler.show_info(self.root, "Files Are in the Recycle Bin", msg)
 
     # ── clean shutdown ────────────────────────────────────────────────────
 
