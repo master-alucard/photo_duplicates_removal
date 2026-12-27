@@ -65,24 +65,39 @@ def test_both_palettes_have_the_same_tokens():
     assert set(theme.get_palette(True)) == set(theme.get_palette(False))
 
 
-@pytest.mark.parametrize("dark", [False, True])
-def test_captions_are_readable_on_a_card(dark):
-    p = theme.get_palette(dark)
-
+def ratio(a, b):
+    """WCAG contrast of two colours."""
     def lum(c):
         ch = [int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)]
         ch = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in ch]
         return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
 
-    def ratio(a, b):
-        hi, lo = sorted((lum(a), lum(b)), reverse=True)
-        return (hi + 0.05) / (lo + 0.05)
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
 
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_captions_are_readable_on_a_card(dark):
+    p = theme.get_palette(dark)
     for token in ("TEXT1", "TEXT2", "HINT", "HINT2", "HINT3", "HINT4", "HINT5"):
         assert ratio(p[token], p["CARD_BG"]) >= 4.5, token
     assert ratio(p["UNSURE_FG"], p["UNSURE_TINT"]) >= 4.5
     for token in ("WARNING", "SUCCESS", "ERROR"):
         assert ratio(theme.on_colour(p[token]), p[token]) >= 3.0, token
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_buttons_headers_and_panes_are_readable(dark):
+    p = theme.get_palette(dark)
+    for bg in ("BTN_PRIMARY", "BTN_SUCCESS", "BTN_ERROR", "BTN_WARNING",
+               "RV_REVERT_BG", "RV_CALIB_BG"):
+        assert ratio("#FFFFFF", p[bg]) >= 4.5, bg
+    for fg, bg in (("ERROR", "ERROR_TINT"), ("SUCCESS", "SUCCESS_TINT"),
+                   ("TEXT3", "ERROR_TINT"), ("DEV_TITLE_FG", "DEV_BG"),
+                   ("HEADER_SUBTITLE", "HEADER_BG"), ("RV_HEADER_STATS", "HEADER_BG"),
+                   ("HERO_VERSION_FG", "HERO_BG"), ("HERO_SUBTLE_FG", "HERO_BG")):
+        assert ratio(p[fg], p[bg]) >= 4.5, (fg, bg)
+    assert ratio(theme.on_colour(p["AMBER"]), p["AMBER"]) >= 4.5
 
 
 def test_the_review_screen_follows_the_theme():
@@ -105,6 +120,8 @@ def test_the_chosen_half_of_a_switch_has_white_text(root):
     var.set("b")
     assert str(b.cget("fg")) == "#FFFFFF" != str(a.cget("fg"))
     a.destroy()
+    b.configure(state="disabled")               # while a scan runs
+    assert str(b.cget("disabledforeground")) == "#FFFFFF"
     b.destroy()
     var.set("a")                                # traces are gone with the widgets
 

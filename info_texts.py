@@ -12,7 +12,7 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Higher = looser (catches more duplicates, risks grouping different images)\n\n"
         "Example: At threshold=10, a 4000x3000 original and its 800x600 preview "
         "will match. At threshold=5, only very close copies match.\n\n"
-        "Recommended: 8-12 for typical photo libraries."
+        "Recommended: 2-12. The default is 2; raise it in small steps if copies are missed."
     ),
     "preview_ratio": (
         "Preview Size Ratio",
@@ -67,6 +67,14 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "When enabled: if either image's mean brightness is below the Dark Threshold, "
         "the pHash threshold is multiplied by the Dark Tighten Factor (e.g., 0.5 = half).\n\n"
         "Recommended: ON for general photo libraries."
+    ),
+    "dark_protection_strength": (
+        "Protection Strength",
+        "How strongly Dark Image Protection tightens the match for dark photos.\n\n"
+        "1 = mild, 10 = strongest. A higher value treats more photos as dark and "
+        "compares them more strictly.\n\n"
+        "Only used when Dark Image Protection is on.\n\n"
+        "Default: 5."
     ),
     "dark_threshold": (
         "Dark Image Threshold",

@@ -3640,7 +3640,7 @@ class ReportViewer(tk.Frame):
             on_unique = self._on_unique_page
             if on_unique:
                 _ubg = _M_SOLO_BORDER
-                _ufg = "#FFFFFF"
+                _ufg = on_colour(_ubg)
                 self._unique_btn.configure(text="◀  Groups")
             else:
                 _ubg = _M_SURFACE

@@ -27,12 +27,13 @@ _M_TEXT1        = "#212121"
 _M_TEXT2        = "#616161"
 _MAT_DISABLED   = "#BDBDBD"
 _M_DISABLED_FG  = "#838387"
+_SUCCESS_TINT   = "#E8F5E9"
 
 
 def _apply_theme(dark: bool = False) -> None:
     """Overwrite module colours from the theme palette."""
     global _BG, _SURFACE, _M_PRIMARY, _M_SUCCESS, _M_ERROR
-    global _M_DIVIDER, _M_TEXT1, _M_TEXT2, _MAT_DISABLED, _M_DISABLED_FG
+    global _M_DIVIDER, _M_TEXT1, _M_TEXT2, _MAT_DISABLED, _M_DISABLED_FG, _SUCCESS_TINT
     import theme as _t
     p = _t.get_palette(dark)
     _BG           = p["BG"]
@@ -45,6 +46,7 @@ def _apply_theme(dark: bool = False) -> None:
     _M_TEXT2      = p["TEXT2"]
     _MAT_DISABLED = p["DISABLED"]
     _M_DISABLED_FG = p["DISABLED_FG"]
+    _SUCCESS_TINT = p["SUCCESS_TINT"]
 
 _MONO   = ("Consolas", 9)
 _SMALL  = ("Segoe UI", 8)
@@ -180,7 +182,7 @@ class CalibrationPanel(tk.Frame):
                             font=("Segoe UI", 9, "bold"),
                             padding=[10, 4])
             style.map("Calib.TNotebook.Tab",
-                      background=[("selected", "#FFFFFF"), ("!selected", "#E3F2FD")],
+                      background=[("selected", _SURFACE), ("!selected", _BG)],
                       foreground=[("selected", _M_PRIMARY), ("!selected", _M_TEXT2)])
         except Exception:
             pass
@@ -264,7 +266,7 @@ class CalibrationPanel(tk.Frame):
         ttk.Button(row, text="Browse…", command=self._browse).pack(
             side="left", padx=(6, 0))
 
-        self._dataset_lbl = ttk.Label(f, text="", foreground="#555", font=_SMALL)
+        self._dataset_lbl = ttk.Label(f, text="", foreground=_M_TEXT2, font=_SMALL)
         self._dataset_lbl.pack(anchor="w", padx=20, pady=(0, 4))
 
         ttk.Separator(f, orient="horizontal").pack(fill="x", padx=16, pady=8)
@@ -463,7 +465,7 @@ class CalibrationPanel(tk.Frame):
         self._tree.pack(fill="both", expand=True, padx=16, pady=4)
 
         # tag for top row highlight (Material Green 50)
-        self._tree.tag_configure("best", background="#E8F5E9")
+        self._tree.tag_configure("best", background=_SUCCESS_TINT)
 
         # action bar
         bar = tk.Frame(f, bg=_BG)
@@ -492,7 +494,7 @@ class CalibrationPanel(tk.Frame):
             return
         from calibrator import validate_calibration_folder
         valid, msg = validate_calibration_folder(Path(folder))
-        colour = "#555" if valid else "#cc0000"
+        colour = _M_TEXT2 if valid else _M_ERROR
         self._dataset_lbl.configure(text=msg, foreground=colour)
         if self.folder_cb:
             try:
