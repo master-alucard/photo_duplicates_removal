@@ -5,7 +5,7 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
-## v1.4.3 (not released yet)
+## v1.4.3 (2026-12-27)
 
 Also includes everything from 1.4.2, which was not published on its own: "Keep
 all formats" for photos, a Merge fix for linked folders, and safer moves. See
@@ -52,7 +52,7 @@ the [changelog](https://github.com/master-alucard/photo_duplicates_removal/blob/
 - A setting changed right before the app is closed is saved.
 - The app asks for updates once at the start instead of twice.
 
-## v1.4.2 (2026-12-27)
+## v1.4.2 (2026-12-27, not published on its own)
 
 ### Fixed: files offered for the trash that should stay
 - **Keep all formats** now also covers photos. When the same photo is there as
