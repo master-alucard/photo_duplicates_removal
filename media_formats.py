@@ -90,6 +90,7 @@ def count_media(
     recursive: bool = True,
     skip_names: "Iterable[str]" = (),
     stop_flag: "Optional[list]" = None,
+    skip_paths: "Collection[Path]" = (),
 ) -> "dict[str, int]":
     """Count what a scan of *folder* would look at, by file name only.
 
@@ -97,6 +98,13 @@ def count_media(
     are skipped, exactly as the scan itself does.
     """
     skip = set(skip_names)
+    # Looking up the real path of every folder is slow: only where the name fits.
+    skip_path_names = {p.name.lower() for p in skip_paths}
+
+    def _wanted(root: str, d: str) -> bool:
+        return d not in skip and not (
+            d.lower() in skip_path_names and Path(root, d).resolve() in skip_paths)
+
     counts = {"photos": 0, "raw": 0, "videos": 0}
 
     def _tally(names: "Iterable[str]") -> None:
@@ -110,10 +118,10 @@ def count_media(
                 counts["videos"] += 1
 
     if recursive:
-        for _root, dirs, files in os.walk(folder):
+        for root, dirs, files in os.walk(folder):
             if stop_flag and stop_flag[0]:
                 break
-            dirs[:] = [d for d in dirs if d not in skip]
+            dirs[:] = [d for d in dirs if _wanted(root, d)]
             _tally(files)
     else:
         try:

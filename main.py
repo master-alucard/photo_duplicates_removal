@@ -538,7 +538,7 @@ def _configure_material_style(style: ttk.Style) -> None:
 
     style.configure("TRadiobutton", padding=[0, 0, 10, 0])
     # Switched-off options stay readable; during a scan that is all of them.
-    for name in ("TCheckbutton", "TRadiobutton", "TButton"):
+    for name in ("TCheckbutton", "TRadiobutton", "TButton", "TEntry", "TCombobox"):
         style.map(name, foreground=[("disabled", _M_OPTION_OFF)])
     _theme_mod.register_ttk_styles("Page.TFrame", "Page.TLabel", "Card.TFrame")
 
@@ -570,7 +570,7 @@ _NOTHING_TICKED = (
 
 
 def _count_duplicates(groups: list) -> int:
-    """Files that go to the trash on Accept & Move; unsure groups never do."""
+    """Files that go to the trash on Move Duplicates; unsure groups never do."""
     return sum(len(g.previews) for g in groups if not g.is_ambiguous)
 
 
@@ -1479,7 +1479,7 @@ class App:
         self.browser_report_btn.pack(side=tk.LEFT, padx=4)
         _mat_disable(self.browser_report_btn)
 
-        self.accept_btn = _mat_btn(btn_row, "✓  Accept & Move",
+        self.accept_btn = _mat_btn(btn_row, "📦  Move Duplicates",
                                    self._accept_and_move, _BTN_SUCCESS)
         self.accept_btn.pack(side=tk.LEFT, padx=4)
         _mat_disable(self.accept_btn)
@@ -2809,19 +2809,19 @@ class App:
         self._custom_scan_btn.pack(side=tk.RIGHT, padx=(4, 8))
 
         self._custom_accept_btn = _mat_btn(
-            self._custom_idle_frame, "✓  Accept & Move",
+            self._custom_idle_frame, "📦  Move Duplicates",
             self._custom_accept_and_move, _BTN_SUCCESS)
         self._custom_accept_btn.pack(side=tk.RIGHT, padx=4)
         _mat_disable(self._custom_accept_btn)
 
         self._custom_inapp_btn = _mat_btn(
-            self._custom_idle_frame, "Review In-App",
+            self._custom_idle_frame, "📋  View Report",
             self._custom_open_inapp_report, _BTN_PRIMARY)
         self._custom_inapp_btn.pack(side=tk.RIGHT, padx=4)
         _mat_disable(self._custom_inapp_btn)
 
         self._custom_browser_btn = _mat_btn(
-            self._custom_idle_frame, "Browser Report",
+            self._custom_idle_frame, "🌐  HTML Report",
             self._custom_open_browser_report, _BTN_SECONDARY)
         self._custom_browser_btn.pack(side=tk.RIGHT, padx=4)
         _mat_disable(self._custom_browser_btn)
@@ -2893,7 +2893,7 @@ class App:
         self._cr_browser_btn.pack(side=tk.LEFT, padx=4)
         _mat_disable(self._cr_browser_btn)
 
-        self._cr_accept_btn = _mat_btn(cbr, "✓  Accept & Move",
+        self._cr_accept_btn = _mat_btn(cbr, "📦  Move Duplicates",
                                        self._custom_accept_and_move, _BTN_SUCCESS)
         self._cr_accept_btn.pack(side=tk.LEFT, padx=4)
         _mat_disable(self._cr_accept_btn)
@@ -3055,13 +3055,13 @@ class App:
         if not main and not check:
             return
 
-        recursive, skip = self._walk_options()
+        walk = self._walk_options(self._custom_out_var.get())
 
         def _count() -> None:
             counts = {"photos": 0, "raw": 0, "videos": 0}
             for folder in (main, check):
                 if folder and Path(folder).is_dir():
-                    for kind, n in count_media(folder, recursive, skip).items():
+                    for kind, n in count_media(folder, **walk).items():
                         counts[kind] += n
             self.root.after(0, lambda: self._custom_estimate_var.set(
                 self._estimate_text(counts) + " in both folders"))
@@ -3782,18 +3782,18 @@ class App:
 
     def _custom_accept_and_move(self) -> None:
         if not self._custom_groups:
-            messagebox.showwarning("Accept & Move", "No groups to move.", parent=self.root)
+            messagebox.showwarning("Move Duplicates", "No groups to move.", parent=self.root)
             return
         # The ticks and keep rules of the review count here too.
         chosen = ticked_groups(self._custom_groups, self._custom_selection_cache,
                                self._is_main_folder_file())
         n_files = sum(len(g.previews) for g in chosen)
         if not n_files:
-            messagebox.showinfo("Accept & Move", _NOTHING_TICKED, parent=self.root)
+            messagebox.showinfo("Move Duplicates", _NOTHING_TICKED, parent=self.root)
             return
         to_bin = _uses_recycle_bin(self.settings)
         if not messagebox.askyesno(
-            "Accept & Move",
+            "Move Duplicates",
             f"Move {count_of(n_files, 'duplicate')} from the "
             f"Check folder to {_trash_name(to_bin)}?\n"
             "Main folder files will NOT be touched.",
@@ -4596,7 +4596,7 @@ class App:
             self._merge_prog_frame, mode="determinate", maximum=100)
         self._merge_progress_bar.pack(fill=tk.X, pady=(6, 3))
 
-        # Host frame for the embedded ReportViewer (shown on "Review In-App")
+        # Host frame for the embedded ReportViewer (shown on "View Report")
         self._merge_viewer_host = tk.Frame(tab, bg=_BG)
 
         # ── Button bar (fixed very bottom) ────────────────────────────────
@@ -4635,13 +4635,13 @@ class App:
         _mat_disable(self._merge_trash_btn)
 
         self._merge_inapp_btn = _mat_btn(
-            self._merge_idle_frame, "📋  Review In-App",
+            self._merge_idle_frame, "📋  View Report",
             self._merge_open_inapp_report, _BTN_PRIMARY)
         self._merge_inapp_btn.pack(side=tk.RIGHT, padx=4)
         _mat_disable(self._merge_inapp_btn)
 
         self._merge_browser_btn = _mat_btn(
-            self._merge_idle_frame, "🌐  Browser Report",
+            self._merge_idle_frame, "🌐  HTML Report",
             self._merge_open_browser_report, _BTN_SECONDARY)
         self._merge_browser_btn.pack(side=tk.RIGHT, padx=4)
         _mat_disable(self._merge_browser_btn)
@@ -4921,7 +4921,7 @@ class App:
             except Exception:
                 pass
 
-        # Generate HTML report in background so Browser Report is ready quickly
+        # Generate HTML report in background so HTML Report is ready quickly
         def _gen_report():
             try:
                 rpt = generate_report(
@@ -5587,10 +5587,13 @@ class App:
 
     # ── pre-scan estimate ─────────────────────────────────────────────────
 
-    def _walk_options(self) -> "tuple[bool, set[str]]":
-        """(recursive, folder names to skip) for counting files."""
-        return self.recursive_var.get(), {
-            s.strip() for s in self.skip_names_var.get().split(",") if s.strip()}
+    def _walk_options(self, out: str) -> dict:
+        """Which folders count_media() leaves out, the same as the scan."""
+        return {
+            "recursive": self.recursive_var.get(),
+            "skip_names": {s.strip() for s in self.skip_names_var.get().split(",")
+                           if s.strip()},
+            "skip_paths": scan_skip_paths(Path(out.strip())) if out.strip() else ()}
 
     def _estimate_text(self, counts: "dict[str, int]") -> str:
         """"Estimated time: ~2m 10s  ·  1,204 photos, 56 RAW, 78 videos"."""
@@ -5640,14 +5643,14 @@ class App:
         if not src or not Path(src).is_dir():
             return
 
-        recursive, skip = self._walk_options()
+        walk = self._walk_options(self.out_var.get())
 
         def _show(counts: "dict[str, int]") -> None:
             if self.src_var.get().strip() == src:   # else a newer count is running
                 self._estimate_var.set(self._estimate_text(counts) + " found")
 
         def _count() -> None:
-            counts = count_media(src, recursive, skip)
+            counts = count_media(src, **walk)
             self.root.after(0, lambda: _show(counts))
 
         threading.Thread(target=_count, daemon=True).start()
@@ -6627,7 +6630,7 @@ class App:
             return
         to_bin = _uses_recycle_bin(self.settings)
         if not messagebox.askyesno(
-            "Accept & Move",
+            "Move Duplicates",
             f"Move {count_of(n_dups, 'duplicate')} to {_trash_name(to_bin)}?\n"
             "Originals stay in place. "
             + ("You can bring files back from the Windows Recycle Bin." if to_bin

@@ -254,3 +254,26 @@ def test_follow_restored_uses_the_new_name(tmp_path):
     now = old.with_name("copy0_1.jpg")
     follow_restored([group], [], [(old, tmp_path / "trash" / "copy0.jpg", now)])
     assert group.previews[0].path == now
+
+
+@pytest.mark.parametrize("logged", [True, False])
+def test_bringing_one_file_back_never_overwrites(tmp_path, at_once, logged):
+    """A new file took the place meanwhile: both are kept."""
+    viewer = _make_viewer(_get_root(), n_groups=1)
+    try:
+        original = _file(tmp_path / "pics" / "a.jpg", "old")
+        out = tmp_path / "out"
+        trash_files([original], out / "trash")
+        in_trash = next((out / "trash").rglob("a.jpg"))
+        _file(original, "new")
+        viewer._ops_log_path = ops_log_path(out) if logged else None
+        item = {"original": original, "trash": in_trash, "bin": False}
+        viewer._manual_trashed_items.append(item)
+        viewer._on_revert_manual_item(item)
+        assert original.read_text() == "new"
+        assert sorted(p.read_text() for p in original.parent.iterdir()) == ["new", "old"]
+        assert not in_trash.exists() and not viewer._manual_trashed_items
+        if logged:                      # "Revert All" must not look for it again
+            assert revert_operations(ops_log_path(out)) == (0, 0)
+    finally:
+        viewer.destroy()

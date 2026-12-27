@@ -822,45 +822,37 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         self.assertFalse(called["pil_open"],
                          "PIL.Image.open should NOT be called for is_video=True records")
 
-    def test_video_extraction_success_produces_non_none_image(self):
-        """When video_thumbnail returns a frame, the loader produces a PIL Image.
-
-        This test exercises the core loading logic directly (not via threads) so
-        it is not subject to Tk event-loop timing.  The threading integration is
-        covered by test_video_record_calls_extract_not_pil_open.
-        """
-        from PIL import Image as PILImage
+    def _shown_for_video(self, frame, **kwargs):
+        """The label after the thumbnail loader ran for a video, without a thread."""
+        from types import SimpleNamespace
+        import report_viewer
 
         v = _make_viewer(self.root, 0)
         path = Path("/fake/vid.mp4")
-        sentinel = PILImage.new("RGB", (320, 240), (200, 150, 50))
+        v._video_duration_cache[path] = None
+        label = tk.Label(self.root)
+        inline = lambda target, daemon=True: SimpleNamespace(start=target)
+        with patch.object(report_viewer.threading, "Thread", inline), \
+             patch("video_scan.video_thumbnail", lambda p, max_px=0: frame):
+            v._spawn_thumb_thread(path, label, 120, False, v._thumb_batch_id,
+                                  is_video=True, **kwargs)
+            self.root.update()
+        self.addCleanup(v.destroy)
+        return v, label
 
-        # Pre-populate the cache with the sentinel frame (bypasses ffmpeg)
-        v._video_frame_cache[path] = sentinel
+    def test_a_video_frame_is_shown_at_tile_size(self):
+        from PIL import Image as PILImage
+        v, label = self._shown_for_video(PILImage.new("RGB", (320, 240), (200, 150, 50)))
+        self.assertEqual(len(v._photo_refs), 1)
+        photo = v._photo_refs[0]
+        self.assertEqual((photo.width(), photo.height()), (120, 90))
+        self.assertEqual(str(label.cget("image")), str(photo))
+        self.assertEqual(label.cget("text"), "")
 
-        # Manually replicate the in-cache branch of _spawn_thumb_thread logic
-        cached = v._video_frame_cache.get(path)
-        self.assertIsNotNone(cached, "Cache should contain the sentinel frame")
-
-        work = cached.copy()
-        work.thumbnail((120, 120), PILImage.LANCZOS)
-        self.assertEqual(work.mode, "RGB",
-                         "Frame should be RGB after processing")
-        self.assertLessEqual(work.size[0], 120)
-        self.assertLessEqual(work.size[1], 120)
-
-    def test_video_extraction_failure_error_text_contains_unavailable(self):
-        """The error text shown for a failed video extraction must contain 'unavailable'.
-
-        Tests the string constant directly — independent of Tk event-loop timing.
-        """
-        # The _set_err callback in _spawn_thumb_thread sets text to _err_text.
-        # For is_video=True records the text is "▶ preview\nunavailable".
-        # We verify this by constructing the text the same way the code does.
-        is_video = True
-        err_text = "▶ preview\nunavailable" if is_video else "[no preview]"
-        self.assertIn("unavailable", err_text.lower(),
-                      "Error text for failed video extraction should contain 'unavailable'")
+    def test_a_video_without_a_readable_frame_says_so(self):
+        _v, label = self._shown_for_video(None)
+        self.assertIn("unavailable", label.cget("text"))
+        self.assertFalse(str(label.cget("image")))
 
     def test_video_frame_cached_after_first_extraction(self):
         """Second call for the same path must use the cache, not re-call extract."""
@@ -958,15 +950,19 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         self.assertIn(0, v._group_vars)
         self.assertIn(0, v._group_border_frames)
 
-    def test_video_tile_enqueues_is_video_true(self):
-        """Tiles built for video records must enqueue with is_video=True."""
-        vg = _make_video_group(n_orig=1, n_prev=1, idx=0)
-        v = _make_viewer(self.root, groups=[vg])
-        # _pending_thumbs was flushed by _flush_pending_thumbs; check that the
-        # video frame cache key was set or extraction was attempted correctly.
-        # The simplest invariant: video records' paths were processed.
-        # Verify the cache dict was created (even if empty — ffmpeg not available here)
-        self.assertIsInstance(v._video_frame_cache, dict)
+    def test_every_tile_of_a_video_group_is_loaded_as_a_video(self):
+        from report_viewer import ReportViewer
+        calls = []
+        with patch.object(ReportViewer, "_spawn_thumb_thread",
+                          lambda _self, path, _label, _px, _grey, _batch, is_video=False:
+                          calls.append((path, is_video))):
+            vg = _make_video_group(n_orig=1, n_prev=1, idx=0)
+            v = _make_viewer(self.root, groups=[vg])
+            self.root.update()
+        self.addCleanup(v.destroy)
+        self.assertEqual({path for path, _is_video in calls},
+                         {r.path for r in [*vg.originals, *vg.previews]})
+        self.assertTrue(all(is_video for _path, is_video in calls))
 
     def test_ambiguous_video_group_renders_without_crash(self):
         """A video group with is_ambiguous=True must render without exception."""
@@ -1046,15 +1042,15 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         self.assertEqual(result.size, (120, 90))
 
     def test_duration_label_formats_correctly(self):
-        """Duration label helper should produce MM:SS strings."""
-        # 93 seconds = 1:33
-        minutes, seconds = divmod(int(93), 60)
-        label = f"{minutes}:{seconds:02d}"
-        self.assertEqual(label, "1:33")
-        # 65 seconds = 1:05
-        minutes, seconds = divmod(int(65), 60)
-        label = f"{minutes}:{seconds:02d}"
-        self.assertEqual(label, "1:05")
+        """Minutes and two-digit seconds."""
+        from PIL import Image as PILImage, ImageDraw
+        from report_viewer import _composite_duration_label
+        drawn = []
+        with patch.object(ImageDraw.ImageDraw, "text",
+                          lambda _self, _xy, text, *a, **k: drawn.append(text)):
+            for seconds in (93.5, 65, 0.4, 3725):
+                _composite_duration_label(PILImage.new("RGB", (120, 90)), seconds)
+        self.assertEqual(drawn, ["1:33", "1:05", "0:00", "62:05"])
 
     def test_play_badge_composite_produces_rgb_image(self):
         """_composite_play_badge should return an RGB image of the same size."""

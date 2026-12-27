@@ -5,6 +5,16 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
+## v1.4.4 (not released yet)
+
+### Smaller improvements
+- Comparing thousands of video clips of similar length needs far less memory.
+- Folder paths stay readable while a scan runs.
+- The estimate before a scan no longer counts files in the output folder.
+- One name per action on all tabs: **View Report**, **HTML Report** and
+  **Move Duplicates**. The buttons "Review In-App", "Browser Report" and "Accept
+  & Move" have these names now; nothing else about them changed.
+
 ## v1.4.3 (2026-12-27)
 
 Also includes everything from 1.4.2, which was not published on its own: "Keep

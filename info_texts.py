@@ -352,10 +352,10 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Workflow:\n"
         "  1. Enable Dry Run and click Start Scan\n"
         "  2. Review the HTML report — it shows exactly what would be kept vs trashed\n"
-        "  3. If the results look correct, click 'Accept & Move' in the toolbar "
+        "  3. If the results look correct, click 'Move Duplicates' in the toolbar "
         "to apply the changes (no need to rescan)\n"
         "  4. Or adjust settings and scan again\n\n"
-        "Files remain in their original locations until you click 'Accept & Move'.\n\n"
+        "Files remain in their original locations until you click 'Move Duplicates'.\n\n"
         "Recommended: ON for first-time use of a new source folder."
     ),
     "date_folder_format": (

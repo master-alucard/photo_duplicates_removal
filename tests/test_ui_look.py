@@ -331,3 +331,58 @@ def test_nothing_waits_for_the_wmi_service():
     name, release, machine = done.stdout.split()
     assert (name, machine) == ("Windows", os.environ["PROCESSOR_ARCHITECTURE"])
     assert release[0].isdigit(), release        # "11", "2025Server", ...
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_locked_text_fields_stay_readable(app, dark):
+    """During a scan the folder fields are locked; their paths were very faint."""
+    from tkinter import ttk
+    import main
+    field = "#FFFFFF" if not dark else theme.DARK["CARD_BG"]
+    assert ratio(theme.get_palette(dark)["OPTION_OFF"], field) >= 4.0
+    for style in ("TEntry", "TCombobox"):
+        assert ("disabled", main._M_OPTION_OFF) in [
+            tuple(map(str, row)) for row in ttk.Style().map(style, "foreground")]
+
+
+def test_the_estimate_leaves_out_the_output_folder(app, tmp_path):
+    app.out_var.set(str(tmp_path / "out"))
+    walk = app._walk_options(app.out_var.get())
+    assert (tmp_path / "out").resolve() in walk["skip_paths"]
+    assert app._walk_options("  ")["skip_paths"] == ()
+
+
+def test_pause_and_resume_buttons(app, monkeypatch):
+    """Pause asks once, and a resumed scan can be paused again."""
+    started = []
+    monkeypatch.setattr(app, "_start_scan", lambda resume_state=None: started.append(resume_state))
+    app._pause_flag[0] = False
+    app._pause_scan()
+    assert app._pause_flag[0] and str(app.pause_btn["state"]) == "disabled"
+    assert app._phase_label_var.get() == "Pausing…"
+    app._is_paused, app._paused_state = True, "state"
+    app._resume_in_place()
+    assert started == ["state"] and not app._is_paused
+    assert "Pause" in app.pause_btn.cget("text")
+    app._pause_flag[0] = False
+    app.pause_btn.configure(state="normal")
+    app.pause_btn.invoke()
+    assert app._pause_flag[0]
+    app._pause_flag[0] = False
+    app.pause_btn.configure(state="normal")
+
+
+@pytest.mark.parametrize("dark", [True, False])
+def test_the_calibration_window_follows_the_theme(root, dark):
+    import calibration_window as cw
+    from config import Settings
+    palette = theme.get_palette(dark)
+    cw._apply_theme(dark)
+    try:
+        panel = cw.CalibrationPanel(root, Settings(), apply_cb=lambda *_a: None)
+        assert str(panel.cget("bg")) == palette["BG"]
+        assert str(panel._start_btn.cget("bg")) == palette["BTN_SUCCESS"]
+        assert str(panel._stop_btn.cget("disabledforeground")) == palette["DISABLED_FG"]
+        panel.destroy()
+    finally:
+        cw._apply_theme(False)
