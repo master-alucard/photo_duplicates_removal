@@ -14,7 +14,7 @@ from collections import defaultdict
 import numpy as _np
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Literal, Optional
+from typing import Callable, Container, Iterable, List, Literal, Optional
 
 # ── Recursion-depth safety net ───────────────────────────────────────────────
 # Raise Python's default 1 000-frame recursion limit when scanning very large
@@ -37,6 +37,7 @@ import imagehash
 
 from config import Settings
 from metadata import (
+    count_metadata_fields,
     extract_date_from_filename,
     extract_date_from_exif,
     extract_date_from_exif_from_img,
@@ -944,7 +945,7 @@ def _hash_image(path: Path, settings: Settings) -> Optional[ImageRecord]:
         # strips the orientation tag.  EXIF is parsed from the file header during
         # open() without triggering pixel load, so this is safe after draft().
         metadata_count = 0
-        if settings.collect_metadata:
+        if settings.collect_metadata or settings.prefer_rich_metadata:
             from metadata import count_metadata_fields_from_img
             metadata_count = count_metadata_fields_from_img(img)
 
@@ -1475,7 +1476,31 @@ def _split_oversized_bucket(
     return result
 
 
-def _sort_key(r: ImageRecord, settings: Settings):
+def _lean_copies(members: "Iterable[ImageRecord]", settings: Settings) -> "set[Path]":
+    """Copies that lost most of their metadata ("Prefer rich metadata").
+
+    Compared are files of one format that are equally good by resolution, or
+    by date with "keep oldest".  Under half of the fields of the richest copy
+    counts as lost.  A field more or less says nothing: an app that compresses
+    a photo often adds one of its own.
+    """
+    if not settings.prefer_rich_metadata:
+        return set()
+    equals: "dict[tuple, list[ImageRecord]]" = defaultdict(list)
+    for r in members:
+        if not r.is_video:
+            equals[(format_of(r.path), *_sort_key(r, settings)[:-2])].append(r)
+    lean: "set[Path]" = set()
+    for same in equals.values():
+        if len(same) < 2:
+            continue
+        # 0 may also mean "not counted": saved by a scan without this option.
+        counts = [r.metadata_count or count_metadata_fields(r.path) for r in same]
+        lean |= {r.path for r, n in zip(same, counts) if 2 * n < max(counts)}
+    return lean
+
+
+def _sort_key(r: ImageRecord, settings: Settings, lean: "Container[Path]" = ()):
     """Return sort key so the *best* image sorts first (ascending).
 
     When keep_all_formats is disabled, RAW files are preferred as originals over
@@ -1499,16 +1524,17 @@ def _sort_key(r: ImageRecord, settings: Settings):
         if settings.sort_by_exif_date:
             dt = extract_date_from_exif(r.path)
             if dt is not None:
-                return (raw_priority, dt.timestamp(), -r.file_size)
+                return (raw_priority, dt.timestamp(), r.path in lean, -r.file_size)
         if settings.sort_by_filename_date:
             dt = extract_date_from_filename(r.path.name)
             if dt is not None:
-                return (raw_priority, dt.timestamp(), -r.file_size)
-        return (raw_priority, r.mtime, -r.file_size)
-    # pixels strategy: prefer more pixels, then larger file size as tiebreaker.
+                return (raw_priority, dt.timestamp(), r.path in lean, -r.file_size)
+        return (raw_priority, r.mtime, r.path in lean, -r.file_size)
+    # pixels strategy: prefer more pixels, then the copy that still has its
+    # metadata (see _lean_copies), then larger file size as tiebreaker.
     # This ensures that between two same-resolution files (pHash=0 exact duplicates)
     # the less-compressed (larger file) copy is consistently chosen as the original.
-    return (raw_priority, -r.pixels, -r.file_size)
+    return (raw_priority, -r.pixels, r.path in lean, -r.file_size)
 
 
 def find_groups(
@@ -1869,7 +1895,8 @@ def _classify_group(
 
     Returns None if no previews were found (nothing to trash).
     """
-    members_sorted = sorted(members, key=lambda r: _sort_key(r, settings))
+    lean = _lean_copies(members, settings)
+    members_sorted = sorted(members, key=lambda r: _sort_key(r, settings, lean))
     global_best = members_sorted[0]
 
     # Precompute once per record so the O(n²) same-dimension loop below
@@ -1973,7 +2000,7 @@ def _classify_group(
 
             for ext, ext_indices in by_ext_cf.items():
                 ext_sorted = sorted(ext_indices,
-                                    key=lambda bi: _sort_key(members_sorted[bi], settings))
+                                    key=lambda bi: _sort_key(members_sorted[bi], settings, lean))
                 # Best copy of every shot in this format.  A burst can put
                 # several shots into one group, because each RAW resembles the
                 # JPEG next to its own; those are not copies of each other.
@@ -2276,7 +2303,8 @@ def _split_by_format(
     previews: list[ImageRecord] = []
 
     for ext_items in by_ext.values():
-        ext_sorted = sorted(ext_items, key=lambda t: _sort_key(t[1], settings))
+        lean = _lean_copies([r for _i, r in ext_items], settings)
+        ext_sorted = sorted(ext_items, key=lambda t: _sort_key(t[1], settings, lean))
 
         # Exact duplicates are always trashed regardless of size
         exact_in_ext    = [(idx, m) for idx, m in ext_sorted if idx in exact_dup_indices]

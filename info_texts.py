@@ -248,12 +248,13 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
     ),
     "prefer_rich_metadata": (
         "Prefer Rich Metadata",
-        "When two images have identical resolution and format, prefer the one with "
-        "more EXIF metadata fields (camera model, GPS, lens info, etc.).\n\n"
-        "This helps keep the more 'complete' original when choosing between copies "
-        "that are otherwise equal in quality.\n\n"
+        "When two images have identical resolution and format, prefer the one that "
+        "still has its EXIF metadata (camera model, GPS, lens info, etc.).\n\n"
+        "Copies sent through messengers often lose it. A copy with less than half "
+        "of the fields of the other one counts as such; a small difference does "
+        "not matter.\n\n"
         "Tie-breaking order: resolution (if pixels strategy) or date (if oldest), "
-        "then metadata count if equal.\n\n"
+        "then metadata, then file size.\n\n"
         "Recommended: ON."
     ),
     "collect_metadata": (
