@@ -9,10 +9,11 @@ from __future__ import annotations
 import os
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 from pathlib import Path
 from typing import Callable
 
+import dialogs as messagebox
 import ui_icons
 from config import Settings
 

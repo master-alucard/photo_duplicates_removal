@@ -18,7 +18,7 @@ from typing import Callable, List, Optional
 _THUMB_SEMAPHORE = threading.Semaphore(12)
 
 import tkinter as tk
-from tkinter import font as tkfont, messagebox, ttk
+from tkinter import font as tkfont, ttk
 
 try:
     from PIL import Image as PILImage, ImageTk
@@ -26,6 +26,7 @@ try:
 except ImportError:
     _PIL_AVAILABLE = False
 
+import dialogs as messagebox
 import false_positives
 import selection_rules
 import ui_icons
@@ -418,7 +419,12 @@ def _mat_btn(
     )
     # Apply colors after creation (ttkbootstrap patches tk.Button constructor)
     btn.configure(bg=bg, fg=fg, activebackground=_darken_color(bg),
-                  activeforeground=fg, padx=12, pady=5)
+                  activeforeground=fg, padx=11, pady=4)
+    # Which button the keyboard is on; dark on light bars, white on dark ones.
+    # The padding is a pixel less for it, so the size stays the same.
+    around = str(parent.cget("bg"))
+    btn.configure(highlightthickness=2, highlightbackground=around,
+                  highlightcolor=on_colour(around))
     btn._mat_bg = bg
     btn._mat_fg = fg
 
@@ -572,6 +578,41 @@ def _fit_text(widget: tk.Widget, text: str, width: int) -> str:
             hi = mid - 1
     head = lo // 3
     return text[:head] + "…" + text[len(text) - (lo - head):]
+
+
+# Widgets that use the arrow keys themselves.
+_KEEP_THEIR_KEYS = {"Entry", "TEntry", "TCombobox", "Text", "Listbox", "Spinbox",
+                    "TSpinbox", "Scale", "TScale", "Radiobutton", "TRadiobutton",
+                    "Treeview", "Menu"}
+
+
+def _listen_for_keys(viewer: "ReportViewer") -> None:
+    """Send scroll and page keys of the window to the review on screen.
+
+    Bound once per window: Scan and Compare Scan have a review each, and every
+    look at one builds a new one.
+    """
+    top = viewer.winfo_toplevel()
+    viewers = getattr(top, "_reviews", None)
+    if viewers is None:
+        viewers = top._reviews = []         # type: ignore[attr-defined]
+
+        def _pressed(event: tk.Event) -> "Optional[str]":
+            viewers[:] = [v for v in viewers if v.winfo_exists()]
+            shown = next((v for v in viewers if v.winfo_ismapped()), None)
+            try:
+                kind = event.widget.winfo_class()
+                own = kind in _KEEP_THEIR_KEYS or (
+                    kind == "TNotebook" and event.keysym in ("Left", "Right"))
+            except (AttributeError, tk.TclError):   # an open drop-down list
+                own = True
+            if shown is None or own:
+                return None
+            shown._on_key(event.keysym)
+            return "break"
+        for key in ("Up", "Down", "Prior", "Next", "Home", "End", "Left", "Right"):
+            top.bind(f"<{key}>", _pressed, add="+")
+    viewers.append(viewer)
 
 
 def _bind_tooltip(widget: tk.Widget, text: "str | Callable[[], str]") -> None:
@@ -906,9 +947,14 @@ class ReportViewer(tk.Frame):
                                   _RV_BTN_PRIMARY, font_size=8)
         self._last_btn.pack(side=tk.LEFT, padx=(2, 10), pady=4)
 
+        # Packed last: it gives way when the window is too narrow for all of
+        # the bar, instead of the "Keep…" button.
         self._page_info_var = tk.StringVar(value="")
-        _tklabel(nav, bg=_M_SURFACE, fg=_M_TEXT2, textvariable=self._page_info_var,
-                 font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=8)
+        self._page_info_lbl = _tklabel(nav, bg=_M_SURFACE, fg=_M_TEXT2,
+                                       font=("Segoe UI", 9), anchor=tk.W, width=1)
+        self._page_info_lbl.bind("<Configure>", self._show_page_info)
+        self._page_info_var.trace_add("write", lambda *_: self._show_page_info())
+        _bind_tooltip(self._page_info_lbl, self._page_info_var.get)
 
         # Jump-to-unique / back-to-groups toggle button
         self._saved_groups_page: int = 0       # page to restore when leaving unique
@@ -953,6 +999,7 @@ class ReportViewer(tk.Frame):
                                   lambda: self._post_bulk_menu(self._bulk_btn),
                                   _RV_SELECT_BG, fg=_RV_SELECT_FG)
         self._bulk_btn.pack(side=tk.RIGHT, padx=2, pady=4)
+        self._page_info_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
 
         # ── Divider between nav bar and scroll area ────────────────────────
         _tkframe(self, bg=_M_DIVIDER, height=1).pack(fill=tk.X)
@@ -984,6 +1031,9 @@ class ReportViewer(tk.Frame):
         self._canvas.bind("<MouseWheel>", self._on_mousewheel)
         self._canvas_container.bind("<MouseWheel>", self._on_mousewheel)
         self._inner_frame.bind("<MouseWheel>", self._on_mousewheel)
+
+        _listen_for_keys(self)
+        self._canvas.focus_set()
 
         # Init solo vars; group vars are created lazily per page by _ensure_group_vars
         self._init_vars()
@@ -2126,7 +2176,7 @@ class ReportViewer(tk.Frame):
         self._reset_group_vars(idx)
 
         if saved:
-            msg = f"Remembered {new_pairs} pair(s)."
+            msg = f"Remembered {count_of(new_pairs, 'pair')}."
         else:
             msg = "Not saved -- this review only."
         try:
@@ -2163,7 +2213,7 @@ class ReportViewer(tk.Frame):
             return 0
         if not messagebox.askyesno(
             "Forget remembered non-duplicates",
-            f"Forget {_n_current} remembered \"not a duplicate\" pair(s)?\n\n"
+            f"Forget {count_of(_n_current, 'remembered pair')} marked as \"not a duplicate\"?\n\n"
             "Those matches will be proposed again on the next scan. "
             "No file is changed.",
             parent=self.winfo_toplevel(),
@@ -2174,7 +2224,7 @@ class ReportViewer(tk.Frame):
         n = store.clear()
         saved = false_positives.save_default(store)
         if saved:
-            msg = f"Forgot {n} pair(s)."
+            msg = f"Forgot {count_of(n, 'pair')}."
         else:
             msg = "Not saved -- list unchanged on disk."
         try:
@@ -2429,10 +2479,18 @@ class ReportViewer(tk.Frame):
                  "#455A64").pack(side=tk.LEFT, padx=10, pady=6)
 
         # ── Results card ──────────────────────────────────────────────────
-        scroll_host = tk.Canvas(self._results_frame, bg=_M_BG, highlightthickness=0)
-        scroll_host.pack(fill=tk.BOTH, expand=True)
+        scroll_host = tk.Canvas(self._results_frame, bg=_M_BG, highlightthickness=0,
+                                yscrollincrement=1)
+        scrollbar = ttk.Scrollbar(self._results_frame, orient=tk.VERTICAL,
+                                  command=scroll_host.yview)
+        scroll_host.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        scroll_host.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._results_canvas = scroll_host
         inner = tk.Frame(scroll_host, bg=_M_BG)
-        scroll_host.create_window((0, 0), window=inner, anchor=tk.NW)
+        window = scroll_host.create_window((0, 0), window=inner, anchor=tk.NW)
+        scroll_host.bind("<Configure>",
+                         lambda e: scroll_host.itemconfig(window, width=e.width))
         inner.bind("<Configure>",
                    lambda _: scroll_host.configure(scrollregion=scroll_host.bbox("all")))
 
@@ -2485,10 +2543,8 @@ class ReportViewer(tk.Frame):
         if errors:
             _stat_row("Errors:", f"{len(errors)}", fg=_M_ERROR)
             tk.Frame(card, height=1, bg=_M_DIVIDER).pack(fill=tk.X, pady=(10, 6))
-            for msg in errors[:15]:
-                tk.Label(card, text=f"  • {msg}",
-                         font=("Segoe UI", 8), bg=_M_SURFACE, fg=_M_ERROR,
-                         anchor=tk.W).pack(fill=tk.X)
+            self._line_list(card, [f"•  {msg}" for msg in errors], _M_ERROR,
+                            ("Segoe UI", 8)).pack(fill=tk.X)
 
         # ── Expandable file list ───────────────────────────────────────────
         file_list = trashed_paths or []
@@ -2505,13 +2561,9 @@ class ReportViewer(tk.Frame):
                     toggle_btn.configure(text=f"▼  Show {count_of(len(file_list), 'file')} moved")
                     _list_visible[0] = False
                 else:
-                    for p in file_list:
-                        tk.Label(
-                            list_frame,
-                            text=f"  • {Path(p).name}",
-                            font=("Consolas", 8), bg=_M_SURFACE, fg=_M_TEXT2,
-                            anchor=tk.W,
-                        ).pack(fill=tk.X, pady=1)
+                    self._line_list(
+                        list_frame, [f"•  {Path(p).name}" for p in file_list], _M_TEXT2,
+                        ("Consolas", 8)).pack(fill=tk.X)
                     list_frame.pack(fill=tk.X, pady=(4, 0))
                     toggle_btn.configure(text=f"▲  Hide file list")
                     _list_visible[0] = True
@@ -2523,6 +2575,30 @@ class ReportViewer(tk.Frame):
                 bg=_M_PRIMARY_TINT, fg=_M_PRIMARY, font_size=8,
             )
             toggle_btn.pack(anchor=tk.W)
+        self._bind_mousewheel_recursive(scroll_host)
+
+    def _line_list(self, parent: tk.Widget, lines: "list[str]", colour: str,
+                   font: tuple) -> tk.Frame:
+        """Any number of lines; more than 20 scroll in a box of their own.
+
+        Tk cannot show a column of labels higher than 32,767 pixels, which
+        about 1,700 file names reach.
+        """
+        box = tk.Frame(parent, bg=_M_SURFACE)
+        text = tk.Text(box, height=min(20, len(lines)), wrap=tk.WORD, font=font,
+                       relief=tk.FLAT, bd=0, padx=8, pady=2, highlightthickness=0,
+                       cursor="arrow")
+        text.configure(bg=_M_SURFACE, fg=colour)
+        text.insert("1.0", "\n".join(lines))
+        text.configure(state=tk.DISABLED)
+        if len(lines) > 20:
+            bar = ttk.Scrollbar(box, orient=tk.VERTICAL, command=text.yview)
+            text.configure(yscrollcommand=bar.set)
+            bar.pack(side=tk.RIGHT, fill=tk.Y)
+        else:
+            text.bind("<MouseWheel>", self._on_mousewheel)
+        text.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        return box
 
     def _restore_review(self) -> None:
         """Destroy any inline panel and restore the scrollable review canvas."""
@@ -2732,7 +2808,7 @@ class ReportViewer(tk.Frame):
         if errors:
             error_handler.show_warning(
                 self, "Some files skipped",
-                user_msg=f"{len(errors)} file(s) could not be prepared for calibration.",
+                user_msg=f"{count_of(len(errors), 'file')} could not be prepared for calibration.",
                 detail="\n".join(errors[:10]),
             )
 
@@ -3803,7 +3879,7 @@ class ReportViewer(tk.Frame):
 
     def _bind_mousewheel_recursive(self, widget: tk.Widget) -> None:
         """Bind mousewheel scroll to widget and all descendants (iterative, non-blocking)."""
-        _skip = (ttk.Scrollbar, ttk.Scale, ttk.Combobox)
+        _skip = (ttk.Scrollbar, ttk.Scale, ttk.Combobox, tk.Text)
         stack = [widget]
         handler = self._on_mousewheel
         while stack:
@@ -3817,9 +3893,36 @@ class ReportViewer(tk.Frame):
 
     def _on_mousewheel(self, event: tk.Event) -> str:
         # yscrollincrement=1 → each unit = 1 pixel; scroll ~100 px per notch
-        px = int(-1 * (event.delta / 120) * 100)
-        self._canvas.yview_scroll(px, "units")
+        self._scroll_by(int(-1 * (event.delta / 120) * 100))
         return "break"   # stop event propagation → prevents duplicate scrolls
+
+    def _scroll_canvas(self) -> tk.Canvas:
+        """What the wheel and the keys move: the page, or the panel over it."""
+        panel = getattr(self, "_results_canvas", None)
+        return panel if panel is not None and panel.winfo_exists() else self._canvas
+
+    def _scroll_by(self, px: int) -> None:
+        canvas = self._scroll_canvas()
+        if canvas.yview() != (0.0, 1.0):        # else Tk moves a short page away
+            canvas.yview_scroll(px, "units")
+
+    def _on_key(self, key: str) -> None:
+        """Arrows, Page Up/Down, Home and End scroll; Left and Right turn pages."""
+        canvas = self._scroll_canvas()
+        page = max(60, canvas.winfo_height() - 80)
+        steps = {"Up": -60, "Down": 60, "Prior": -page, "Next": page}
+        if key in steps:
+            self._scroll_by(steps[key])
+        elif key in ("Home", "End"):
+            canvas.yview_moveto(0.0 if key == "Home" else 1.0)
+        elif canvas is self._canvas and self._canvas_container.winfo_manager():
+            self._prev_page() if key == "Left" else self._next_page()
+
+    def _show_page_info(self, _event: "tk.Event | None" = None) -> None:
+        lbl = self._page_info_lbl
+        width = lbl.winfo_width()
+        lbl.configure(text=_fit_text(lbl, self._page_info_var.get(), width - 4)
+                      if width > 1 else self._page_info_var.get())
 
     def _on_frame_configure(self, _event=None) -> None:
         # Update scrollregion only when the frame actually changed size

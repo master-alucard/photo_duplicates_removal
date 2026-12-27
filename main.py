@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 import tkinter as tk
-from tkinter import filedialog, font as tkfont, messagebox, ttk
+from tkinter import filedialog, font as tkfont, ttk
 from ttkbootstrap import Style as _TtkbStyle
 
 # ── dependency check ─────────────────────────────────────────────────────────
@@ -77,6 +77,7 @@ from mover import (
 from reporter import generate_report
 from report_viewer import ReportViewer, follow_restored, ticked_groups
 from about_tab import build_about_tab
+import dialogs as messagebox
 import false_positives
 from library_tab import build_library_tab
 import error_handler
@@ -86,7 +87,7 @@ import error_handler
 
 SETTINGS_PATH = user_data_path("settings.json")
 HISTORY_PATH  = user_data_path("scan_history.json")
-PHASE_NAMES   = ["Discovery", "Hashing", "Comparing", "Metadata", "Moving", "Report"]
+PHASE_NAMES   = ["Discovery", "Hashing", "Videos", "Comparing", "Metadata", "Moving", "Report"]
 _CUSTOM_PHASES = ["Main folder", "Check folder", "Comparing", "Report"]
 
 # ── Material Design 3 colour tokens (light defaults, overwritten by _apply_theme) ──
@@ -849,6 +850,7 @@ class App:
         self._custom_is_paused: bool = False
         self._custom_groups:     list = []
         self._review_moves: "dict[str, set[Path]]" = {}
+        self._phase_names:       list = list(PHASE_NAMES)
         self._custom_lost:       list = []
         self._custom_total:      int = 0
         self._lost_folders:      list = []
@@ -4996,7 +4998,7 @@ class App:
         strat_label = "Largest resolution" if strat == "pixels" else "Oldest file date"
         confirm = messagebox.askyesno(
             "Apply Merge",
-            f"This will {verb} {n} file(s) to:\n"
+            f"This will {verb} {count_of(n, 'file')} to:\n"
             f"  {plan.main_folder}\n\n"
             f"Mode: {mode_label}\n"
             f"Total size: {size_str}\n"
@@ -5156,7 +5158,7 @@ class App:
             trash_count = sum(len(v) for v in plan.source_trash.values())
         confirm = messagebox.askyesno(
             "Move Duplicates to Trash",
-            f"This will move {trash_count} file(s) — {mode_desc} — to a 'trash'\n"
+            f"This will move {count_of(trash_count, 'file')} — {mode_desc} — to a 'trash'\n"
             f"subfolder next to each source file.\n\nProceed?",
             parent=self.root,
         )
@@ -5328,7 +5330,7 @@ class App:
                 tk.Label(row, text=f"  • {leaf}",
                          font=("Segoe UI", 9), bg=_CARD_BG, fg=_M_TEXT2,
                          anchor=tk.W).pack(side=tk.LEFT)
-                tk.Label(row, text=f"{len(trash_paths)} dup(s)",
+                tk.Label(row, text=count_of(len(trash_paths), "duplicate"),
                          font=("Segoe UI", 9), bg=_CARD_BG,
                          fg=(_M_ERROR if trash_paths else _M_HINT5),
                          anchor=tk.E).pack(side=tk.RIGHT, padx=(0, 4))
@@ -5885,9 +5887,12 @@ class App:
         # Switch to Scan tab so user sees progress
         self._nb.select(self._tab_scan)
 
-        self._tracker = PhaseTracker(PHASE_NAMES)
+        # Videos come between reading and comparing the photos.
+        self._phase_names = [n for n in PHASE_NAMES
+                             if n != "Videos" or self.settings.include_videos]
+        self._tracker = PhaseTracker(self._phase_names)
         self._tracker.start_phase("Discovery", 1)
-        self._phase_label_var.set("Phase 1/6: Discovering images…")
+        self._phase_label_var.set(f"Phase 1/{len(self._phase_names)}: Discovering images…")
         self._progress_bar["value"] = 0
         self._progress_bar["mode"]  = "indeterminate"
         self._progress_bar.start(12)
@@ -6052,9 +6057,11 @@ class App:
         self._check_sleep_gap(self._tracker)
         if self._tracker.current_phase_name != phase_name:
             self._tracker.finish_phase()
-            phase_num = PHASE_NAMES.index(phase_name) + 1 if phase_name in PHASE_NAMES else "?"
             self._tracker.start_phase(phase_name, max(total, 1))
-            self._phase_label_var.set(f"Phase {phase_num}/{len(PHASE_NAMES)}: {phase_name}…")
+            names = self._phase_names
+            self._phase_label_var.set(
+                (f"Phase {names.index(phase_name) + 1}/{len(names)}: "
+                 if phase_name in names else "") + f"{phase_name}…")
             self._progress_bar.stop()
             self._progress_bar["mode"] = "determinate"
             # Brief accent flash on phase change
@@ -6455,7 +6462,7 @@ class App:
             return
         if not messagebox.askyesno(
             "Forget remembered non-duplicates",
-            f"Forget {n} remembered \"not a duplicate\" pair(s)?\n\n"
+            f"Forget {count_of(n, 'remembered pair')} marked as \"not a duplicate\"?\n\n"
             "Those matches will be proposed again on the next scan. "
             "No file is changed.",
             parent=self.root,
@@ -6673,7 +6680,7 @@ class App:
                         )
                         messagebox.showwarning(
                             "Nothing Moved",
-                            f"No files were moved ({errs} error(s)).\n\n{detail}",
+                            f"No files were moved ({count_of(errs, 'error')}).\n\n{detail}",
                             parent=self.root,
                         )
                     else:
