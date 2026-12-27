@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from media_formats import real_names
+from media_formats import real_names, walk_files
 
 # ── Version stamps ─────────────────────────────────────────────────────────────
 
@@ -759,17 +759,18 @@ def load_scan_cache(folder: "str | Path") -> "tuple[Optional[dict], Optional[Lib
 
 
 def inject_records_into_cache(cache: "Optional[dict]", records: list) -> dict:
-    """Return *cache* with *records* added as trusted entries.
+    """Return *cache* with *records* added.
 
     Used when resuming a paused scan: records already hashed in the interrupted
-    run are injected so they are not re-hashed. Accepts ``None`` and returns a
-    usable dict either way.
+    run are injected so they are not re-hashed, unless the file has changed
+    since. Accepts ``None`` and returns a usable dict either way.
     """
     if cache is None:
         cache = {}
     for rec in records:
         try:
-            cache[str(rec.path.resolve())] = FileRecord.from_image_record(rec)
+            cache[str(rec.path.resolve())] = FileRecord.from_image_record(
+                rec, st_mtime=getattr(rec, "written", 0.0) or None)
         except Exception:
             pass   # a single unconvertible record must not lose the whole cache
     return cache
@@ -800,8 +801,9 @@ def writeback_scan_results(folder: "str | Path", records: list,
                 cache[name] = known[name]
                 continue
             try:
-                st = rec.path.stat()
-                entry = FileRecord.from_image_record(rec, st_mtime=st.st_mtime)
+                # The time of the content that was read, not of right now.
+                written = getattr(rec, "written", 0.0) or rec.path.stat().st_mtime
+                entry = FileRecord.from_image_record(rec, st_mtime=written)
             except Exception:
                 # File vanished between hashing and writeback -- store without
                 # the mtime; the staleness check will re-hash it next time.
@@ -893,12 +895,8 @@ def update_folder(
     exts_wanted = IMAGE_EXTENSIONS | (RAW_EXTENSIONS if want_raw else set())
 
     try:
-        if getattr(settings, "recursive", True):
-            all_files = [p for p in folder.rglob("*")
-                         if p.is_file() and p.suffix.lower() in exts_wanted]
-        else:
-            all_files = [p for p in folder.iterdir()
-                         if p.is_file() and p.suffix.lower() in exts_wanted]
+        all_files = [path for _folder, path in walk_files(
+            folder, exts_wanted, getattr(settings, "recursive", True))]
     except (PermissionError, OSError):
         all_files = []
 

@@ -203,6 +203,7 @@ def clone_record(rep: Any, path: "Path", mtime: "Optional[float]" = None) -> Any
     """
     from dataclasses import replace
 
+    written = 0.0
     if mtime is None:
         try:
             st = os.stat(path)
@@ -212,6 +213,7 @@ def clone_record(rep: Any, path: "Path", mtime: "Optional[float]" = None) -> Any
             # at "when did this photo first exist here".  A clone computed by a
             # different rule would rank differently under keep-oldest.
             mtime = min(st.st_mtime, st.st_ctime)
+            written = st.st_mtime
         except OSError:
             mtime = getattr(rep, "mtime", 0.0)
 
@@ -220,6 +222,7 @@ def clone_record(rep: Any, path: "Path", mtime: "Optional[float]" = None) -> Any
         rep,
         path=Path(path),
         mtime=mtime,
+        written=written,
         companions=[],
         histogram=list(hist) if hist else hist,
     )

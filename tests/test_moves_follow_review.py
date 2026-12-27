@@ -36,6 +36,7 @@ def shots(tmp_path):
             r.path = tmp_path / "src" / name
             r.path.parent.mkdir(exist_ok=True)
             r.path.write_text(name)
+            r.file_size = len(name)
         g.is_ambiguous = i > 1
     return groups
 

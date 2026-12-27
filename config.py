@@ -31,7 +31,7 @@ if sys.platform == "win32" and hasattr(platform, "_wmi_query"):
 #   1  — raw_use_embedded_thumb default changed to True (commit 925431d);
 #         cross_format_threshold_factor locked to 6.0 (commit 3233345/5f63627)
 #   2  — use_rawpy (RAW comparison) is on by default
-_SETTINGS_VERSION = 2
+_SETTINGS_VERSION = 3
 
 
 @dataclass
@@ -239,6 +239,13 @@ def _migrate(s: Settings, raw_data: dict) -> None:
         # that has to stay the user's own decision.
         if not s.use_rawpy and s.keep_all_formats:
             s.use_rawpy = True
+
+    if file_version < 3:
+        # v2 -> v3: a scan only shows what it found; moving is a step of its
+        # own.  Version 1.0.0 had a switch for "move right after the scan".  It
+        # is gone, but its value was still obeyed: files were moved without a
+        # question, and no screen said why.
+        s.dry_run = True
 
     if file_version < _SETTINGS_VERSION:
         s.settings_version = _SETTINGS_VERSION

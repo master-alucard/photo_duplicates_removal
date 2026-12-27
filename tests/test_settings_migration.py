@@ -44,4 +44,4 @@ def test_other_values_survive(tmp_path, version):
     s = _load(tmp_path, settings_version=version, threshold=9, src_folder=r"C:\x",
               video_match_size=False, dry_run=False)
     assert (s.threshold, s.src_folder, s.video_match_size, s.dry_run) == (
-        9, r"C:\x", False, False)
+        9, r"C:\x", False, True)       # no switch for dry_run, see config.py

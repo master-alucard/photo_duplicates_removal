@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -192,8 +193,11 @@ class TestMoveGroups:
         f = tmp_path / name
         f.write_bytes(b"pixel")
         preview = MagicMock()
-        preview.path = f
+        preview.path, preview.file_size, preview.written = f, 5, 0
         group = MagicMock()
+        kept = tmp_path / "kept.jpg"
+        kept.write_bytes(b"pixel")
+        group.originals = [SimpleNamespace(path=kept)]
         group.is_ambiguous = ambiguous
         group.previews = [preview]
         group.group_id = "g0001"

@@ -30,7 +30,7 @@ def _file(path: Path, text: str = "x") -> Path:
 
 
 def _group(folder: Path, n: int = 0):
-    rec = lambda name: SimpleNamespace(path=_file(folder / name, name), file_size=5)
+    rec = lambda name: SimpleNamespace(path=_file(folder / name, name), file_size=len(name))
     return SimpleNamespace(group_id=f"g{n}", is_ambiguous=False, is_series=False,
                            originals=[rec(f"keep{n}.jpg")], previews=[rec(f"copy{n}.jpg")])
 
@@ -50,7 +50,18 @@ def bin_(monkeypatch):
         Path(path).unlink()
     monkeypatch.setattr(mover, "_send_to_os_trash", send)
     monkeypatch.setattr(mover, "os_trash_available", lambda: True)
+    monkeypatch.setattr(mover, "has_recycle_bin", lambda _path: True)
     return gone
+
+
+def _on_disk(viewer, folder: Path) -> Path:
+    """Give the first group of *viewer* real files; returns the copy."""
+    for rec in (*viewer._groups[0].originals, *viewer._groups[0].previews):
+        rec.path = _file(folder / rec.path.name, rec.path.name)
+        rec.file_size = rec.path.stat().st_size
+    copies = viewer._groups[0].previews
+    del copies[1:]
+    return copies[0].path
 
 
 # ── the undo log ─────────────────────────────────────────────────────────────
@@ -134,8 +145,7 @@ def test_the_review_does_not_offer_revert_for_the_recycle_bin(tmp_path, bin_, at
     viewer = _make_viewer(_get_root(), n_groups=1)
     try:
         viewer._settings.use_os_trash = True
-        copy = viewer._groups[0].previews[0]
-        copy.path = _file(tmp_path / "copy.jpg")
+        copy = _on_disk(viewer, tmp_path)
         viewer._out_folder = str(tmp_path / "out")
         viewer._on_apply()
         _get_root().update()
@@ -143,7 +153,7 @@ def test_the_review_does_not_offer_revert_for_the_recycle_bin(tmp_path, bin_, at
         assert "Moved to Recycle Bin" in text and "restore them there" in text
         assert "Trash folder" not in text
         assert not viewer._revert_frame.winfo_manager()
-        assert viewer.moved_files()[1] == set()
+        assert viewer._moves.everything() == {copy: None} and not viewer._moves.in_trash()
     finally:
         viewer.destroy()
 
@@ -151,14 +161,13 @@ def test_the_review_does_not_offer_revert_for_the_recycle_bin(tmp_path, bin_, at
 def test_the_review_still_offers_revert_for_the_trash_folder(tmp_path, at_once):
     viewer = _make_viewer(_get_root(), n_groups=1)
     try:
-        copy = viewer._groups[0].previews[0]
-        copy.path = _file(tmp_path / "copy.jpg")
+        copy = _on_disk(viewer, tmp_path)
         viewer._out_folder = str(tmp_path / "out")
         viewer._on_apply()
         _get_root().update()
         assert "Trash folder:" in "\n".join(_texts(viewer._results_frame))
         assert viewer._revert_frame.winfo_manager()
-        assert viewer.moved_files() == (str(tmp_path / "out"), {tmp_path / "copy.jpg"})
+        assert viewer._moves.in_trash() == {copy: tmp_path / "out" / "trash" / copy.name}
     finally:
         viewer.destroy()
 
@@ -190,7 +199,7 @@ def app(window, monkeypatch, tmp_path):
     (tmp_path / "out").mkdir()
     window._solo_originals, window.scan_records = [], []
     window._scan_selection_cache = None
-    window._review_moves.clear()
+    window._moves.clear()
     window._last_scan_info = {"src_folder": "x", "total_files": 4, "groups": 1}
     return window
 
@@ -216,9 +225,10 @@ def test_revert_all_covers_another_folder_chosen_in_the_review(app, tmp_path):
     app._last_scan_out_folder = str(tmp_path / "out")
     moved, older = _file(tmp_path / "m.jpg"), _file(tmp_path / "older.jpg")
     other = tmp_path / "other"
-    trash_files([older, moved], other / "trash")
-    app._note_review_moves(
-        SimpleNamespace(moved_files=lambda: (str(other), {moved})), app._last_scan_out_folder)
+    trash_files([older], other / "trash")
+    went = []
+    trash_files([moved], other / "trash", moved_out=went)
+    app._moves.add(went, other)             # as the review does
     app._revert_all()
     # Only what this review moved; that log may hold more than this scan.
     assert moved.exists() and not older.exists()

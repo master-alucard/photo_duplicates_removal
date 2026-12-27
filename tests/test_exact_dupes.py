@@ -325,7 +325,7 @@ def test_a_cloned_record_is_indistinguishable_to_the_grouper(tmp_path):
 
     # Enumerated from the dataclass rather than listed by hand, so a field
     # added to ImageRecord later cannot quietly escape this check.
-    per_file = {"path", "mtime", "companions"}
+    per_file = {"path", "mtime", "written", "companions"}
     for field in dataclasses.fields(rep):
         if field.name in per_file:
             continue
@@ -359,6 +359,8 @@ def test_clone_record_handles_exactly_the_known_imagerecord_fields():
         "hash_source", "duration", "video",
         # str: which optional values were read (immutable, same for a copy).
         "measured",
+        # float: set from the copy's own file time in clone_record.
+        "written",
     }
     actual_fields = {f.name for f in dataclasses.fields(ImageRecord)}
 

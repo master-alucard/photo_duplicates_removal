@@ -39,16 +39,62 @@ def _in_folder(path: Path, resolved_folder: Path) -> bool:
         return False
 
 
+def _file_number(path: Path) -> "Optional[tuple]":
+    """What Windows identifies a file by, whatever name leads to it."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    # A disk without file numbers says 0; size and time guard against network
+    # drives that hand out the same numbers as another one.
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) if st.st_ino else None
+
+
 def one_record_per_file(records: list) -> list:
     """Drop records of a file that is already in the list under another path.
 
     Two scanned folders can overlap.  Without this a photo is grouped with
-    itself and its only copy is offered for the trash.
+    itself and its only copy is offered for the trash.  A network folder can
+    have several names (\\\\nas, its address, a drive letter) that no path
+    comparison can match, so files on the same disk are also compared by number.
     """
     first: dict = {}
     for name, rec in zip(real_names(r.path for r in records), records):
         first.setdefault(os.path.normcase(name), rec)
-    return list(first.values())
+    anchors = {os.path.normcase(Path(name).anchor) for name in first}
+    if len(anchors) < 2:
+        return list(first.values())         # one name for the disk
+    disks: dict = {}
+    for anchor in anchors:
+        number = _file_number(Path(anchor))
+        disks.setdefault(number and number[0], []).append(anchor)
+    shared = {a for number, same in disks.items() if number is None or len(same) > 1
+              for a in same}
+    seen, kept = set(), []
+    for name, rec in first.items():
+        if os.path.normcase(Path(name).anchor) in shared:
+            number = _file_number(rec.path)
+            if number in seen:
+                continue
+            if number is not None:
+                seen.add(number)
+        kept.append(rec)
+    return kept
+
+
+def path_through(folder: Path, other: Path) -> Path:
+    """*folder* as a path inside *other* when it is, else *folder*.
+
+    Says for ``\\\\192.168.1.5\\photos\\2024`` and ``Z:\\`` that the first is
+    ``Z:\\2024``.  All later checks compare paths, and would take the two for
+    different places.
+    """
+    there = _file_number(other)
+    if there is not None:
+        for parent in (folder, *folder.parents):
+            if _file_number(parent) == there:
+                return other / folder.relative_to(parent)
+    return folder
 
 
 def folders_are_nested(a: Path, b: Path) -> bool:
@@ -209,6 +255,18 @@ def reclassify_compare_groups(groups: list, main_folder: Path,
     return cross_groups, within_check_groups
 
 
+def same_files(before: list, now: list) -> bool:
+    """True when both lists hold the same, unchanged files in the same order.
+
+    Only then may a paused comparison go on where it stopped: what it has
+    found so far refers to the files by their position in the list.
+    """
+    def seen(r) -> tuple:
+        return str(r.path), r.file_size, getattr(r, "written", 0.0)
+    return len(before) == len(now) and all(
+        seen(a) == seen(b) and seen(a)[2] for a, b in zip(before, now))
+
+
 @dataclass
 class VideoResult:
     """Outcome of the video part of a scan."""
@@ -321,8 +379,8 @@ def collect_folder_records(
             ``LibraryOptions.effective_trust`` -- never a raw user flag, or
             browse mode could serve stale hashes.
         resume_records: records already hashed by an interrupted run. When
-            given they are injected into the cache and trusted unconditionally
-            (they were just computed), overriding *trust*.
+            given they are injected into the cache.  A file that was changed
+            since then is read again: a pause can last for days.
         writeback: persist results for future scans. The regular scan's resume
             path passes False -- see the note in the caller; kept as a parameter
             rather than normalized so this stays a behavior-preserving change.
@@ -332,9 +390,6 @@ def collect_folder_records(
 
     if resume_records is not None:
         cache = inject_records_into_cache(cache, resume_records)
-        trust_library = True
-    else:
-        trust_library = trust
 
     lost: list = []
     records = collect_images(
@@ -345,7 +400,7 @@ def collect_folder_records(
         pause_flag=pause_flag,
         failed_paths=failed_paths,
         library_cache=cache,
-        trust_library=trust_library,
+        trust_library=trust,
     )
 
     if writeback:

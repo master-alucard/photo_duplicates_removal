@@ -32,7 +32,7 @@ from typing import Callable, Iterator, Optional
 import numpy as np
 
 import video_match as vm
-from media_formats import VIDEO_EXTENSIONS, skip_name_set, walk_files
+from media_formats import VIDEO_EXTENSIONS, skip_name_set, walk_files, without_links
 
 ProgressCb = Callable[[str, int, int, str], None]
 
@@ -252,9 +252,10 @@ def video_thumbnail(path: Path, max_px: int = 480):
 
 def _walk(folder: Path, skip_paths: "set[Path]", settings,
           lost: "Optional[list]" = None) -> "list[Path]":
-    return [path for _folder, path in walk_files(
+    found = [path for _folder, path in walk_files(
         folder, VIDEO_EXTENSIONS, settings.recursive, skip_paths,
         skip_name_set(settings), lost)]
+    return without_links(found, [str(p.resolve()) for p in found])[0]
 
 
 def _workers(settings, folder: Path) -> int:
@@ -368,7 +369,7 @@ def collect_videos(
         record = ImageRecord(
             path=path, width=info.width, height=info.height,
             file_size=stat.st_size, phash=zero, dhash=zero,
-            mtime=min(stat.st_mtime, stat.st_ctime),
+            mtime=min(stat.st_mtime, stat.st_ctime), written=stat.st_mtime,
             brightness=128.0, histogram=[], is_video=True,
             duration=info.duration, video=info,
         )

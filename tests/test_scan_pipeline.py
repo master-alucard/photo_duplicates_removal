@@ -120,14 +120,13 @@ class TestTrustAndResume:
             "staleness checks must run unless trust is explicitly requested"
         )
 
-    def test_resume_records_force_trust_regardless_of_trust_arg(self, tmp_path):
-        """Resumed records were just computed by the interrupted run, so they
-        are trusted even when the folder itself is in browse mode."""
+    def test_resumed_records_are_checked_like_the_cache(self, tmp_path):
+        """A pause can last for days: a file changed since is read again."""
         src = _make_images(tmp_path / "src", 1)
         with patch("scan_pipeline.collect_images", return_value=[]) as m:
             collect_folder_records(src, set(), _settings(),
                                    trust=False, resume_records=[])
-        assert m.call_args.kwargs["trust_library"] is True
+        assert m.call_args.kwargs["trust_library"] is False
 
     def test_resume_records_are_injected_into_the_cache(self, tmp_path):
         src = _make_images(tmp_path / "src", 2)

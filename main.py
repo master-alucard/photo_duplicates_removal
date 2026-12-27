@@ -14,7 +14,7 @@ import time
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, ttk
@@ -68,11 +68,11 @@ from scanner import collect_images, find_groups, scan_skip_paths
 from scan_request import ScanRequest
 from scan_pipeline import (collect_folder_records, compute_solo_originals,
                           folders_are_nested, inner_folder_of,
-                          compare_roles, find_video_groups, one_record_per_file,
+                          compare_roles, find_video_groups, one_record_per_file, path_through, same_files,
                           reclassify_compare_groups)
 from mover import (
-    UndoLogBusy, move_groups, ops_log_path, recycled_count, revert_operations,
-    start_new_run, trash_files, uses_recycle_bin,
+    MovedFiles, UndoLogBusy, move_groups, ops_log_path, recycled_count, revert_operations,
+    start_new_run, trash_files, undo_log_in_use, uses_recycle_bin,
 )
 from reporter import generate_report
 from report_viewer import ReportViewer, follow_restored, ticked_groups
@@ -267,6 +267,26 @@ def _eta_text(eta: str) -> str:
 
 def _trash_name(to_bin: bool) -> str:
     return "the Recycle Bin" if to_bin else "trash"
+
+
+def _move_text(moved: int, to_bin: bool, went: "Iterable[tuple]" = (), source: str = "") -> str:
+    """"Moved 3 duplicates to trash."  *went* says which of them really went to
+    the Recycle Bin: not every drive has one."""
+    in_folder = sum(1 for _src, dest in went if dest is not None) if to_bin else 0
+    text = f"Moved {count_of(moved, 'duplicate')} {source}to {_trash_name(to_bin and in_folder < moved)}."
+    if in_folder:
+        text += (f"  {count_of(in_folder, 'file')} went to the trash folder, because "
+                 "Windows would have deleted " + ("it" if in_folder == 1 else "them") + " for good.")
+    return text
+
+
+def _first_lines(problems: "list[str]", count: int, most: int = 8) -> str:
+    """What to show of a list that can have thousands of lines."""
+    lines = [f"•  {p}" for p in problems[:most]]
+    if len(problems) > most:
+        lines.append(f"… and {len(problems) - most:,} more")
+    verb = "was" if count == 1 else "were"
+    return f"{count_of(count, 'file')} {verb} not moved.\n\n" + "\n".join(lines)
 
 
 def _nothing_found_text(files: int, unread: "list[str]") -> str:
@@ -847,7 +867,11 @@ class App:
         self._custom_paused_state = None
         self._custom_is_paused: bool = False
         self._custom_groups:     list = []
-        self._review_moves: "dict[str, set[Path]]" = {}
+        # What "Revert All" brings back, for the scan and the Compare Scan on
+        # screen.  The entry in the history that each of them has.
+        self._moves:             MovedFiles = MovedFiles()
+        self._custom_moves:      MovedFiles = MovedFiles()
+        self._custom_history_entry: "dict | None" = None
         self._phase_names:       list = list(PHASE_NAMES)
         self._custom_lost:       list = []
         self._custom_video_note = ""
@@ -1531,8 +1555,12 @@ class App:
             for w in self._results_viewer_host.winfo_children():
                 if isinstance(w, ReportViewer):
                     self._scan_selection_cache = w.export_selection_cache()
-                    self._note_review_moves(w, out)
                     break
+            if self._moves.everything():
+                _mat_enable(self.revert_all_btn)
+            elif self._last_scan_info.get("applied"):       # reverted in the review
+                self._mark_applied(self._last_scan_info, applied=False)
+                self._update_results_tab_ui()
             self._results_viewer_host.pack_forget()
             for w in self._results_viewer_host.winfo_children():
                 w.destroy()
@@ -1552,17 +1580,9 @@ class App:
             on_close_cb=_on_close,
             selection_cache=self._scan_selection_cache,
             out_folder=out,
+            moves=self._moves,
         )
         viewer.pack(fill=tk.BOTH, expand=True)
-
-    def _note_review_moves(self, viewer: ReportViewer, out: str) -> None:
-        """Files moved in the review can go back with Revert All, too."""
-        folder, paths = viewer.moved_files()
-        if not paths:
-            return
-        _mat_enable(self.revert_all_btn)
-        if folder and Path(folder) != Path(out or folder):
-            self._review_moves.setdefault(folder, set()).update(paths)
 
     def _show_results_tab(self) -> None:
         """Show inline scan results within the Scan tab (replaces old separate Results tab)."""
@@ -2173,6 +2193,11 @@ class App:
         lines.append(f"{'Would be ' + done if verb else done.capitalize()}: {action_count:,}")
         lines.append(f"Skipped:  {result.get('skipped', 0):,}")
         lines.append(f"Errors:   {result.get('errors', 0):,}")
+        if result.get("problem"):
+            lines.append(f"Ended early, the other files are where they were: "
+                         f"{' '.join(result['problem'].split())}")
+        for path in result.get("lost_folders", []):
+            lines.append(f"Folder could not be opened: {path}")
         for path in result.get("sidecar_errors", []):
             lines.append(f"Edit file not moved or copied: {path}")
         for path in result.get("left_overs", []):
@@ -2194,6 +2219,9 @@ class App:
 
         self._set_date_org_result("\n".join(lines))
 
+        if result.get("problem"):
+            messagebox.showwarning("Organize by Date", result["problem"], parent=self.root)
+            return
         # Toast
         if not result.get("dry_run") and not self._date_org_stop_flag[0]:
             n = result.get("moved", 0) + result.get("copied", 0)
@@ -2233,6 +2261,11 @@ class App:
                                 parent=self.root)
             return
 
+        if undo_log_in_use(base):
+            messagebox.showinfo("Files Are Being Moved",
+                                "Files are being moved in this folder right now.\n"
+                                "Try again in a moment.", parent=self.root)
+            return
         if not messagebox.askyesno(
             "Revert last run?",
             f"This will move every file recorded in operations_log.json back to its "
@@ -2940,7 +2973,7 @@ class App:
     def _update_custom_results_ui(
         self, n_main: int, n_check: int, n_cross: int,
         n_dups: int, dry_run: bool, src_folder: str,
-        duration_s: float = 0.0,
+        duration_s: float = 0.0, date: str = "",
     ) -> None:
         """Rebuild the compare-scan stats card and show action buttons."""
         for w in self._custom_results_info_card.winfo_children():
@@ -2951,7 +2984,7 @@ class App:
 
         hdr = tk.Frame(self._custom_results_info_card, bg=_CARD_BG)
         hdr.pack(fill=tk.X, padx=16, pady=(12, 4))
-        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        ts = date or datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         tk.Label(hdr, text="✅  Compare Scan Complete",
                  font=("Segoe UI", 12, "bold"), bg=_CARD_BG, fg=bar_col).pack(side=tk.LEFT)
         tk.Label(hdr, text=ts, font=("Segoe UI", 8),
@@ -3056,6 +3089,8 @@ class App:
         self._custom_video_note  = ""
         self._custom_report_path = None
         self._custom_selection_cache = None   # clear selection cache on new scan
+        self._custom_moves         = MovedFiles()
+        self._custom_history_entry = None
         _mat_disable(self._cr_accept_btn)
         _mat_disable(self._cr_browser_btn)
         _mat_disable(self._cr_inapp_btn)
@@ -3132,6 +3167,9 @@ class App:
                 "The Check folder could not be found.\nCheck that the path is correct and the drive is connected.",
                 detail=f"Path: {check}")
             return
+        # One folder can have several names: \\nas, its address, a drive letter.
+        check_path = path_through(check_path, main_path)
+        main_path = path_through(main_path, check_path)
         if main_path.resolve() == check_path.resolve():
             error_handler.show_warning(self.root, "Same Folder",
                 "The Main and Check folders must be different.\nPlease select two separate folders.")
@@ -3167,7 +3205,7 @@ class App:
         # Freeze this scan's output folder so later edits to the field can't
         # redirect the accept/manual-trash moves (#159 class, compare scan).
         self._custom_last_scan_out = out
-        self._custom_scan_folders = (main, check)
+        self._custom_scan_folders = (str(main_path), str(check_path))
         self._custom_stop_flag[0]  = False
         self._custom_pause_flag[0] = False
         self._custom_is_paused     = False
@@ -3177,6 +3215,8 @@ class App:
         self._custom_video_note    = ""
         self._custom_report_path   = None
         self._custom_selection_cache = None
+        self._custom_moves         = MovedFiles()
+        self._custom_history_entry = None
         self._custom_results_status_var.set("")
         self._lock_settings()
 
@@ -3326,15 +3366,34 @@ class App:
             if resume_state is not None:
                 from scan_state import deserialize_record
                 rp = resume_state.phase
+                # Files are looked at again: a pause can last for days.  This
+                # also finds those that cannot be read once more.
+                _again = dict(progress_cb=cb, stop_flag=self._custom_stop_flag,
+                              pause_flag=self._custom_pause_flag, lost_folders=lost)
+                _same = True
                 if rp in ("main_done", "check_hashing", "check_done", "comparing"):
-                    main_records = [deserialize_record(r) for r in resume_state.main_records]
+                    before = [deserialize_record(r) for r in resume_state.main_records]
+                    cb(f"Restored {len(before)} main records.", 0, 0, "Main folder")
+                    main_records = collect_folder_records(
+                        main_path, skip_paths, settings, failed_paths=main_failed,
+                        resume_records=before, writeback=False, **_again)
+                    _same = same_files(before, main_records)
                     _skip_main = True
-                    cb(f"Restored {len(main_records)} main records.", 0, 0, "Main folder")
                 if rp in ("check_done", "comparing"):
-                    check_records = [deserialize_record(r) for r in resume_state.check_records]
+                    before = [deserialize_record(r) for r in resume_state.check_records]
+                    cb(f"Restored {len(before)} check records.", 0, 0, "Check folder")
+                    check_records = collect_folder_records(
+                        check_path, skip_paths, settings, failed_paths=check_failed,
+                        resume_records=before, writeback=False, **_again)
+                    _same = _same and same_files(before, check_records)
                     _skip_check = True
-                    cb(f"Restored {len(check_records)} check records.", 0, 0, "Check folder")
-                if rp == "comparing" and resume_state.compare_i > 0:
+                if self._custom_pause_flag[0] and not self._custom_stop_flag[0] \
+                        and rp != "main_hashing":
+                    # Not all were looked at: the state from before still holds.
+                    self.root.after(0, lambda: self._on_custom_done(
+                        "Compare Scan paused.", success=False, paused=True))
+                    return
+                if rp == "comparing" and resume_state.compare_i > 0 and _same:
                     # Build a ScanState for find_groups resume
                     from scan_state import ScanState
                     _compare_resume = ScanState(
@@ -3515,6 +3574,7 @@ class App:
                 check_folder=str(check_path),
                 dry_run=settings.dry_run,
                 report_html=str(report) if report else "",
+                n_cross=len(cross_groups),
             )
 
             dry = settings.dry_run
@@ -3706,6 +3766,7 @@ class App:
                 "applied":     not dry_run,
             }
             self._scan_history.append(entry)
+            self._custom_history_entry = entry
             self._save_scan_history()
             self._refresh_history_view()
 
@@ -3744,15 +3805,11 @@ class App:
         out = (getattr(self, "_custom_last_scan_out", None)
                or self._custom_out_var.get().strip())
 
+        entry = self._custom_history_entry
+
         def _apply_cb(_paths_trashed: list) -> None:
-            # File moving is handled inside ReportViewer; update history here.
-            if self._scan_history:
-                for e in reversed(self._scan_history):
-                    if "[Custom]" in e.get("src_folder", ""):
-                        e["applied"] = True
-                        break
-                self._save_scan_history()
-                self._refresh_history_view()
+            # File moving is handled inside ReportViewer, in a thread.
+            self._after_custom_move(out, entry)
 
         # Ensure inline results frame is visible in the Compare Scan tab
         if not self._custom_inline_result_frame.winfo_ismapped():
@@ -3773,6 +3830,9 @@ class App:
                 if isinstance(w, ReportViewer):
                     self._custom_selection_cache = w.export_selection_cache()
                     break
+            if (self._custom_history_entry or {}).get("applied") \
+                    and not self._custom_moves.everything():        # reverted in the review
+                self._mark_applied(self._custom_history_entry, applied=False)
             self._custom_results_viewer_host.pack_forget()
             for w in self._custom_results_viewer_host.winfo_children():
                 w.destroy()
@@ -3793,8 +3853,39 @@ class App:
             selection_cache=self._custom_selection_cache,
             protected=self._is_main_folder_file(),
             out_folder=out,
+            moves=self._custom_moves,
         )
         viewer.pack(fill=tk.BOTH, expand=True)
+
+    def _after_custom_move(self, out: str, entry: "dict | None") -> "Path | None":
+        """Bring report, saved result and history up to date.  Runs in a thread."""
+        from scan_state import delete_custom_results
+        delete_custom_results(Path(out))    # it says that nothing was moved
+        self._mark_applied(entry)
+        # The folder that was scanned; the field may show another one by now.
+        main_folder = (self._custom_scan_folders or (self._custom_main_var.get(), ""))[0]
+        self._custom_report_path = generate_report(
+            self._custom_groups, Path(out), Path(main_folder), self._custom_total,
+            replace(self.settings, dry_run=False), moved=self._custom_moves.everything())
+        return self._custom_report_path
+
+    def _mark_applied(self, entry: "dict | None", applied: bool = True) -> None:
+        """Say in the history that files of this very scan were moved."""
+        if entry is None:
+            return
+        entry["applied"] = applied
+        self._save_scan_history()
+        self.root.after(0, self._refresh_history_view)
+
+    def _find_history_entry(self, src: str, files: int, groups: "int | None" = None,
+                            duplicates: "int | None" = None) -> "dict | None":
+        """The entry of a scan whose result was loaded from the disk."""
+        for e in reversed(self._scan_history):
+            if (e.get("src_folder") == src and e.get("total_files") == files
+                    and groups in (None, e.get("groups"))
+                    and duplicates in (None, e.get("duplicates"))):
+                return e
+        return None
 
     def _custom_open_browser_report(self) -> None:
         if self._custom_report_path and self._custom_report_path.exists():
@@ -3835,38 +3926,43 @@ class App:
             return
         _mat_disable(self._cr_accept_btn)
         self._say_on_custom_results("Moving files…")
-        # The folder that was scanned; the field may show another one by now.
-        main_folder = (self._custom_scan_folders or (self._custom_main_var.get(), ""))[0]
+        entry = self._custom_history_entry
+        moves = self._custom_moves
 
         def _do() -> None:
+            went: list = []
+            problems: list = []
             try:
-                moved_prev, err_count = move_groups(
-                    chosen, Path(out), dry_run=False, use_os_trash=to_bin)
-                report = generate_report(
-                    self._custom_groups, Path(out),
-                    Path(main_folder),
-                    self._custom_total, replace(self.settings, dry_run=False),
-                )
-                self._custom_report_path = report
+                try:
+                    moved_prev, err_count = move_groups(
+                        chosen, Path(out), dry_run=False, use_os_trash=to_bin,
+                        moved_out=went, problems=problems)
+                finally:
+                    moves.add(went, Path(out))
+                report = self._after_custom_move(out, entry) if moved_prev else None
                 err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
-                msg = f"Moved {count_of(moved_prev, 'duplicate')} from check folder to {_trash_name(to_bin)}{err_note}."
+                msg = (_move_text(moved_prev, to_bin, went, "from check folder ")
+                       + err_note)
                 self.root.after(0, lambda: self._say_on_custom_results(msg))
-                if self._scan_history:
-                    for e in reversed(self._scan_history):
-                        if "[Custom]" in e.get("src_folder", ""):
-                            e["applied"] = True
-                            break
-                    self._save_scan_history()
-                    self.root.after(0, self._refresh_history_view)
+                if err_count:
+                    self.root.after(0, lambda: (
+                        _mat_enable(self._cr_accept_btn),
+                        messagebox.showwarning(
+                            "Not Everything Was Moved",
+                            _first_lines(problems, err_count), parent=self.root)))
                 if report:
                     self.root.after(0, lambda: webbrowser.open(report.as_uri()))
             except Exception as exc:
                 import traceback as _tb; _detail = _tb.format_exc()
-                self.root.after(0, lambda e=exc, d=_detail: error_handler.show_error(
-                    self.root, "Move Failed",
-                    str(e) if isinstance(e, UndoLogBusy) else
-                    "Could not move the files.\nCheck folder permissions and available disk space.",
-                    detail=d))
+                def _failed(e=exc, d=_detail) -> None:
+                    self._say_on_custom_results(_move_text(len(went), to_bin) if went else "Nothing was moved.")
+                    _mat_enable(self._cr_accept_btn)     # to try again
+                    error_handler.show_error(
+                        self.root, "Move Failed",
+                        str(e) if isinstance(e, UndoLogBusy) else
+                        "Could not move the files.\nCheck folder permissions and available disk space.",
+                        detail=d)
+                self.root.after(0, _failed)
 
         threading.Thread(target=_do, daemon=True).start()
 
@@ -5857,6 +5953,12 @@ class App:
             "unread_heic": any(is_heif(p) for p in self._broken_files),
             "space_saved": space_saved,
         }
+        self._last_scan_out_folder = result["out_folder"]
+        entry = self._find_history_entry(
+            result.get("src_folder", ""), result.get("total_scanned", 0), n_groups, n_prev)
+        if entry is not None:               # so that it can be marked "Applied"
+            entry.update({k: v for k, v in self._last_scan_info.items() if k != "date"})
+            self._last_scan_info = entry
         self._show_results_tab()
         self._update_results_tab_ui()
         self._phase_label_var.set(
@@ -5882,6 +5984,7 @@ class App:
         self._custom_video_note = result["video_note"]
         self._custom_total = result.get("total_main", 0) + result.get("total_check", 0)
 
+        self._custom_last_scan_out = result["out_folder"]
         n_groups = len(self._custom_groups)
         n_dups   = _count_duplicates(self._custom_groups)
         n_main   = result.get("total_main", 0)
@@ -5898,7 +6001,16 @@ class App:
         if dry_run and self._custom_groups:
             _mat_enable(self._cr_accept_btn)
 
-        self._update_custom_results_ui(n_main, n_check, n_groups, n_dups, dry_run, src)
+        # Older files do not say how many groups are matches between the folders.
+        n_cross = result.get("n_cross")
+        if n_cross is None:
+            is_main = self._is_main_folder_file()
+            n_cross = sum(1 for g in self._custom_groups
+                          if any(is_main(r.path) for r in g.originals))
+        self._custom_history_entry = self._find_history_entry(
+            f"[Custom] {src}", n_main + n_check, n_cross, n_dups)
+        self._update_custom_results_ui(
+            n_main, n_check, n_cross, n_dups, dry_run, src, date=result["date"])
         self._show_custom_results_in_tab()
         self._custom_phase_label.set(
             f"Previous Compare Scan  ·  {count_of(n_groups, 'group')}, {count_of(n_dups, 'duplicate')}.  "
@@ -5949,7 +6061,7 @@ class App:
         self.scan_records    = []
         self._scan_selection_cache = None
         self._results_status_var.set("")
-        self._review_moves.clear()
+        self._moves          = MovedFiles()
         self._broken_files   = []
         self._lost_folders   = []
         self._video_note     = ""
@@ -6076,7 +6188,7 @@ class App:
         self.report_path     = None
         self._last_scan_info = {}
         self._scan_selection_cache = None   # clear selection cache on new scan
-        self._review_moves.clear()
+        self._moves          = MovedFiles()
         _mat_disable(self.accept_btn)
         _mat_disable(self.browser_report_btn)
         _mat_disable(self.inapp_report_btn)
@@ -6226,8 +6338,29 @@ class App:
 
             if resume_state and resume_state.phase == "comparing":
                 from scan_state import deserialize_record
-                records = [deserialize_record(r) for r in resume_state.records]
-                cb(f"Restored {len(records)} records from paused state.", 0, 0, "Hashing")
+                before = [deserialize_record(r) for r in resume_state.records]
+                cb(f"Restored {len(before)} records from paused state.", 0, 0, "Hashing")
+                # Look at the files again: a pause can last for days.  This
+                # also finds those that cannot be read once more.
+                failed, lost = [], []
+                records = collect_folder_records(
+                    src, skip_paths, settings,
+                    progress_cb=cb,
+                    stop_flag=self._stop_flag,
+                    pause_flag=self._pause_flag,
+                    failed_paths=failed,
+                    lost_folders=lost,
+                    resume_records=before,
+                    writeback=False,
+                )
+                self._broken_files, self._lost_folders = failed, lost
+                if self._pause_flag[0] and not self._stop_flag[0]:
+                    # Not all were looked at: the state from before still holds.
+                    self.root.after(0, lambda: self._on_done(
+                        "Scan paused.", success=False, paused=True))
+                    return
+                if not same_files(before, records):
+                    resume_state = None     # compare from the start
             elif resume_state and resume_state.phase == "hashing" and resume_state.records:
                 # ── Resume hashing: inject saved records into cache ────────
                 from scan_state import deserialize_record
@@ -6354,11 +6487,17 @@ class App:
                     export_metadata_csv(groups, out)
 
             moved_note = ""
+            went: list = []
+            problems: list = []
             if not settings.dry_run and groups:
                 cb("Moving files…", 0, len(groups), "Moving")
                 try:
                     move_groups(groups, out, dry_run=False,
-                                use_os_trash=settings.use_os_trash)
+                                use_os_trash=settings.use_os_trash,
+                                moved_out=went, problems=problems)
+                    if problems:
+                        moved_note = (f"{count_of(len(problems), 'problem')} while "
+                                      f"moving, the first: {problems[0]}")
                 except UndoLogBusy as exc:
                     # Keep the result; the files can be moved from it later.
                     settings = replace(settings, dry_run=True)
@@ -6373,12 +6512,17 @@ class App:
                 damaged = [p for p in map(Path, broken) if is_confirmed_damaged(p)]
                 if damaged:
                     # Logged like every other move, so Revert All brings them back.
-                    trash_files(damaged, out / "trash" / "broken", log_folder=out)
+                    try:
+                        trash_files(damaged, out / "trash" / "broken", log_folder=out,
+                                    moved_out=went)
+                    except OSError as exc:      # the result of the scan counts more
+                        moved_note = " ".join(str(exc).split())
+            self._moves.add(went, out)
 
             cb("Generating report…", 0, 1, "Report")
             report = generate_report(groups, out, src,
                                      len(records) + len(_video_recs), settings,
-                                     progress_cb=cb)
+                                     progress_cb=cb, moved=dict(went))
             self.report_path = report
             self.scan_groups = groups
             # Freeze the output folder used by THIS scan so the viewer always
@@ -6619,8 +6763,7 @@ class App:
             if dry_run:
                 _mat_enable(self.accept_btn)
             else:
-                out = self.settings.out_folder.strip()
-                if out and ops_log_path(Path(out)).exists():
+                if self._moves.in_trash():
                     _mat_enable(self.revert_all_btn)
 
             # Refresh the Library tab so newly-cached hashes appear there.
@@ -6712,55 +6855,41 @@ class App:
         _mat_disable(self.accept_btn)
         self._say_on_results("Moving files…")
 
+        entry = self._last_scan_info
+        moves = self._moves
+
         def _do_move() -> None:
+            went: list = []
+            problems: list = []
             try:
-                moved_prev, err_count = move_groups(
-                    chosen, Path(out), dry_run=False, use_os_trash=to_bin)
-                report = generate_report(
-                    self.scan_groups, Path(out),
-                    Path(self.settings.src_folder),
-                    len(self.scan_records), replace(self.settings, dry_run=False),
-                )
-                self.report_path = report
+                try:
+                    moved_prev, err_count = move_groups(
+                        chosen, Path(out), dry_run=False, use_os_trash=to_bin,
+                        moved_out=went, problems=problems)
+                finally:
+                    moves.add(went, Path(out))
+                    if went:
+                        self.root.after(0, lambda: _mat_enable(self.revert_all_btn))
+                report = self._after_move(out, entry) if moved_prev else self.report_path
                 trash_dir = Path(out) / "trash"
                 err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
-                msg = f"Moved {count_of(moved_prev, 'duplicate')} to {_trash_name(to_bin)}{err_note}."
+                msg = _move_text(moved_prev, to_bin, went) + err_note
                 self.root.after(0, lambda: self._say_on_results(msg))
-                self.root.after(0, lambda: _mat_enable(self.revert_all_btn))
-                from scan_state import delete_results
-                delete_results(Path(out))
-                # Update history entry applied flag.
-                # _save_scan_history() is a file write — safe from background.
-                # _refresh_history_view() updates Tkinter widgets — must go
-                # through root.after() to stay on the main thread.
-                if self._scan_history:
-                    self._scan_history[-1]["applied"] = True
-                    self._save_scan_history()
-                    self.root.after(0, self._refresh_history_view)
-                if self._last_scan_info:
-                    self._last_scan_info["applied"] = True
-                    self.root.after(0, self._update_results_tab_ui)
+                if err_count:
+                    self.root.after(0, lambda: _mat_enable(self.accept_btn))
 
                 # Show success/failure feedback on the Results tab (visible to user)
                 def _show_done(n=moved_prev, errs=err_count, td=trash_dir, rpt=report) -> None:
                     if n == 0:
-                        detail = (
-                            "Possible reasons:\n"
-                            "• Files may have already been moved\n"
-                            "• Files not found at their scanned paths\n"
-                            "• Permission denied on source or trash folder\n\n"
-                            f"Trash folder: {td}\n"
-                            "Check operations_log.json in the output folder for details."
-                        )
                         messagebox.showwarning(
                             "Nothing Moved",
-                            f"No files were moved ({count_of(errs, 'error')}).\n\n{detail}",
+                            _first_lines(problems, errs) + f"\n\nTrash folder: {td}",
                             parent=self.root,
                         )
                     else:
-                        body = f"✓  {count_of(n, 'duplicate')} moved to {_trash_name(to_bin)}."
+                        body = f"✓  {_move_text(n, to_bin, went)}"
                         if errs:
-                            body += f"\n⚠  {count_of(errs, 'file')} could not be moved (see operations_log.json)."
+                            body += "\n\n⚠  " + _first_lines(problems, errs)
                         body += ("" if to_bin else f"\n\nTrash folder:\n{td}") + "\n\nOpen updated HTML report?"
                         if messagebox.askyesno("Move Complete", body, parent=self.root):
                             if rpt:
@@ -6768,13 +6897,29 @@ class App:
                 self.root.after(0, _show_done)
             except Exception as exc:
                 import traceback as _tb; _detail = _tb.format_exc()
-                self.root.after(0, lambda e=exc, d=_detail: error_handler.show_error(
-                    self.root, "Move Failed",
-                    str(e) if isinstance(e, UndoLogBusy) else
-                    "Could not move the files.\nCheck folder permissions and available disk space.",
-                    detail=d))
+                def _failed(e=exc, d=_detail) -> None:
+                    self._say_on_results(_move_text(len(went), to_bin) if went else "Nothing was moved.")
+                    _mat_enable(self.accept_btn)     # to try again
+                    error_handler.show_error(
+                        self.root, "Move Failed",
+                        str(e) if isinstance(e, UndoLogBusy) else
+                        "Could not move the files.\nCheck folder permissions and available disk space.",
+                        detail=d)
+                self.root.after(0, _failed)
 
         threading.Thread(target=_do_move, daemon=True).start()
+
+    def _after_move(self, out: str, entry: "dict | None") -> "Path | None":
+        """Bring report, saved result and history up to date.  Runs in a thread."""
+        from scan_state import delete_results
+        delete_results(Path(out))           # it says that nothing was moved
+        self._mark_applied(entry or None)
+        self.root.after(0, self._update_results_tab_ui)
+        self.report_path = generate_report(
+            self.scan_groups, Path(out), Path(self.settings.src_folder),
+            len(self.scan_records), replace(self.settings, dry_run=False),
+            moved=self._moves.everything())
+        return self.report_path
 
     def _open_browser_report(self) -> None:
         if self.report_path and self.report_path.exists():
@@ -6790,15 +6935,15 @@ class App:
         # (no _last_scan_out_folder stored yet).
         out = getattr(self, "_last_scan_out_folder", None) or self.settings.out_folder.strip()
 
+        entry = self._last_scan_info
+
         def _apply_cb(_paths_trashed: list) -> None:
+            # In a thread, and perhaps after "Back": the results screen has the
+            # button that brings these files back.
+            self.root.after(0, lambda: _mat_enable(self.revert_all_btn))
             if out:
                 try:
-                    report = generate_report(
-                        self.scan_groups, Path(out),
-                        Path(self.settings.src_folder),
-                        len(self.scan_records), replace(self.settings, dry_run=False),
-                    )
-                    self.report_path = report
+                    self._after_move(out, entry)
                 except Exception as _e:
                     import traceback as _tb
                     self.root.after(0, lambda e=_e, d=_tb.format_exc(): error_handler.show_error(
@@ -6807,8 +6952,6 @@ class App:
                         "Your files were moved successfully — the report is just not updated.",
                         detail=d,
                     ))
-                from scan_state import delete_results
-                delete_results(Path(out))
 
         self._show_results_tab()
         self._nb.select(self._tab_scan)
@@ -6821,13 +6964,9 @@ class App:
         out = getattr(self, "_last_scan_out_folder", None) or self.settings.out_folder.strip()
         if not out:
             return
-        # (undo log, files) -- None means everything in it.  "Change Folder" in
-        # the review sends files to another folder, which has its own log.
-        logs = [(ops_log_path(Path(out)), None)]
-        logs += [(ops_log_path(Path(folder)), sorted(paths))
-                 for folder, paths in self._review_moves.items()]
-        logs = [(log, paths) for log, paths in logs if log.exists()]
-        if not logs:
+        moves, entry = self._moves, self._last_scan_info
+        log = ops_log_path(Path(out))
+        if not moves.everything() and not log.exists():
             error_handler.show_info(self.root, "Nothing to Revert",
                 "No files have been moved yet — nothing to revert.")
             return
@@ -6843,14 +6982,15 @@ class App:
             restored: list = []
             reverted = errors = in_bin = 0
             problem = ""
-            for log, paths in logs:
+            if moves.everything():
+                reverted, errors, problem = moves.revert(restored_out=restored)
+                in_bin = moves.in_bin()
+            else:                           # moved before the program was started
                 try:
-                    done, failed = revert_operations(log, paths=paths, restored_out=restored)
-                    in_bin += recycled_count(log)
+                    reverted, errors = revert_operations(log, restored_out=restored)
+                    in_bin = recycled_count(log)
                 except OSError as exc:
                     problem = str(exc)
-                    continue
-                reverted, errors = reverted + done, errors + failed
             report = None
             if restored:
                 follow_restored(self.scan_groups, self._solo_originals, restored)
@@ -6861,12 +7001,13 @@ class App:
                 except Exception as exc:
                     print(f"[revert] report not updated: {exc}", file=sys.stderr)
             self.root.after(0, lambda: self._on_reverted(
-                reverted, errors, in_bin, problem, report))
+                reverted, errors, in_bin, problem, report, entry))
 
         threading.Thread(target=_do, daemon=True).start()
 
     def _on_reverted(self, reverted: int, errors: int, in_bin: int,
-                     problem: str, report: "Path | None") -> None:
+                     problem: str, report: "Path | None",
+                     entry: "dict | None" = None) -> None:
         """The files are back, so they can be reviewed and moved again."""
         msg = f"Reverted {count_of(reverted, 'file')}."
         if errors:
@@ -6876,14 +7017,11 @@ class App:
                     "restore them there.")
         self._say_on_results(msg)
         if reverted:
-            self._review_moves.clear()
             if report is not None:
                 self.report_path = report
-            if self._last_scan_info:
+            if entry:
                 # Also the entry in the history: it is the same object.
-                self._last_scan_info["applied"] = False
-                self._save_scan_history()
-                self._refresh_history_view()
+                self._mark_applied(entry, applied=bool(self._moves.everything()))
                 self._update_results_tab_ui()
             if self.scan_groups:
                 _mat_enable(self.accept_btn)

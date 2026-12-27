@@ -403,13 +403,16 @@ def main(argv: "list[str] | None" = None) -> int:
 
     try:
         start_new_run(out_folder)
-        moved, errors = move_groups(groups, out_folder, dry_run=False)
+        problems: list = []
+        moved, errors = move_groups(groups, out_folder, dry_run=False, problems=problems)
     except Exception as exc:
         print(f"ERROR: move failed: {exc}", file=sys.stderr)
         return 1
 
     print(f"\nMoved {moved:,} duplicate file(s) to {trash_dir}"
           + (f" ({errors:,} errors)" if errors else ""), file=_report)
+    for line in problems:
+        print(f"  not moved: {line}", file=sys.stderr)
     print(f"Operations log    : {ops_log_path(out_folder)} (revertable from the GUI)",
           file=_report)
     return 1 if errors else 0

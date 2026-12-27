@@ -32,6 +32,7 @@ from merger import (
     build_merge_plan,
 )
 from library import FileRecord, Library
+from media_formats import TRASH_NOTE
 from config import Settings
 from scanner import DuplicateGroup
 
@@ -425,8 +426,7 @@ class TestModeATrash:
         assert not (src / "dup.jpg").exists()
         trash_dir = src / "trash"
         assert trash_dir.exists()
-        trashed = list(trash_dir.iterdir())
-        assert len(trashed) == 1
+        assert sorted(p.name for p in trash_dir.iterdir()) == ["dup.jpg", TRASH_NOTE]
 
     def test_operations_log_written(self, tmp_path):
         main = tmp_path / "main"

@@ -747,17 +747,12 @@ class _LibraryTabController:
 
         Returns (total_images, new_images, time_str).
         """
-        from scanner import IMAGE_EXTENSIONS, RAW_EXTENSIONS
+        from media_formats import IMAGE_EXTENSIONS, RAW_EXTENSIONS, walk_files
         wanted = IMAGE_EXTENSIONS | (
             RAW_EXTENSIONS if getattr(self._app.settings, "use_rawpy", False) else set())
         recursive = getattr(self._app.settings, "recursive", True)
         try:
-            if recursive:
-                all_files = [p for p in folder.rglob("*")
-                             if p.is_file() and p.suffix.lower() in wanted]
-            else:
-                all_files = [p for p in folder.iterdir()
-                             if p.is_file() and p.suffix.lower() in wanted]
+            all_files = [path for _folder, path in walk_files(folder, wanted, recursive)]
         except (PermissionError, OSError):
             all_files = []
 
