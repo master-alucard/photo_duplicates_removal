@@ -194,7 +194,7 @@ def test_raw_and_jpeg_kept_together_are_reported(run, app, tmp_path, monkeypatch
                   other__jpg=jpeg_bytes(picture(5, (900, 600))))
     install(monkeypatch, {"b.NEF": {"preview": shot, "size": (900, 600)}})
     text = run({"keep_all_formats": True}, src=src)
-    note = "1 photo in several formats (like RAW + JPEG), all kept"
+    note = "1 photo in several formats (like RAW + JPEG or JPG + PNG), all kept"
     assert "0 groups" in text and note in text
     assert any(note in t for t in _texts(app._results_info_card))
     assert note not in run({"keep_all_formats": False}, src=src)

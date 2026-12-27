@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 # ── App metadata ─────────────────────────────────────────────────────────────
 
 APP_NAME      = "Image Deduper"
-APP_VERSION   = "1.4.1"
+APP_VERSION   = "1.4.2"
 APP_COPYRIGHT = "© 2026 Katador.net  ·  All rights reserved."
 APP_EMAIL     = "office@katador.net"
 GITHUB_URL    = "https://github.com/master-alucard/photo_duplicates_removal"
@@ -490,7 +490,7 @@ def build_about_tab(frame: ttk.Frame, app: "App") -> None:
         row.pack(fill=tk.X, pady=2)
         tk.Label(row, text=label, font=("Segoe UI", 9),
                  bg=_SURFACE, fg=_TEXT2, width=20, anchor=tk.W).pack(side=tk.LEFT)
-        tk.Label(row, text=value, font=("Segui UI", 9, "bold"),
+        tk.Label(row, text=value, font=("Segoe UI", 9, "bold"),
                  bg=_SURFACE, fg=_TEXT1).pack(side=tk.LEFT)
 
     _sys_row("App version",  APP_VERSION)

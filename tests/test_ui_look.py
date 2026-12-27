@@ -6,6 +6,8 @@ that help to decide about a group.
 """
 import ast
 import importlib
+import os
+import subprocess
 import sys
 import tkinter as tk
 from pathlib import Path
@@ -312,3 +314,20 @@ def test_names_imported_from_our_own_modules_exist():
                 missing += [f"{path.name}:{node.lineno} {node.module}.{a.name}"
                             for a in node.names if not hasattr(module, a.name)]
     assert not missing, missing
+
+
+def test_nothing_waits_for_the_wmi_service():
+    """platform asks it on Python 3.12+; it can hang, and then the window
+    never opens and no video is read."""
+    code = ("import config, platform, _wmi\n"
+            "def never(*a): raise SystemExit('asked the WMI service')\n"
+            "_wmi.exec_query = never\n"
+            "print(platform.system(), platform.release(), platform.machine())")
+    if sys.platform != "win32" or sys.version_info < (3, 12):
+        pytest.skip("no WMI in this Python")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          cwd=Path(__file__).parent.parent, timeout=60)
+    assert done.returncode == 0, done.stderr
+    name, release, machine = done.stdout.split()
+    assert (name, machine) == ("Windows", os.environ["PROCESSOR_ARCHITECTURE"])
+    assert int(release) >= 10

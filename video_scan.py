@@ -47,8 +47,10 @@ if sys.platform == "win32":
 else:
     NO_WINDOW = _FLAGS = 0
 
-_PROBE_TIMEOUT = 20
-_READ_TIMEOUT = 40              # first seek into a long 4K file on a slow drive
+# Seconds.  Generous on purpose: on a fully loaded PC ffmpeg alone was measured to
+# need 35 to start, and a video that is given up on is a missed duplicate.
+_PROBE_TIMEOUT = 60
+_READ_TIMEOUT = 120             # first seek into a long 4K file on a slow drive
 _MAX_WORKERS = 4                # each ffmpeg already uses several threads
 _AUDIO_RATE = 4000
 

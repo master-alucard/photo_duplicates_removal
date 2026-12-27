@@ -14,16 +14,18 @@ as arguments and touch no Tk, so they are unit-testable without a GUI.
 """
 from __future__ import annotations
 
+import os
+
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from library import (
     inject_records_into_cache,
     load_scan_cache,
     writeback_scan_results,
 )
-from media_formats import is_raw
+from media_formats import format_of, is_raw
 from scanner import collect_images
 
 
@@ -35,6 +37,32 @@ def _in_folder(path: Path, resolved_folder: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def real_names(paths: "Iterable[Path]") -> "list[str]":
+    """The one true name of each file, whatever link or drive led to it.
+
+    Only folders are looked up, each once: asking for every file is slow.
+    """
+    folders: "dict[Path, Path]" = {}
+    names = []
+    for p in map(Path, paths):
+        if p.parent not in folders:
+            folders[p.parent] = p.parent.resolve()
+        names.append(os.path.normcase(folders[p.parent] / p.name))
+    return names
+
+
+def one_record_per_file(records: list) -> list:
+    """Drop records of a file that is already in the list under another path.
+
+    Two scanned folders can overlap.  Without this a photo is grouped with
+    itself and its only copy is offered for the trash.
+    """
+    first: dict = {}
+    for name, rec in zip(real_names(r.path for r in records), records):
+        first.setdefault(name, rec)
+    return list(first.values())
 
 
 def folders_are_nested(a: Path, b: Path) -> bool:
@@ -72,20 +100,23 @@ _BETTER_COPY = ("The copy in the Check folder has a higher resolution than the "
 
 
 def _keep_unique_formats(main: list, check: list, keep_all_formats: bool,
-                         ) -> "tuple[list, list]":
+                         kept_by_scan: "set[int]") -> "tuple[list, list]":
     """Split Check files into (offered for trash, kept).
 
     A RAW file is a master: when Main only has the JPEG of that shot, or the
     same shot in another RAW format (a camera CR2 and the DNG made from it),
     the RAW in Check is not a duplicate of it.  With "keep all formats" on a
-    photo is not a duplicate of a RAW either.
+    photo is not a duplicate of a RAW either, nor is a PNG one of a JPG: what
+    the scan kept (*kept_by_scan*, ids) stays when Main lacks that format.
     """
+    main_formats = {format_of(r.path) for r in main}
     main_raw_formats = {r.path.suffix.lower() for r in main if is_raw(r.path)}
     main_has_photo = any(not is_raw(r.path) for r in main)
     offered, kept = [], []
     for r in check:
         unique = (r.path.suffix.lower() not in main_raw_formats if is_raw(r.path)
-                  else keep_all_formats and not main_has_photo)
+                  else keep_all_formats and (not main_has_photo or (
+                      id(r) in kept_by_scan and format_of(r.path) not in main_formats)))
         (kept if unique else offered).append(r)
     return offered, kept
 
@@ -161,8 +192,12 @@ def reclassify_compare_groups(groups: list, main_folder: Path,
 
         if from_main and from_check:
             # Cross-folder match: Main copies are the keepers.
+            # An unsure group is only a question: the scan has kept nothing
+            # in it yet.  And a converted video is a duplicate.
+            kept_by_scan = set() if g.is_ambiguous else {
+                id(r) for r in g.originals if not getattr(r, "is_video", False)}
             offered, kept = _keep_unique_formats(
-                from_main, from_check, keep_all_formats)
+                from_main, from_check, keep_all_formats, kept_by_scan)
             if not offered:
                 continue            # nothing here is safe to trash
             g.originals = from_main + kept

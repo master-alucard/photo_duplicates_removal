@@ -67,7 +67,7 @@ from scanner import collect_images, find_groups, scan_skip_paths
 from scan_request import ScanRequest
 from scan_pipeline import (collect_folder_records, compute_solo_originals,
                           folders_are_nested, inner_folder_of,
-                          compare_roles, find_video_groups,
+                          compare_roles, find_video_groups, one_record_per_file,
                           reclassify_compare_groups)
 from mover import move_groups, ops_log_path, start_new_run, trash_files
 from reporter import generate_report
@@ -566,10 +566,10 @@ def _forget_destroyed_widgets(root: tk.Misc) -> None:
 
 
 def _kept_formats_text(n: int) -> str:
-    """Why a RAW file and its JPEG are not listed as duplicates."""
+    """Why files like a RAW and its JPEG are not listed as duplicates."""
     if n == 1:
-        return "1 photo in several formats (like RAW + JPEG), all kept"
-    return f"{n:,} photos in several formats (like RAW + JPEG), all kept"
+        return "1 photo in several formats (like RAW + JPEG or JPG + PNG), all kept"
+    return f"{n:,} photos in several formats (like RAW + JPEG or JPG + PNG), all kept"
 
 
 def _cover_label_strip(event: tk.Event) -> None:
@@ -3311,7 +3311,7 @@ class App:
                     "Compare Scan paused (check folder).", success=False, paused=True))
                 return
 
-            all_records = main_records + check_records
+            all_records = one_record_per_file(main_records + check_records)
             self._custom_broken = main_failed + check_failed
 
             # ── Phase 3 — find groups across both folders ─────────────────
@@ -4700,7 +4700,7 @@ class App:
         settings, mode: str, keep_subfolder: bool, move_sidecars: bool,
     ) -> None:
         """Background worker: hashes files and builds the merge plan."""
-        from merger import build_merge_plan
+        from merger import build_merge_plan, only_new_files
         from scanner import collect_images, find_groups, IMAGE_EXTENSIONS, RAW_EXTENSIONS
 
         def _progress(msg: str, done: int, total: int, phase: str = "") -> None:
@@ -4753,6 +4753,7 @@ class App:
         if self._merge_stop_flag[0]:
             return
 
+        all_records = only_new_files(all_records, main_folder)
         _progress("Detecting duplicates…", 0, 1)
         self.root.after(0, lambda: (
             self._merge_phase_label.set("Comparing files…"),

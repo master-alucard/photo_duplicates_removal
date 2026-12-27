@@ -5,10 +5,20 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+# Since Python 3.12 the platform module asks the WMI service for the names of
+# Windows and of the processor.  On a busy PC the service may never answer, and
+# the About tab (built with the window) and imageio_ffmpeg both ask.  Without
+# it platform uses the environment and sys.getwindowsversion(), as before 3.12.
+if sys.platform == "win32" and hasattr(platform, "_wmi_query"):
+    def _no_wmi(*_keys):
+        raise OSError("not used")
+    platform._wmi_query = _no_wmi
 
 # Increment this when a default value changes for a field that has no UI control
 # (i.e. the user cannot change it via the Settings panel).  load_settings uses

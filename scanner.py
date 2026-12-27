@@ -47,6 +47,7 @@ from media_formats import (  # noqa: F401  (re-exported: many callers import fro
     IMAGE_EXTENSIONS,
     RAW_EXTENSIONS,
     VIDEO_EXTENSIONS,
+    format_of,
 )
 import media_decode
 
@@ -1677,7 +1678,7 @@ def find_groups(
                 groups.append(result_group)
                 grouped_indices.update(sub)
             elif kept_formats_out is not None and settings.keep_all_formats and len(
-                    {r.path.suffix.lower().replace("jpeg", "jpg") for r in members}) > 1:
+                    {format_of(r.path) for r in members}) > 1:
                 kept_formats_out.append(members)
 
     # ── Ambiguous detection ───────────────────────────────────────────────
@@ -1822,7 +1823,8 @@ def _classify_group(
 
     Same-dimension handling distinguishes three cases:
       - Exact duplicates (pHash ≤ _EXACT_DUP_PHASH within the bucket): same image
-        saved/exported twice.  Keep the best copy; trash the rest as duplicates.
+        saved/exported twice.  Keep the best copy (keep_all_formats: the best of
+        each file type); trash the rest as duplicates.
       - Cross-format pairs (RAW vs JPEG of the same shot): behaviour depends on
         keep_all_formats.  When True (default), ALL members are kept as originals
         so the group disappears from the review list — nothing is trashable.
@@ -1847,6 +1849,22 @@ def _classify_group(
     series_indices:   set[int] = set()   # genuine burst shots — keep all
     exact_dup_indices: set[int] = set()  # exact same-image copies — trash extras
     is_series = False
+
+    def _keep_best(copies: "list[int]") -> None:
+        """Keep the best of several copies of one picture, or with "keep all
+        formats" the best of each file type (a JPG and a PNG, a CR2 and the
+        DNG made from it).  *copies* is sorted, best first."""
+        kept: set[str] = set()
+        for idx in copies:
+            fmt = format_of(members_sorted[idx].path) if settings.keep_all_formats else ""
+            if fmt in kept:
+                exact_dup_indices.add(idx)
+            else:
+                kept.add(fmt)
+                # A photo still has to pass the size check below: the best of
+                # several small previews is a preview too.
+                if is_raw_flags[idx] and settings.keep_all_formats:
+                    series_indices.add(idx)
 
     # ── cross-format detection (always runs, independent of disable_series_detection) ──
     # Fix #158: when disable_series_detection=True the entire dim-bucket block was
@@ -2041,20 +2059,8 @@ def _classify_group(
                 # (series_indices already contains these members).
                 pass
             elif not exceeds_exact:
-                # True exact duplicates: same format, same content.
-                # Keep the best (bucket_indices[0]); trash the rest.
-                # Exception: with "keep all formats" on, one shot stored as two
-                # RAW formats (a camera CR2 and the DNG made from it) keeps one
-                # file of each -- both are masters.
-                kept_raw_exts: set[str] = set()
-                for pos, dup_idx in enumerate(bucket_indices):
-                    ext = members_sorted[dup_idx].path.suffix.lower()
-                    if (is_raw_flags[dup_idx] and settings.keep_all_formats
-                            and ext not in kept_raw_exts):
-                        kept_raw_exts.add(ext)
-                        series_indices.add(dup_idx)
-                    elif pos > 0:
-                        exact_dup_indices.add(dup_idx)
+                # Same picture: keep the best, trash the rest.
+                _keep_best(bucket_indices)
             else:
                 # Possible series OR rotation-equivalent pair with elevated direct pHash.
                 # 180°-rotated JPEG copies have the same dimensions but large direct
@@ -2084,8 +2090,7 @@ def _classify_group(
 
                 if all_rotation_pairs:
                     # Same image saved at different orientations.  Keep best; trash rest.
-                    for dup_idx in bucket_indices[1:]:
-                        exact_dup_indices.add(dup_idx)
+                    _keep_best(bucket_indices)
                 else:
                     # Possible series / burst.  Union-find is single-linkage, so a
                     # chain A→B→C (each pair ≤ threshold) can end up in the same

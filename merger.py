@@ -133,6 +133,21 @@ def _find_source_root(path: Path, source_folders: List[Path]) -> Path:
     return source_folders[0] if source_folders else path.parent
 
 
+def only_new_files(records: list, main_folder: Path) -> list:
+    """The records without source files that are really files of main.
+
+    A source may lie inside main, and main may be opened through a link or a
+    mapped drive.  Such a file has two paths; as a "duplicate" of itself its
+    only copy would go to the trash.
+    """
+    from scan_pipeline import one_record_per_file, real_names
+    main_real = Path(main_folder).resolve()
+    records = one_record_per_file(records)
+    return [r for name, r in zip(real_names(r.path for r in records), records)
+            if _is_in_folder(r.path, main_folder)
+            or not _is_in_folder(Path(name), main_real)]
+
+
 # ---------------------------------------------------------------------------
 # Planner
 # ---------------------------------------------------------------------------

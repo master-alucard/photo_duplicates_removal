@@ -5,6 +5,35 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
+## v1.4.2 (2026-12-27)
+
+### Fixed: files offered for the trash that should stay
+- **Keep all formats** now also covers photos. When the same photo is there as
+  JPG and PNG (or HEIC, TIFF, WebP) in the same size, the best file of each type
+  stays. Before, this worked only for RAW files. Smaller previews and extra
+  copies of the same type are still offered.
+- **Compare Scan** with one folder inside the other listed a photo that exists
+  only once as a duplicate of itself.
+- **Merge** did the same when the main folder was opened through a folder link
+  and a source folder was inside it. Files that are already in the main folder
+  are now left alone.
+
+### Safer moves and undo
+- When a move or copy fails (file in use, disk full), the file that was at the
+  target before is put back, and no half-copied file stays behind.
+- **Organize by Date** with "Overwrite": two photos of the same run are also
+  kept when a subfolder is a link to another folder, or when Windows changes the
+  name of a new date folder.
+- Edit files (XMP, AAE) come back with Revert after a merge.
+
+### Other fixes
+- The app could stay closed at start, or stop at the video step, while Windows
+  was very busy.
+- Videos are given more time when the PC is busy. Before, some were reported as
+  unreadable and their copies were not found.
+- Options and buttons that are switched off are readable in light and dark mode.
+- The privacy text and several help texts now say exactly what the app does.
+
 ## v1.4.1 (2026-12-27)
 
 A safety update. Please install it if you use Merge or Organize by Date.
