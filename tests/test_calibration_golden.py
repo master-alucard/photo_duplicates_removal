@@ -55,9 +55,11 @@ from config import Settings
 #   app_groups — raw DuplicateGroup count; guards against over-merging or
 #                splitting that would leave GT detection at 100% while
 #                degrading the user-visible result.
+# JPEG was 393 with a hash cache from May 2026; an empty cache gives 394, on
+# 1.3.0 as well (re-recorded 2026-12-27).
 GOLDEN = {
     "RAW":      {"app_groups": 35,  "gt_total": 35},
-    "JPEG":     {"app_groups": 393, "gt_total": 418},
+    "JPEG":     {"app_groups": 394, "gt_total": 418},
     "CrossFmt": {"app_groups": 35,  "gt_total": 35},
 }
 
@@ -87,7 +89,9 @@ def _folder_for(name: str) -> Path:
 
 @pytest.mark.slow
 @pytest.mark.parametrize("name", sorted(GOLDEN))
-def test_calibration_detection_is_unchanged(name):
+def test_calibration_detection_is_unchanged(name, tmp_path, monkeypatch):
+    # An empty hash cache: a saved one may hold values of an older version.
+    monkeypatch.setenv("APPDATA", str(tmp_path))
     folder = _folder_for(name)
     if not folder.exists():
         pytest.skip(f"calibration corpus not present: {folder}")

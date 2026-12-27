@@ -1,6 +1,6 @@
 # Image Deduper
 
-Find and safely remove duplicate photos from your library.
+Find and safely remove duplicate photos and videos from your library.
 Built with Python + Tkinter — runs entirely offline on your PC.
 
 **Publisher:** [Katador.net](https://katador.net)
@@ -92,13 +92,20 @@ python deduper.py --scan "D:\Photos" --json result.json
 python deduper.py --scan "D:\Photos" --json - | jq '.summary'
 ```
 
-- The CLI scans **images only** — video duplicate detection is available in
-  the GUI, not in command-line mode.
+- The CLI scans **photos only**, including HEIC and RAW. Videos are compared
+  only in the GUI. RAW files are compared when "Scan RAW photos" is on (the
+  default).
+- Settings come from `settings.json` next to `deduper.py`, the same file the
+  GUI uses when you run it from source. The installed app keeps its own
+  settings in `%APPDATA%\ImageDeduper`, and the CLI does not read those. If the
+  file does not exist, the defaults are used.
 - `--threshold` is a similarity percentage (0-100). Omit it to use the
   value from `settings.json`.
-- Without `--auto-move-trash` nothing is moved — the run is a report-only
-  dry run. With it, duplicates go to `<out>/trash/` and the move is logged
-  to `operations_log.json` so it can be reverted. Originals are never touched.
+- Without `--auto-move-trash` nothing is moved; the run only reports. With it,
+  duplicates go to `<out>/trash/` and the move is logged to
+  `operations_log.json` so it can be reverted. Originals are never touched, and
+  groups marked "ambiguous" are never moved. The Recycle Bin setting has no
+  effect here.
 - Remembered "not a duplicate" decisions apply to CLI runs too, so a script
   proposes the same set the GUI would. `--no-remembered` ignores them for a
   single run without erasing anything.
@@ -118,17 +125,23 @@ python deduper.py --scan "D:\Photos" --json - | jq '.summary'
 
 ## Requirements
 
-All required packages are listed in `requirements.txt`. Pillow 13, which has
-important security fixes, is installed after them from `requirements-pillow.txt`:
+The required packages are listed in `requirements.txt`:
 
 ```
+Pillow>=10.0.0
 imagehash>=4.3.1
 piexif>=1.1.3
 PyWavelets
 numpy
 scipy
 rawpy>=0.18.0
+ttkbootstrap>=1.10,<2
+imageio-ffmpeg>=0.5.1
+send2trash>=1.8
 ```
+
+Pillow 13 has important security fixes. It is installed afterwards from
+`requirements-pillow.txt`, because ttkbootstrap 1.x asks for an older version.
 
 rawpy is now a standard dependency — it includes the pre-compiled
 **LibRaw DLL** so no extra setup is required on Windows.
@@ -174,19 +187,44 @@ pip install --upgrade --no-deps -r requirements-pillow.txt
 
 ```
 photo_duplicates_removal/
-├── main.py                  # Application entry point & main UI
-├── report_viewer.py         # Duplicate review window
-├── scanner.py               # Image discovery & duplicate detection
-├── mover.py                 # File move / trash / revert operations
-├── reporter.py              # HTML report generation
-├── calibration_window.py    # Calibration UI (panel + window wrapper)
-├── config.py                # Settings dataclass & persistence
+├── main.py                  # Application entry point and main UI
+├── deduper.py               # Command-line mode
+├── scanner.py               # Photo discovery and duplicate detection
+├── scan_pipeline.py         # Scan steps shared by Scan and Compare Scan
+├── scan_request.py          # Input of one scan
+├── scan_state.py            # Saved results, pause and resume
+├── exact_dupes.py           # Finds byte-identical files first
+├── media_formats.py         # The one list of supported file types
+├── media_decode.py          # Reads RAW and HEIC files
+├── video_scan.py            # Reads videos with ffmpeg and groups copies
+├── video_match.py           # Rules that decide if two videos are copies
+├── false_positives.py       # Remembered "not a duplicate" decisions
+├── selection_rules.py       # Rules of the Keep... menu
+├── report_viewer.py         # Review window
+├── per_folder_report.py     # Per-folder pages of the review window
+├── reporter.py              # HTML report
+├── metadata.py              # EXIF reading and metadata export
+├── mover.py                 # Trash, revert and Organize by Date
+├── merger.py                # Merge tab logic
+├── library.py               # Cache of scanned folders
+├── library_tab.py           # Library tab
+├── calibrator.py            # Calibration search
+├── calibration_window.py    # Calibration UI
+├── config.py                # Settings and where they are stored
 ├── about_tab.py             # About page (version, update check, privacy)
-├── progress_tracker.py      # Phase-based progress tracking
-├── info_texts.py            # Tooltip / help text content
+├── info_texts.py            # Help texts
+├── error_handler.py         # Error dialogs
+├── progress_tracker.py      # Progress and time estimate
+├── single_instance.py       # Allows only one running copy
+├── theme.py, ui_icons.py, ui_animations.py   # Look of the app
 ├── requirements.txt         # Python dependencies
+├── requirements-pillow.txt  # Pillow 13, installed separately
 ├── image_deduper.spec       # PyInstaller bundle recipe
-├── installer.iss            # Inno Setup installer recipe
+├── installer/
+│   └── installer.iss        # Inno Setup installer recipe
+├── docs/
+│   └── CHANGELOG.md         # Release notes
+├── tests/                   # Test suite
 └── .github/
     └── workflows/
         └── build.yml        # GitHub Actions CI/CD pipeline
@@ -196,13 +234,15 @@ photo_duplicates_removal/
 
 ## How it works
 
-1. **Scan** — discovers all image files in the source folder (optionally recursive).
+1. **Scan**: finds all photos, RAW files and videos in the source folder, with subfolders if you want.
 2. **Hash** — computes perceptual hashes (pHash + optional dHash) for each image.
    Literal copies are found first by comparing the files themselves, and only
    one member of each byte-identical set is decoded; the rest reuse its
    result. This changes speed, not results. Files with a unique size are
    never opened, so a library without copies pays nothing for the check.
-3. **Compare** — groups images whose hashes are within the similarity threshold.
+3. **Compare**: groups photos whose hashes are within the similarity threshold.
+   Videos of similar length are compared by sound and picture. Pairs the app is
+   not sure about start un-ticked and are never moved unless you tick them.
 4. **Review** — opens the result viewer where you inspect each group, confirm
    correct matches, mark wrong ones, and select which duplicates to trash.
    The **Keep…** menu in the review toolbar re-picks the copy to keep across
@@ -220,19 +260,23 @@ photo_duplicates_removal/
    size. Clear the list from Settings (*Forget all*) or from the **Keep…**
    menu; turn it off entirely with *Remember "Not a duplicate" decisions
    between scans*.
-5. **Trash** — moves only the selected duplicate files to a `trash/` subfolder
-   inside your output folder. Originals are never touched.
-6. **Revert** — every operation is logged; you can restore files at any time
-   using the *Revert* buttons in the review window.
+5. **Trash**: moves only the selected duplicates to a `trash/` subfolder inside
+   your output folder. Originals are never touched. The review window can send
+   them to the Recycle Bin instead (Settings, "Trash & Memory").
+6. **Revert**: every move is logged in `operations_log.json` in the output
+   folder. *Revert Selected* and *Revert All* in the review window, or
+   *Revert All* on the results page, put the files back. This works until you
+   move files of a later scan. Files sent to the Recycle Bin have to be restored
+   from there.
 7. **Calibrate** — the built-in calibration tool analyses your specific photo
    library to find the optimal threshold and ratio settings automatically.
 
 ### Privacy
 
-All processing happens **locally on your device**. No images, paths, or
-metadata are ever sent to any server. The only optional network request is
-a version check against the GitHub API on startup (can be disabled in the
-**About** tab).
+All processing happens **on your PC**. No photos, videos, paths or metadata are
+sent to any server. The app only contacts GitHub to check for a new version: on
+startup (you can turn this off in the **About** tab) and when you press
+*Check Now*. The request contains the app name and version.
 
 ---
 

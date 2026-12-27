@@ -5,10 +5,20 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+# Since Python 3.12 the platform module asks the WMI service for the names of
+# Windows and of the processor.  On a busy PC the service may never answer, and
+# the About tab (built with the window) and imageio_ffmpeg both ask.  Without
+# it platform uses the environment and sys.getwindowsversion(), as before 3.12.
+if sys.platform == "win32" and hasattr(platform, "_wmi_query"):
+    def _no_wmi(*_keys):
+        raise OSError("not used")
+    platform._wmi_query = _no_wmi
 
 # Increment this when a default value changes for a field that has no UI control
 # (i.e. the user cannot change it via the Settings panel).  load_settings uses
@@ -44,7 +54,7 @@ class Settings:
     use_histogram: bool = True
     hist_min_similarity: float = 0.70
     brightness_max_diff: float = 60.0
-    use_rawpy: bool = True                 # compare RAW photos too (off = RAW files are ignored)
+    use_rawpy: bool = True                 # compare RAW photos too (off = a RAW only follows the photo of the same name)
     keep_strategy: str = "pixels"          # "pixels" or "oldest"
     keep_all_formats: bool = True
     prefer_rich_metadata: bool = True
@@ -135,7 +145,7 @@ class Settings:
     hdd_thread_cap: int = 2                      # max parallel readers when drive is HDD (prevents seek-thrash & overheating)
     raw_use_embedded_thumb: bool = True          # Use rawpy.extract_thumb() for RAW hashing: 30-80x faster, and produces pHash that matches the camera-generated JPEG (same tone curve).
                                                  # Note: changes pHash values vs the old postprocess default — existing RAW cache entries hashed before this change will be treated as stale
-                                                 # (mtime/size check in library.py detects the mismatch).  False = use rawpy.postprocess() demosaic (legacy behaviour, ~30 bit pHash offset).
+                                                 # (their stored hash mode is not in media_decode.accepted_raw_modes()).  False = use rawpy.postprocess() demosaic (legacy behaviour, ~30 bit pHash offset).
     # ── Runaway-group safety net ─────────────────────────────────────────────
     # Single-linkage union-find can chain unrelated images together via 1-bit
     # pHash intermediates, which is common when a collection contains many

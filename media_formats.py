@@ -57,8 +57,16 @@ VIDEO_EXTENSIONS = frozenset({
     ".rm", ".rmvb", ".vob", ".divx", ".asf", ".f4v", ".ogv", ".insv",
 })
 
-# Short list for on-screen labels.
-RAW_EXAMPLES = "CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2"
+
+# Different endings of one and the same format.
+_SAME_FORMAT = {".jpeg": ".jpg", ".jpe": ".jpg", ".jfif": ".jpg", ".tiff": ".tif",
+                ".heif": ".heic", ".hif": ".heic"}
+
+
+def format_of(path: "Path | str") -> str:
+    """The file type as "Keep all formats" means it: .jpeg is .jpg."""
+    ext = suffix_of(path)
+    return _SAME_FORMAT.get(ext, ext)
 
 
 def suffix_of(path: "Path | str") -> str:

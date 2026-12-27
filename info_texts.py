@@ -3,6 +3,12 @@ info_texts.py — Help text for every settings parameter shown in the UI.
 """
 from __future__ import annotations
 
+
+def count_of(n: int, word: str) -> str:
+    """``1 file``, ``2 files``, ``1,200 files``."""
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
 # Each entry: key -> (title, detailed_explanation)
 INFO_TEXTS: dict[str, tuple[str, str]] = {
     "threshold": (
@@ -21,15 +27,17 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "smaller than the original's width and height (multiplied by this ratio).\n\n"
         "Example: ratio=0.90 means an image must be less than 90% of the original in "
         "BOTH dimensions to be classified as a preview.\n\n"
-        "This prevents burst shots and color-edited copies (same resolution) from ever "
-        "being trashed — only genuine small previews are removed.\n\n"
+        "This ratio is only used for smaller copies. Photos of the same size are "
+        "compared by content: nearly identical ones, such as a light edit or the "
+        "next shot of a burst, are offered as duplicates and one is kept.\n\n"
         "Recommended: 0.85-0.95."
     ),
     "series_tolerance_pct": (
         "Series Dimension Tolerance",
         "Percentage tolerance when comparing image dimensions for series detection.\n\n"
-        "Images with the same resolution (within this tolerance) are treated as a 'series' "
-        "— burst shots, color edits, bracketed exposures — and ALL are kept as originals.\n\n"
+        "Similar images with the same resolution (within this tolerance) are treated as "
+        "a 'series' (burst shots, edits, bracketed exposures) and all are kept. Nearly "
+        "identical ones count as copies, and only one is kept.\n\n"
         "Example: tolerance=2% means a 4000x3000 and a 3992x2994 image are treated as "
         "the same resolution.\n\n"
         "Set to 0 for exact matching. Raise to 2-3% for cameras with slight variation.\n\n"
@@ -41,8 +49,8 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "have the same dimensions (potential series/burst shots).\n\n"
         "Same-size images from the same camera session may have slightly different "
         "hashes due to JPEG quality variation or minor edits. A factor >1 allows "
-        "them to be grouped together, after which series detection keeps ALL of them "
-        "as originals — nothing is trashed.\n\n"
+        "them to be grouped together. Series detection then keeps them all, unless "
+        "they are nearly identical; of those only one is kept.\n\n"
         "Example: threshold=10, factor=2.0 → same-size images are compared at "
         "threshold=20 for grouping purposes.\n\n"
         "Lower values are safer (fewer grouping false-positives).\n"
@@ -160,8 +168,8 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Best for quality-focused libraries where you always want the largest version.\n\n"
         "'oldest': Keep the image with the oldest file date (creation/modification time). "
         "Best for chronological organization where the first version is the 'master'.\n\n"
-        "Both strategies keep ALL images that pass the series detection check "
-        "(same-resolution burst shots are always kept regardless of this setting)."
+        "Both strategies keep all photos of a series: same size and similar, but not "
+        "nearly identical."
     ),
     "keep_all_formats": (
         "Keep All Formats",

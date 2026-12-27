@@ -63,7 +63,8 @@ LIGHT = {
     "PURPLE":        "#7c3aed",
     "NOT_INSTALLED": "#e03030",
     # disabled button text
-    "DISABLED_FG":   "#838387",
+    "DISABLED_FG":   "#5A5A5E",
+    "OPTION_OFF":    "#76767A",   # switched-off check boxes and radio buttons
     # slider canvas
     "SLIDER_REC_BAND": "#c8e6c9",   # green recommended zone
     "SLIDER_TRACK":    "#bdbdbd",   # track line
@@ -139,7 +140,8 @@ DARK = {
     "PURPLE":        "#B388FF",
     "NOT_INSTALLED": "#EF5350",
     # disabled button text
-    "DISABLED_FG":   "#605C66",
+    "DISABLED_FG":   "#A09CA6",
+    "OPTION_OFF":    "#7E7A84",
     # slider canvas
     "SLIDER_REC_BAND": "#1B3A1B",   # dark green recommended zone
     "SLIDER_TRACK":    "#49454F",   # track line

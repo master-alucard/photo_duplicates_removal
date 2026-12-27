@@ -5,6 +5,35 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
+## v1.4.2 (2026-12-27)
+
+### Fixed: files offered for the trash that should stay
+- **Keep all formats** now also covers photos. When the same photo is there as
+  JPG and PNG (or HEIC, TIFF, WebP) in the same size, the best file of each type
+  stays. Before, this worked only for RAW files. Smaller previews and extra
+  copies of the same type are still offered.
+- **Compare Scan** with one folder inside the other listed a photo that exists
+  only once as a duplicate of itself.
+- **Merge** did the same when the main folder was opened through a folder link
+  and a source folder was inside it. Files that are already in the main folder
+  are now left alone.
+
+### Safer moves and undo
+- When a move or copy fails (file in use, disk full), the file that was at the
+  target before is put back, and no half-copied file stays behind.
+- **Organize by Date** with "Overwrite": two photos of the same run are also
+  kept when a subfolder is a link to another folder, or when Windows changes the
+  name of a new date folder.
+- Edit files (XMP, AAE) come back with Revert after a merge.
+
+### Other fixes
+- The app could stay closed at start, or stop at the video step, while Windows
+  was very busy.
+- Videos are given more time when the PC is busy. Before, some were reported as
+  unreadable and their copies were not found.
+- Options and buttons that are switched off are readable in light and dark mode.
+- The privacy text and several help texts now say exactly what the app does.
+
 ## v1.4.1 (2026-12-27)
 
 A safety update. Please install it if you use Merge or Organize by Date.
@@ -43,10 +72,12 @@ exact copies, optional Recycle Bin and JSON export. Details are in the
 Videos are now compared by what they show and how they sound. A clip sent
 through WhatsApp or Telegram, converted from MOV to MP4, or saved at a smaller
 size is found next to its original even though its size and file type differ.
-Copies without sound, with a changed picture (cropped, stabilised, recoloured),
-with other sound, damaged, or the same only in part are shown as "possible
-copies": they start un-ticked, the card says what is different, and nothing
-moves until you tick it. Pause and Stop work during this step too.
+Some pairs are shown as "possible copies": one has no sound, the picture was
+changed (cropped, stabilised, recoloured), the sound is not quite the same, the
+sound is the same but part of the picture is different, or one file is damaged.
+They start un-ticked, the card says what is different, and nothing moves until
+you tick it. Videos with clearly different sound or a different length count as
+different videos. Pause and Stop work during this step too.
 
 The first scan of a folder reads the videos once, up to about half a second per
 clip on an SSD. After that the results are remembered. To go back to the old,

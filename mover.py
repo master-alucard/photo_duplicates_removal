@@ -5,9 +5,11 @@ Writes operations_log.json and supports revert.
 """
 from __future__ import annotations
 
+import filecmp
 import json
 import os
 import shutil
+import stat
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -87,6 +89,59 @@ def _send_to_os_trash(path: Path) -> None:
     send2trash.send2trash(str(path))
 
 
+def _delete(path: Path) -> None:
+    """Delete *path*, also when it is write-protected."""
+    try:
+        path.unlink()
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)
+        path.unlink()
+
+
+def _transfer(src: Path, dest: Path, operation: str = "move") -> None:
+    """Move or copy *src* to *dest*; when that fails, *dest* is as it was before.
+
+    A file already at *dest* is deleted only after the new one is in place.
+    """
+    old = None
+    if dest.exists():
+        # Still a photo by its name, should the program be closed right here.
+        old = _unique_path(dest.with_name(f"{dest.stem}.replaced{dest.suffix}"))
+        dest.rename(old)
+    try:
+        if operation == "copy":
+            shutil.copy2(str(src), str(dest))
+        else:
+            shutil.move(str(src), str(dest))
+    except Exception:
+        # A locked source is copied and then cannot be deleted, a full disk
+        # leaves half a file.  Not when the source is gone: this may be all
+        # that is left of it.
+        if _safe_exists(src) and _safe_exists(dest):
+            _delete(dest)
+        if old is not None and not _safe_exists(dest):
+            old.rename(dest)
+        raise
+    if old is not None:
+        try:
+            _delete(old)
+        except OSError as exc:
+            print(f"[mover] could not delete the replaced file {old}: {exc}", file=sys.stderr)
+
+
+def _transfer_sidecar(sib: Path, photo_dest: Path, operation: str) -> "Path | None":
+    """Bring an edit file next to its photo, under the name the photo has there.
+
+    Returns where it went; None when a RAW and its JPEG share the file and the
+    other one already brought a copy."""
+    dest = photo_dest.with_suffix(sib.suffix)
+    if operation == "copy" and dest.exists() and filecmp.cmp(sib, dest, shallow=False):
+        return None
+    dest = _unique_path(dest)
+    _transfer(sib, dest, operation)
+    return dest
+
+
 def trash_files(
     paths: List[Path],
     trash_dir: Path,
@@ -149,7 +204,7 @@ def trash_files(
                 if dest is None:
                     _send_to_os_trash(p)
                 else:
-                    shutil.move(str(p), str(dest))
+                    _transfer(p, dest)
                 op["status"] = "moved"
             except Exception as exc:
                 errors.append(f"{p.name}: {exc}")
@@ -214,7 +269,7 @@ def move_groups(
             op.update(to=str(dest), status="moving")
             number = log.begin(op)
             try:
-                shutil.move(str(preview.path), str(dest))
+                _transfer(preview.path, dest)
                 preview.path = dest
                 moved_previews += 1
                 op["status"] = "moved"
@@ -299,30 +354,6 @@ def _resolve_conflict(dest: Path, policy: str, own: "set[str]") -> "Path | None"
         return dest
     # default → rename
     return _unique_path(dest)
-
-
-def _transfer(src: Path, dest: Path, operation: str) -> None:
-    """Move or copy *src* to *dest*.  A file already there is deleted only
-    after the new one is in place, and comes back if that fails."""
-    old = None
-    if dest.exists():
-        old = _unique_path(dest.with_name(dest.name + ".replaced"))
-        dest.rename(old)
-    try:
-        if operation == "copy":
-            shutil.copy2(str(src), str(dest))
-        else:
-            shutil.move(str(src), str(dest))
-    except Exception:
-        if old is not None and src.exists():
-            dest.unlink(missing_ok=True)            # a cut-off copy
-            old.rename(dest)
-        raise
-    if old is not None:
-        try:
-            old.unlink()
-        except OSError:
-            pass            # locked: an extra *.replaced file stays behind
 
 
 def organize_by_date_standalone(
@@ -411,8 +442,8 @@ def organize_by_date_standalone(
     operations: list[dict] = [] if log is None else log.operations
     moved = copied = skipped = errors = no_date = 0
     sidecar_count = 0
-    real_src = src_folder.resolve()
-    own = {_norm(real_src / p.relative_to(src_folder)) for p in files}
+    real_folder = {d: d.resolve() for d in {p.parent for p in files}}
+    own = {_norm(real_folder[p.parent] / p.name) for p in files}
 
     for i, src_path in enumerate(files):
         if stop_flag and stop_flag[0]:
@@ -454,7 +485,6 @@ def organize_by_date_standalone(
             })
             continue
         dest = resolved
-        own.add(_real(dest))
 
         op = {
             "type": "organize", "op": operation,
@@ -472,6 +502,7 @@ def organize_by_date_standalone(
             number = log.begin(op)
             try:
                 dest_dir.mkdir(parents=True, exist_ok=True)
+                own.add(_real(dest))        # only now: Windows may shorten a new folder's name
                 _transfer(src_path, dest, operation)
                 if operation == "copy":
                     copied += 1
@@ -490,12 +521,10 @@ def organize_by_date_standalone(
                             sib = sib_u if sib_u.exists() else None
                         if sib is None or not sib.exists():
                             continue
-                        sib_dest = _unique_path(dest_dir / sib.name)
                         try:
-                            if operation == "copy":
-                                shutil.copy2(str(sib), str(sib_dest))
-                            else:
-                                shutil.move(str(sib), str(sib_dest))
+                            sib_dest = _transfer_sidecar(sib, dest, operation)
+                            if sib_dest is None:
+                                continue
                             sidecar_count += 1
                             log.add({
                                 "type": "organize_sidecar", "op": operation,
@@ -505,7 +534,7 @@ def organize_by_date_standalone(
                         except Exception as exc:
                             log.add({
                                 "type": "organize_sidecar", "op": operation,
-                                "from": str(sib), "to": str(sib_dest),
+                                "from": str(sib), "to": str(dest.with_suffix(sib.suffix)),
                                 "status": f"error: {exc}",
                             })
             except Exception as exc:
@@ -590,7 +619,7 @@ def revert_operations(
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dest = _unique_path(dst)
-            shutil.move(str(src), str(dest))
+            _transfer(src, dest)
             reverted += 1
             op["status"] = "reverted"
             if restored_out is not None:

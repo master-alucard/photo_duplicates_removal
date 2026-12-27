@@ -1,3 +1,4 @@
+# Afterwards, every time: pip install --no-deps -r requirements-pillow.txt
 Pillow>=10.0.0
 imagehash>=4.3.1
 piexif>=1.1.3
