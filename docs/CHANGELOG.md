@@ -49,6 +49,7 @@ the [changelog](https://github.com/master-alucard/photo_duplicates_removal/blob/
   the RAW stays.
 - Organize by Date names a replaced file that could not be deleted.
 - Calibration from the review removes its temporary files.
+- A setting changed right before the app is closed is saved.
 - The app asks for updates once at the start instead of twice.
 
 ## v1.4.2 (2026-12-27)

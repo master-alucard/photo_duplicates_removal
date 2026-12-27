@@ -127,3 +127,51 @@ def test_the_command_line_names_what_it_did_not_compare(tmp_path, capsys, monkey
     doc = json.loads(target.read_text(encoding="utf-8"))
     assert [Path(p).name for p in doc["unreadable_files"]] == ["bad.jpg"]
     assert doc["unreadable_folders"] == [] and doc["summary"]["videos_not_compared"] == 1
+
+
+# ── Videos on the result card, and after a restart ────────────────────────────
+
+NOTE = "1 video could not be read and was only checked for identical files."
+
+
+def test_unreadable_videos_are_on_the_card(app):
+    assert unread_notes([], [], NOTE) == [NOTE[:-1]]
+    app._custom_video_note = NOTE
+    text = _compare_card(app, 0, [])
+    app._custom_video_note = ""
+    assert "1 video could not be read" in text and "clean" not in text
+
+
+@pytest.mark.parametrize("kind", ["scan", "compare"])
+def test_what_was_not_read_is_still_said_after_a_restart(app, tmp_path, kind):
+    """The saved result only knew unreadable photos."""
+    import scan_state
+    unread = dict(lost_folders=[Path("X:/locked")], video_note=NOTE)
+    if kind == "scan":
+        scan_state.save_results([], [], [], 5, tmp_path, "x", **unread)
+        app.settings.out_folder = str(tmp_path)
+        app._check_last_results()
+        card = app._results_info_card
+    else:
+        scan_state.save_custom_results([], [], 3, 4, tmp_path, "x", "y", **unread)
+        app.settings.custom_out_folder = str(tmp_path)
+        app._check_custom_last_results()
+        card = app._custom_results_info_card
+    text = "\n".join(_texts(card))
+    assert "1 video could not be read" in text and "locked" in text and "clean" not in text
+
+
+def test_a_setting_changed_right_before_closing_is_saved(app, monkeypatch):
+    saved, left = [], []
+    monkeypatch.setattr(app, "_save_settings_now", lambda: saved.append(1))
+    monkeypatch.setattr(app.root, "destroy", lambda: None)
+    monkeypatch.setattr("os._exit", lambda code: left.append(code))
+    monkeypatch.setattr(app, "_save_after_id", None)
+    for name in ("_stop_flag", "_custom_stop_flag"):
+        monkeypatch.setattr(app, name, [False])
+    monkeypatch.setattr(app, "_library_ctrl", None)
+    app._on_window_close()
+    assert saved == [] and left == [0]
+    app._schedule_settings_save()
+    app._on_window_close()
+    assert saved == [1]

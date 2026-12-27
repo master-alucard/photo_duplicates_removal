@@ -852,6 +852,8 @@ class App:
         self._review_moves: "dict[str, set[Path]]" = {}
         self._phase_names:       list = list(PHASE_NAMES)
         self._custom_lost:       list = []
+        self._custom_video_note = ""
+        self._video_note        = ""
         self._custom_total:      int = 0
         self._lost_folders:      list = []
         self._custom_broken:     list = []
@@ -2959,7 +2961,7 @@ class App:
         if duration_s:
             _stat_cell(stats_row, _fmt_duration(duration_s), "scan time")
 
-        unread = unread_notes(self._custom_broken, self._custom_lost)
+        unread = unread_notes(self._custom_broken, self._custom_lost, self._custom_video_note)
         if n_cross == 0:
             inside = len(self._custom_groups)
             text = ("No matches between the two folders"
@@ -3025,6 +3027,7 @@ class App:
         self._custom_groups      = []
         self._custom_broken      = []
         self._custom_lost        = []
+        self._custom_video_note  = ""
         self._custom_report_path = None
         self._custom_selection_cache = None   # clear selection cache on new scan
         _mat_disable(self._cr_accept_btn)
@@ -3143,6 +3146,7 @@ class App:
         self._custom_groups        = []
         self._custom_broken        = []
         self._custom_lost          = []
+        self._custom_video_note    = ""
         self._custom_report_path   = None
         self._custom_selection_cache = None
         self._lock_settings()
@@ -3427,7 +3431,7 @@ class App:
                     [main_path, check_path], scan_skip_paths(out_path), settings,
                     progress_cb=cb, stop_flag=self._custom_stop_flag,
                     pause_flag=self._custom_pause_flag)
-                video_note = videos.note
+                video_note = self._custom_video_note = videos.note
                 if self._custom_pause_flag[0] and not self._custom_stop_flag[0]:
                     _save_custom_pause("check_hashing", main_records, check_records)
                     self.root.after(0, lambda: self._on_custom_done(
@@ -3473,6 +3477,8 @@ class App:
             save_custom_results(
                 groups=combined_groups,
                 broken_files=main_failed + check_failed,
+                lost_folders=lost,
+                video_note=video_note,
                 total_main=len(main_records),
                 total_check=len(check_records),
                 output_folder=out_path,
@@ -3492,8 +3498,7 @@ class App:
                 + (f", {n_unsure} to check by hand" if n_unsure else "")
                 + "."
                 + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
-                + "".join(f"  {n}." for n in unread_notes(self._custom_broken, lost))
-                + (f"  {video_note}" if video_note else "")
+                + "".join(f"  {n}." for n in unread_notes(self._custom_broken, lost, video_note))
             )
             self.root.after(0, lambda: self._on_custom_done(
                 msg, success=True, dry_run=dry,
@@ -5788,7 +5793,7 @@ class App:
             "applied":     False,
             "n_solo":      n_solo,
             "n_ambiguous": n_ambiguous,
-            "unread":      unread_notes(self._broken_files, []),
+            "unread":      unread_notes(self._broken_files, result["lost_folders"], result["video_note"]),
             "unread_heic": any(is_heif(p) for p in self._broken_files),
             "space_saved": space_saved,
         }
@@ -5813,6 +5818,8 @@ class App:
         if result.get("main_folder") and result.get("check_folder"):
             self._custom_scan_folders = (result["main_folder"], result["check_folder"])
         self._custom_broken = result["broken_files"]
+        self._custom_lost = result["lost_folders"]
+        self._custom_video_note = result["video_note"]
         self._custom_total = result.get("total_main", 0) + result.get("total_check", 0)
 
         n_groups = len(self._custom_groups)
@@ -5884,6 +5891,7 @@ class App:
         self._review_moves.clear()
         self._broken_files   = []
         self._lost_folders   = []
+        self._video_note     = ""
         self._solo_originals = []
 
         # Switch to Scan tab so user sees progress
@@ -6002,6 +6010,7 @@ class App:
         self.scan_records    = []
         self._broken_files   = []
         self._lost_folders   = []
+        self._video_note     = ""
         self._solo_originals = []
         self.report_path     = None
         self._last_scan_info = {}
@@ -6236,7 +6245,7 @@ class App:
                         "Scan paused.", success=False, paused=True))
                     return
                 _video_groups, _video_recs = videos.groups, videos.records[0]
-                video_note = videos.note
+                video_note = self._video_note = videos.note
                 # Include video records in scan_records for stats
                 self.scan_records = records + _video_recs
 
@@ -6324,6 +6333,8 @@ class App:
                 groups=groups,
                 solo_originals=solo_originals,
                 broken_files=getattr(self, "_broken_files", []),
+                lost_folders=self._lost_folders,
+                video_note=video_note,
                 total_scanned=len(records) + len(_video_recs),
                 output_folder=out,
                 src_folder=str(src),
@@ -6351,8 +6362,8 @@ class App:
                 f"{count_of(len(sure), 'group')}, {n_orig} kept, {count_of(n_prev, 'duplicate')}"
                 + (f", {n_ambiguous} to check by hand." if n_ambiguous else ".")
                 + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
-                + "".join(f"  {n}." for n in unread_notes(self._broken_files, self._lost_folders))
-                + (f"  {video_note}" if video_note else "")
+                + "".join(f"  {n}." for n in unread_notes(
+                    self._broken_files, self._lost_folders, video_note))
                 + (f"  {moved_note}" if moved_note else "")
             )
             self.root.after(0, lambda: self._on_done(
@@ -6573,7 +6584,7 @@ class App:
                 "n_solo":      n_solo,
                 "n_ambiguous": n_ambiguous,
                 "n_formats":   n_formats,
-                "unread":      unread_notes(self._broken_files, self._lost_folders),
+                "unread":      unread_notes(self._broken_files, self._lost_folders, self._video_note),
                 "unread_heic": any(is_heif(p) for p in self._broken_files),
                 "space_saved": space_saved,
                 "duration_s":  _elapsed_s,
@@ -6875,7 +6886,7 @@ class App:
                 pass
 
         # 2. Cancel any pending Tk timers.
-        for attr in ("_save_after_id", "_estimate_after_id",
+        for attr in ("_estimate_after_id",
                      "_heartbeat_after_id", "_custom_estimate_after_id"):
             aid = getattr(self, attr, None)
             if aid is not None:
@@ -6885,16 +6896,13 @@ class App:
                     pass
                 setattr(self, attr, None)
 
-        # 3. Flush pending settings write (debounced at 500 ms in _schedule_save).
+        # 3. Write settings that were changed in the last half second.
         try:
-            if getattr(self, "_save_after_id", None) is None and \
-               hasattr(self, "_save_settings_now"):
-                # Nothing queued → no flush needed.
-                pass
-            elif hasattr(self, "_save_settings_now"):
+            if self._save_after_id is not None:
+                self.root.after_cancel(self._save_after_id)
                 self._save_settings_now()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[main] settings not saved on close: {exc}", file=sys.stderr)
 
         # 4. Destroy the window so the user sees immediate feedback.
         try:

@@ -15,7 +15,7 @@ HEIC_HINT = (
     "Extensions\". Install both and scan again.")
 
 
-def unread_notes(files, folders) -> "list[str]":
+def unread_notes(files, folders, video_note: str = "") -> "list[str]":
     """What a scan could not look at, one sentence for each kind."""
     notes = []
     if files:
@@ -24,6 +24,8 @@ def unread_notes(files, folders) -> "list[str]":
         shown = ", ".join(str(f) for f in list(folders)[:3])
         more = f" and {len(folders) - 3:,} more" if len(folders) > 3 else ""
         notes.append(f"{count_of(len(folders), 'folder')} could not be opened: {shown}{more}")
+    if video_note:
+        notes.append(video_note.rstrip("."))
     return notes
 
 
