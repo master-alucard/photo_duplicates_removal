@@ -33,7 +33,7 @@ from typing import Callable, Optional
 import numpy as np
 
 import video_match as vm
-from media_formats import VIDEO_EXTENSIONS
+from media_formats import VIDEO_EXTENSIONS, walk_files
 
 ProgressCb = Callable[[str, int, int, str], None]
 
@@ -251,27 +251,11 @@ def video_thumbnail(path: Path, max_px: int = 480):
 
 # ── finding files ─────────────────────────────────────────────────────────────
 
-def _walk(folder: Path, skip_paths: "set[Path]", settings) -> "list[Path]":
+def _walk(folder: Path, skip_paths: "set[Path]", settings,
+          lost: "Optional[list]" = None) -> "list[Path]":
     skip_names = {s.strip() for s in settings.skip_names.split(",") if s.strip()}
-    found: "list[Path]" = []
-    if settings.recursive:
-        for root, dirs, files in os.walk(folder):
-            root_path = Path(root).resolve()
-            dirs[:] = [d for d in dirs if d not in skip_names
-                       and (root_path / d).resolve() not in skip_paths]
-            found += [Path(root) / f for f in files
-                      if os.path.splitext(f)[1].lower() in VIDEO_EXTENSIONS]
-        return found
-    for name in os.listdir(folder):
-        path = folder / name
-        if path.suffix.lower() not in VIDEO_EXTENSIONS:
-            continue
-        try:
-            if path.is_file():
-                found.append(path)
-        except OSError:
-            found.append(path)          # reported by the stat() further down
-    return found
+    return [path for _folder, path in walk_files(
+        folder, VIDEO_EXTENSIONS, settings.recursive, skip_paths, skip_names, lost)]
 
 
 def _workers(settings, folder: Path) -> int:
@@ -327,7 +311,8 @@ def collect_videos(
     from scanner import ImageRecord
 
     folder = Path(folder)
-    paths = _walk(folder, skip_paths, settings)
+    lost: "list[Path]" = []
+    paths = _walk(folder, skip_paths, settings, lost)
     total = len(paths)
     old = library.load_video_cache(str(folder)) if library is not None else {}
 
@@ -391,10 +376,13 @@ def collect_videos(
         info.folder, info.file_mtime = str(folder), stat.st_mtime
         records.append(record)
 
-    if library is not None and not _stopped(stop_flag):
-        # Entries of files that are gone are dropped here.
+    if library is not None:
+        # Entries of files that are gone are dropped, but only after a scan
+        # that has seen everything.
         seen = {str(p) for p in paths}
-        kept = {k: v for k, v in old.items() if k in seen}
+        partly = _stopped(stop_flag) or bool(lost)
+        kept = {k: v for k, v in old.items()
+                if k in seen or partly or os.path.exists(k)}
         if fresh or len(kept) != len(old):
             library.save_video_cache(str(folder), {**kept, **fresh})
     return records

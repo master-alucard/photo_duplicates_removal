@@ -48,6 +48,7 @@ from media_formats import (  # noqa: F401  (re-exported: many callers import fro
     RAW_EXTENSIONS,
     VIDEO_EXTENSIONS,
     format_of,
+    walk_files,
 )
 import media_decode
 
@@ -259,6 +260,8 @@ class ImageRecord:
     # RAW files only: where the hashed picture came from (media_decode.RAW_*).
     # Decides which match threshold applies against a camera JPEG.
     hash_source: str = ""
+    # Which optional values are real, see library.FileRecord.measured.
+    measured: str = ""
     # Videos only: length in seconds, None when unknown.
     duration: "Optional[float]" = None
     # Videos only: what was read from the file (video_match.VideoInfo).
@@ -314,6 +317,10 @@ class DuplicateGroup:
 
 
 # ── histogram computation ─────────────────────────────────────────────────────
+
+# Stands for "not measured" (Quick mode): the brightness check then lets all pass.
+_NO_BRIGHTNESS: float = 128.0
+
 
 def _compute_histogram(img: Image.Image) -> list[float]:
     """
@@ -444,6 +451,43 @@ def _clone_record(rep: ImageRecord, path: Path) -> ImageRecord:
     return clone_record(rep, path)
 
 
+def _measured(settings: Settings) -> str:
+    """Which of dHash, histogram and brightness a scan with *settings* reads."""
+    return "".join(letter for letter, used in (
+        ("d", settings.use_dual_hash), ("h", settings.use_histogram),
+        ("b", settings.dark_protection)) if used)
+
+
+def _cache_covers(cached, path: Path, settings: Settings) -> bool:
+    """False when the entry lacks something this scan compares.
+
+    Quick mode leaves out some values and stores a stand-in; the full scan
+    used to take those for real.
+    """
+    if path.suffix.lower() in RAW_EXTENSIONS:
+        return True                         # RAW files always get all values
+    has = getattr(cached, "measured", "")
+    if not has:
+        # Written by a version before 1.4.3: recognise the stand-ins.
+        has = "".join((
+            "d" if cached.dhash.strip("0") else "",
+            "h" if cached.histogram else "",
+            "b" if cached.brightness != _NO_BRIGHTNESS else ""))
+    return set(_measured(settings)) <= set(has)
+
+
+def _from_cache(cached, path: Path, settings: Settings) -> "Optional[ImageRecord]":
+    """The record a fresh read of *path* would give, or None: too small."""
+    if settings.min_dimension > 0 and max(
+            cached.width, cached.height) < settings.min_dimension:
+        return None
+    rec = cached.to_image_record()
+    rec.path = path             # the cache knows it by its real path
+    if not settings.dark_protection and path.suffix.lower() not in RAW_EXTENSIONS:
+        rec.brightness = _NO_BRIGHTNESS
+    return rec
+
+
 def collect_images(
     folder: Path,
     skip_paths: set[Path],
@@ -454,6 +498,7 @@ def collect_images(
     failed_paths: Optional[list] = None,
     library_cache: "Optional[dict]" = None,
     trust_library: bool = False,
+    lost_folders: Optional[list] = None,
 ) -> List[ImageRecord]:
     """
     Walk folder, compute phash/dhash/histogram/brightness for every qualifying image.
@@ -480,31 +525,13 @@ def collect_images(
     # never scanned at all.
     raw_files: "list[tuple[tuple[Path, str], Path]]" = []
 
-    if settings.recursive:
-        for root, dirs, files in os.walk(folder):
-            root_path = Path(root).resolve()
-            dirs[:] = [
-                d for d in dirs
-                if (root_path / d).resolve() not in skip_paths
-                and d not in skip_names_set
-            ]
-            for fname in files:
-                fpath = Path(root) / fname
-                ext = fpath.suffix.lower()
-                if ext in IMAGE_EXTENSIONS:
-                    all_image_paths.append(fpath)
-                elif ext in RAW_EXTENSIONS:
-                    raw_files.append(((root_path, fpath.stem.lower()), fpath))
-    else:
-        for fname in os.listdir(folder):
-            fpath = folder / fname
-            if not fpath.is_file():
-                continue
-            ext = fpath.suffix.lower()
-            if ext in IMAGE_EXTENSIONS:
-                all_image_paths.append(fpath)
-            elif ext in RAW_EXTENSIONS:
-                raw_files.append(((folder.resolve(), fpath.stem.lower()), fpath))
+    for root_path, fpath in walk_files(
+            folder, IMAGE_EXTENSIONS | RAW_EXTENSIONS, settings.recursive,
+            skip_paths, skip_names_set, lost_folders):
+        if fpath.suffix.lower() in RAW_EXTENSIONS:
+            raw_files.append(((root_path, fpath.stem.lower()), fpath))
+        else:
+            all_image_paths.append(fpath)
 
     # If use_rawpy, also add RAW paths to process queue
     rawpy_available = False
@@ -605,9 +632,11 @@ def collect_images(
                     and not getattr(cached, "phash_r90", None)
                 ):
                     cached = None
+                if cached is not None and not _cache_covers(cached, path, settings):
+                    cached = None
             if cached is not None and (trust_library or not cached.is_stale(path)):
                 try:
-                    return i, path, cached.to_image_record(), None, True
+                    return i, path, _from_cache(cached, path, settings), None, True
                 except Exception:
                     pass  # corrupted cache entry → fall through to fresh hash
 
@@ -796,9 +825,11 @@ def collect_images(
                             and not getattr(cached, "phash_r90", None)
                         ):
                             cached = None
+                        if cached is not None and not _cache_covers(cached, path, settings):
+                            cached = None
                     if cached is not None and (trust_library or not cached.is_stale(path)):
                         try:
-                            rec = cached.to_image_record()
+                            rec = _from_cache(cached, path, settings)
                             was_cache_hit = True
                         except Exception:
                             rec = None  # fall through to fresh hash
@@ -956,7 +987,7 @@ def _hash_image(path: Path, settings: Settings) -> Optional[ImageRecord]:
         ph = imagehash.phash(work)
         dh = imagehash.dhash(work) if settings.use_dual_hash else imagehash.ImageHash(_np.zeros((8, 8), dtype=bool))
         hist = _compute_histogram(work) if settings.use_histogram else []
-        brightness = _compute_brightness(work) if settings.dark_protection else 128.0
+        brightness = _compute_brightness(work) if settings.dark_protection else _NO_BRIGHTNESS
         # Rotation hashes — rotate the downscaled working image (90°/180°/270°
         # are exact axis flips, no interpolation needed).
         ph_r90  = imagehash.phash(work.rotate(90,  expand=True))
@@ -976,6 +1007,7 @@ def _hash_image(path: Path, settings: Settings) -> Optional[ImageRecord]:
         metadata_count=metadata_count,
         phash_r90=ph_r90, phash_r180=ph_r180, phash_r270=ph_r270,
         exif_date=exif_date,
+        measured=_measured(settings) or "-",
     )
 
 

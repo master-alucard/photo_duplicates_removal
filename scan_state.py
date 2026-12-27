@@ -353,6 +353,7 @@ def serialize_record(rec) -> dict:
         "exif_date":  (rec.exif_date.isoformat()
                        if getattr(rec, "exif_date", None) is not None else ""),
         "hash_source": getattr(rec, "hash_source", "") or "",
+        "measured":   getattr(rec, "measured", "") or "",
         "duration":   getattr(rec, "duration", None),
     }
 
@@ -390,5 +391,6 @@ def deserialize_record(data: dict):
         is_video   = bool(data.get("is_video", False)),
         exif_date  = _exif_date,
         hash_source = data.get("hash_source", "") or "",
+        measured   = data.get("measured", "") or "",
         duration   = data.get("duration"),
     )
