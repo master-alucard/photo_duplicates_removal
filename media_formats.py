@@ -57,9 +57,6 @@ VIDEO_EXTENSIONS = frozenset({
     ".rm", ".rmvb", ".vob", ".divx", ".asf", ".f4v", ".ogv", ".insv",
 })
 
-# Short list for on-screen labels.
-RAW_EXAMPLES = "CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2"
-
 
 def suffix_of(path: "Path | str") -> str:
     return os.path.splitext(str(path))[1].lower()

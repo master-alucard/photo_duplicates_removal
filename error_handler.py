@@ -125,7 +125,7 @@ def confirm_with_delay(
     pal = _palette()
     bg = pal.get("CARD_BG", "#FFFFFF")
     fg = pal.get("TEXT1", "#1B1B1F")
-    accent = pal.get("WARNING", "#E65100") if kind == "warning" else pal.get("ACCENT", "#1565C0")
+    accent = pal.get("BTN_WARNING", "#BF360C") if kind == "warning" else pal.get("BTN_PRIMARY", "#1565C0")
     muted = pal.get("TEXT3", "#79747E")
     surface2 = pal.get("SURFACE2", "#ECEEF2")
 
@@ -223,9 +223,9 @@ def _show_custom_note(
     fg      = pal.get("TEXT1", "#1B1B1F")
     tint    = pal.get("PRIMARY_TINT", "#E8EFF9")
     accent_by_kind = {
-        "error":   pal.get("ERROR", "#C62828"),
-        "warning": pal.get("WARNING", "#E65100"),
-        "info":    pal.get("ACCENT", "#1565C0"),
+        "error":   pal.get("BTN_ERROR", "#C62828"),
+        "warning": pal.get("BTN_WARNING", "#BF360C"),
+        "info":    pal.get("BTN_PRIMARY", "#1565C0"),
     }
     icon_by_kind = {"error": "✕", "warning": "!", "info": "i"}
     accent = accent_by_kind.get(kind, accent_by_kind["info"])

@@ -98,6 +98,43 @@ def test_buttons_headers_and_panes_are_readable(dark):
                    ("HERO_VERSION_FG", "HERO_BG"), ("HERO_SUBTLE_FG", "HERO_BG")):
         assert ratio(p[fg], p[bg]) >= 4.5, (fg, bg)
     assert ratio(theme.on_colour(p["AMBER"]), p["AMBER"]) >= 4.5
+    assert ratio(p["DISABLED_FG"], p["DISABLED"]) >= 3.4        # switched off
+    assert ratio(p["OPTION_OFF"], p["CARD_BG"]) >= 4.3
+
+
+BUTTON_MODULES = ["main", "library_tab", "calibration_window", "report_viewer"]
+
+
+@pytest.mark.parametrize("name", BUTTON_MODULES)
+def test_buttons_with_white_text_do_not_use_the_pale_text_colours(name):
+    """In dark mode ACCENT, SUCCESS, ERROR and WARNING are pale: they are for
+    text.  A button that keeps the default white text needs a BTN_ colour."""
+    pale = {"_ACCENT", "_ERROR", "_WARNING", "_SUCCESS", "_M_PRIMARY", "_M_ERROR",
+            "_M_WARNING", "_M_SUCCESS", "_M_AMBER"}
+    bad = []
+    for node in ast.walk(ast.parse((ROOT_DIR / f"{name}.py").read_text("utf-8"))):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_mat_btn"):
+            continue
+        named = {k.arg: k.value for k in node.keywords}
+        colour = named.get("bg") or (node.args[3] if len(node.args) > 3 else None)
+        if "fg" not in named and len(node.args) < 5 and getattr(colour, "id", "") in pale:
+            bad.append(f"{name}.py:{node.lineno} {colour.id}")
+    assert not bad, bad
+
+
+@pytest.mark.parametrize("name", BUTTON_MODULES)
+def test_a_switched_off_button_shows_its_own_text_colour(root, name):
+    module = importlib.import_module(name)
+    btn = module._mat_btn(root, "Prev", lambda: None, "#1565C0")
+    module._mat_disable(btn)
+    assert str(btn.cget("disabledforeground")) == str(btn.cget("fg"))
+    btn.destroy()
+
+
+def test_counts_read_naturally():
+    from info_texts import count_of
+    assert [count_of(n, "file") for n in (0, 1, 2, 1200)] == [
+        "0 files", "1 file", "2 files", "1,200 files"]
 
 
 def test_the_review_screen_follows_the_theme():

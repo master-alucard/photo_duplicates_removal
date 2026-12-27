@@ -559,7 +559,7 @@ class Library:
         return self._dir / self._folder_id(norm_path) / "video_hashes.json"
 
     def load_video_cache(self, path: str) -> "dict[str, VideoRecord]":
-        """Load the video pHash cache for *path*. Returns ``{}`` if not found."""
+        """Load what is known about the videos in *path* (length, sound, small frames). Returns ``{}`` if not found."""
         cache_path = self._video_cache_path(self._norm(path))
         if not cache_path.exists():
             return {}
@@ -570,7 +570,7 @@ class Library:
             return {}
 
     def save_video_cache(self, path: str, cache: "dict[str, VideoRecord]") -> None:
-        """Persist the video pHash cache for *path*."""
+        """Store what a scan learned about the videos in *path*."""
         norm       = self._norm(path)
         cache_path = self._video_cache_path(norm)
         cache_path.parent.mkdir(parents=True, exist_ok=True)

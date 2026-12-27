@@ -34,8 +34,7 @@ def _exif_tags(img) -> dict:
         return img._getexif() or {}
     exif = img.getexif()
     if not exif and "exif" in img.info:
-        from PIL import Image as _Image
-        exif = _Image.Exif()
+        exif = Image.Exif()
         exif.load(img.info["exif"])
     tags = {k: v for k, v in exif.items() if k not in _TIFF_STRUCTURE_TAGS}
     try:

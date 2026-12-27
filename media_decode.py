@@ -28,7 +28,9 @@ from typing import Optional
 
 from PIL import Image, ImageFile, ImageOps
 
-from media_formats import HEIF_EXTENSIONS, RAW_EXTENSIONS, is_heif, is_raw
+from media_formats import (
+    _PILLOW_EXTENSIONS, HEIF_EXTENSIONS, RAW_EXTENSIONS, is_heif, is_raw, suffix_of,
+)
 
 
 class CodecMissingError(OSError):
@@ -506,7 +508,6 @@ def is_confirmed_damaged(path: "Path | str") -> bool:
     or a very large panorama all fail to open while being perfectly healthy.
     Those must stay exactly where they are.
     """
-    from media_formats import _PILLOW_EXTENSIONS, suffix_of
     ext = suffix_of(path)
     if ext in RAW_EXTENSIONS or ext in HEIF_EXTENSIONS:
         return False
@@ -540,10 +541,10 @@ def is_confirmed_damaged(path: "Path | str") -> bool:
 
 
 _JPEG = (".jpg", ".jpeg", ".jpe", ".jfif")
-_PNG, _TIFF = (b"\x89PNG",), (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+")
+_TIFF = (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+")
 _SIGNATURES = {
     **dict.fromkeys(_JPEG, (b"\xff\xd8",)),
-    ".png": _PNG, ".apng": _PNG, ".gif": (b"GIF8",), ".bmp": (b"BM",),
+    ".png": (b"\x89PNG",), ".gif": (b"GIF8",), ".bmp": (b"BM",),
     ".webp": (b"RIFF",), ".tif": _TIFF, ".tiff": _TIFF,
 }
 

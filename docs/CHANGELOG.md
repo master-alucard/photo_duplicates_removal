@@ -43,10 +43,12 @@ exact copies, optional Recycle Bin and JSON export. Details are in the
 Videos are now compared by what they show and how they sound. A clip sent
 through WhatsApp or Telegram, converted from MOV to MP4, or saved at a smaller
 size is found next to its original even though its size and file type differ.
-Copies without sound, with a changed picture (cropped, stabilised, recoloured),
-with other sound, damaged, or the same only in part are shown as "possible
-copies": they start un-ticked, the card says what is different, and nothing
-moves until you tick it. Pause and Stop work during this step too.
+Some pairs are shown as "possible copies": one has no sound, the picture was
+changed (cropped, stabilised, recoloured), the sound is not quite the same, the
+sound is the same but part of the picture is different, or one file is damaged.
+They start un-ticked, the card says what is different, and nothing moves until
+you tick it. Videos with clearly different sound or a different length count as
+different videos. Pause and Stop work during this step too.
 
 The first scan of a folder reads the videos once, up to about half a second per
 clip on an SSD. After that the results are remembered. To go back to the old,

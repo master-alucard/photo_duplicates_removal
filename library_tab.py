@@ -45,7 +45,11 @@ _WARNING_BG  = "#FFF3E0"
 _DIVIDER     = "#DDE1E6"
 _TEXT1       = "#1B1B1F"
 _TEXT2       = "#49454F"
-_TEXT3       = "#79747E"
+_TEXT3       = "#666666"
+_BTN_PRIMARY = "#1565C0"
+_BTN_ERROR   = "#C62828"
+_BTN_WARNING = "#BF360C"
+_DISABLED_FG = "#5A5A5E"
 _DISABLED    = "#C4C7C5"
 _SEL_BG      = "#3A3A3C"   # treeview selection background (dark deep grey)
 _SEL_FG      = "#FFFFFF"   # treeview selection foreground (white text)
@@ -56,8 +60,13 @@ def _apply_theme(dark: bool = False) -> None:
     global _BG, _SURFACE, _ACCENT, _ACCENT_DARK, _ACCENT_TINT
     global _SUCCESS, _SUCCESS_BG, _ERROR, _ERROR_BG, _WARNING, _WARNING_BG
     global _DIVIDER, _TEXT1, _TEXT2, _TEXT3, _DISABLED, _SEL_BG, _SEL_FG
+    global _BTN_PRIMARY, _BTN_ERROR, _BTN_WARNING, _DISABLED_FG
     import theme as _t
     p = _t.get_palette(dark)
+    _BTN_PRIMARY = p["BTN_PRIMARY"]
+    _BTN_ERROR   = p["BTN_ERROR"]
+    _BTN_WARNING = p["BTN_WARNING"]
+    _DISABLED_FG = p["DISABLED_FG"]
     _BG          = p["BG"]
     _SURFACE     = p["CARD_BG"]
     _ACCENT      = p["ACCENT"]
@@ -159,8 +168,8 @@ def _mat_enable(btn: tk.Button) -> None:
 
 
 def _mat_disable(btn: tk.Button) -> None:
-    _dfg = "#605C66" if _BG.startswith("#1") else "#838387"
-    btn.configure(state=tk.DISABLED, bg=_DISABLED, fg=_dfg, cursor="")
+    btn.configure(state=tk.DISABLED, bg=_DISABLED, fg=_DISABLED_FG,
+                  disabledforeground=_DISABLED_FG, cursor="")
 
 
 class LibFolderPickerDialog:
@@ -227,7 +236,7 @@ class LibFolderPickerDialog:
         btn_frame = tk.Frame(top, bg=top.cget("bg"))
         btn_frame.pack(fill=tk.X, padx=10, pady=(6, 10))
 
-        _mat_btn(btn_frame, "Select", self._confirm, _ACCENT).pack(side=tk.RIGHT, padx=(4, 0))
+        _mat_btn(btn_frame, "Select", self._confirm, _BTN_PRIMARY).pack(side=tk.RIGHT, padx=(4, 0))
         tk.Button(btn_frame, text="Cancel", command=top.destroy,
                   relief=tk.FLAT, padx=10, pady=4).pack(side=tk.RIGHT)
 
@@ -426,7 +435,7 @@ class _LibraryTabController:
         tb_inner.pack(fill=tk.X)
 
         self._btn_add = _mat_btn(
-            tb_inner, "＋  Add Folder", self._on_add, _ACCENT)
+            tb_inner, "＋  Add Folder", self._on_add, _BTN_PRIMARY)
         self._btn_add.pack(side=tk.LEFT, padx=(0, 6))
 
         self._btn_update = _mat_btn(
@@ -434,14 +443,14 @@ class _LibraryTabController:
         self._btn_update.pack(side=tk.LEFT, padx=(0, 6))
 
         self._btn_delete = _mat_btn(
-            tb_inner, "🗑  Delete", self._on_delete, _ERROR)
+            tb_inner, "🗑  Delete", self._on_delete, _BTN_ERROR)
         self._btn_delete.pack(side=tk.LEFT, padx=(0, 12))
 
         # Separator
         tk.Frame(tb_inner, width=1, bg=_DIVIDER).pack(side=tk.LEFT, fill=tk.Y, padx=6)
 
         self._btn_remap = _mat_btn(
-            tb_inner, "📌  Re-link Path…", self._on_remap, _WARNING)
+            tb_inner, "📌  Re-link Path…", self._on_remap, _BTN_WARNING)
         self._btn_remap.pack(side=tk.LEFT, padx=(0, 6))
 
         self._btn_refresh = _mat_btn(

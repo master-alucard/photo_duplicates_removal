@@ -10,14 +10,13 @@ library cache, writes operations_log.json, and honours drive-disconnect pause.
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from mover import _unique_path
+from mover import _transfer, _transfer_sidecar, _unique_path
 
 
 # ---------------------------------------------------------------------------
@@ -357,6 +356,9 @@ def build_merge_plan(
 SIDECAR_EXTENSIONS = {".xmp", ".aae"}
 
 
+_DONE = {"move": "moved", "copy": "copied"}     # the words Revert looks for
+
+
 class MergeExecutor:
     """Applies a MergePlan: moves/copies files, updates library cache, writes log."""
 
@@ -431,24 +433,17 @@ class MergeExecutor:
                 try:
                     op.dst.parent.mkdir(parents=True, exist_ok=True)
                     # The plan only knows files that were scanned.  A damaged,
-                    # small or newer file in main may hold the name, and both
-                    # shutil.move and copy2 would replace it without a word.
+                    # small or newer file in main may hold the name.
                     free = _unique_path(op.dst)
                     if free != op.dst:
                         op.dst, op.renamed = free, True
-                    if op.action == "move":
-                        shutil.move(str(op.src), str(op.dst))
-                        if self._library:
-                            self._library.relocate(str(op.src), str(op.dst))
-                    else:
-                        shutil.copy2(str(op.src), str(op.dst))
-                        if self._library:
-                            self._library.duplicate_entry(str(op.src), str(op.dst))
-
+                    _transfer(op.src, op.dst, op.action)
+                    # From here on the file is in main: whatever else fails,
+                    # the log has to know it, or Revert would leave it there.
+                    self._log_op(op, status=_DONE[op.action])
+                    self._update_library(op)
                     if self._move_sidecars:
                         self._handle_sidecars(op)
-
-                    self._log_op(op, status=op.action + "d")
                     self._completed_ops += 1
                     self._flush_log(plan.main_folder)
                 except Exception as exc:
@@ -500,7 +495,7 @@ class MergeExecutor:
                     try:
                         trash_dir.mkdir(parents=True, exist_ok=True)
                         dest = _unique_path(trash_dir / src.name)
-                        shutil.move(str(src), str(dest))
+                        _transfer(src, dest)
                         trashed += 1
                         self._operations.append({
                             "type": "merge_trash",
@@ -536,7 +531,7 @@ class MergeExecutor:
                         try:
                             trash_dir.mkdir(parents=True, exist_ok=True)
                             dest = _unique_path(trash_dir / src.name)
-                            shutil.move(str(src), str(dest))
+                            _transfer(src, dest)
                             trashed += 1
                             self._operations.append({
                                 "type": "merge_trash",
@@ -591,18 +586,28 @@ class MergeExecutor:
             time.sleep(0.5)
         return not self._stop_flag[0]
 
+    def _update_library(self, op: MergeFileOp) -> None:
+        """Take the cached hash along; without it the file is only read again."""
+        if not self._library:
+            return
+        update = self._library.relocate if op.action == "move" else self._library.duplicate_entry
+        try:
+            update(str(op.src), str(op.dst))
+        except Exception as exc:
+            print(f"[merger] library not updated for {op.dst.name}: {exc}", file=sys.stderr)
+
     def _handle_sidecars(self, op: MergeFileOp) -> None:
         for ext in SIDECAR_EXTENSIONS:
             for try_ext in (ext, ext.upper()):
                 sib = op.src.with_suffix(try_ext)
                 if sib.exists():
-                    # Same name as the photo, which may have been renamed.
-                    sib_dst = _unique_path(op.dst.with_suffix(sib.suffix))
                     try:
-                        if op.action == "move":
-                            shutil.move(str(sib), str(sib_dst))
-                        else:
-                            shutil.copy2(str(sib), str(sib_dst))
+                        sib_dst = _transfer_sidecar(sib, op.dst, op.action)
+                        if sib_dst is not None:
+                            self._operations.append({
+                                "type": "merge_sidecar", "from": str(sib), "to": str(sib_dst),
+                                "group_id": op.group_id, "status": _DONE[op.action],
+                            })
                     except Exception as _exc:
                         # Sidecar failure is non-fatal but should be visible —
                         # the primary file already moved/copied successfully.

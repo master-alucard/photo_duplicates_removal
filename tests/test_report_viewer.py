@@ -787,48 +787,15 @@ def _make_video_group(n_orig=1, n_prev=1, idx=0):
 
 
 class TestVideoThumbnailLoader(unittest.TestCase):
-    """Verify that the viewer's deferred loader uses _extract_video_thumb for
+    """Verify that the viewer's deferred loader uses video_thumbnail for
     is_video records and falls back cleanly when extraction fails."""
 
     @classmethod
     def setUpClass(cls):
         cls.root = _get_root()
 
-    # ── helper to capture what _spawn_thumb_thread does ───────────────────
-
-    def _run_spawn_thread_sync(self, viewer, path, label, max_px, grayscale,
-                               is_video, mock_extract):
-        """Run _spawn_thumb_thread synchronously by intercepting after(0) calls
-        and calling the scheduled callback inline.  Returns the img passed to
-        _set_img (PIL Image) or None when the error path was taken."""
-        captured = {"img": "NOT_CALLED", "err_text": None}
-
-        original_after = label.after
-
-        def fake_after(delay, fn=None, *args):
-            if fn is not None:
-                # Execute callback inline (simulates main-thread dispatch)
-                fn()
-            return "after_id"
-
-        label.after = fake_after
-
-        with patch("video_scan.video_thumbnail", mock_extract):
-            # Temporarily clear batch_id guard by setting batch_id to current
-            # (default batch_id is always in sync at this point)
-            viewer._spawn_thumb_thread(
-                path, label, max_px, grayscale, viewer._thumb_batch_id, is_video
-            )
-
-        # Give the daemon thread a moment to run
-        import time
-        time.sleep(0.3)
-        label.after = original_after
-
-        return captured
-
     def test_video_record_calls_extract_not_pil_open(self):
-        """For is_video=True, _extract_video_thumb must be called, never PIL.open."""
+        """For is_video=True, video_thumbnail must be called, never PIL.open."""
         from PIL import Image as PILImage
         import time
 
@@ -851,12 +818,12 @@ class TestVideoThumbnailLoader(unittest.TestCase):
             _wait_until(lambda: called["extract"])
 
         self.assertTrue(called["extract"],
-                        "_extract_video_thumb should be called for is_video=True records")
+                        "video_thumbnail should be called for is_video=True records")
         self.assertFalse(called["pil_open"],
                          "PIL.Image.open should NOT be called for is_video=True records")
 
     def test_video_extraction_success_produces_non_none_image(self):
-        """When _extract_video_thumb returns a frame, the loader produces a PIL Image.
+        """When video_thumbnail returns a frame, the loader produces a PIL Image.
 
         This test exercises the core loading logic directly (not via threads) so
         it is not subject to Tk event-loop timing.  The threading integration is
@@ -1021,7 +988,7 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         This proves the fast path (cache hit → no ffmpeg call) works regardless
         of semaphore state.  It also verifies the double-checked lock pattern:
         if two threads both miss the cache simultaneously, only one calls
-        _extract_video_thumb (the second sees the cache entry set by the first).
+        video_thumbnail (the second sees the cache entry set by the first).
         """
         from PIL import Image as PILImage
 
@@ -1048,7 +1015,7 @@ class TestVideoThumbnailLoader(unittest.TestCase):
             _wait_until(lambda: call_count["n"] > 1, timeout=0.3)
 
         self.assertEqual(call_count["n"], 1,
-                         "Second cache-hit call must not invoke _extract_video_thumb again")
+                         "Second cache-hit call must not invoke video_thumbnail again")
 
     def test_video_placeholder_differs_from_image_placeholder(self):
         """Video placeholder (video=True) should produce a different image than non-video."""

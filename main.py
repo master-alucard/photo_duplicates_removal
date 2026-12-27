@@ -55,7 +55,7 @@ except ImportError:
     _RAWPY_AVAILABLE = False
 
 from config import Settings, DEFAULTS, load_settings, save_settings, user_data_path
-from info_texts import INFO_TEXTS
+from info_texts import INFO_TEXTS, count_of
 import theme as _theme_mod
 from theme import on_colour
 import ui_icons
@@ -121,7 +121,8 @@ _M_DEV_BODY_FG  = "#795548"
 _M_DETAIL_BG    = "#F5F5F5"
 _M_PURPLE       = "#7c3aed"
 _M_NOT_INST     = "#e03030"
-_M_DISABLED_FG  = "#838387"
+_M_DISABLED_FG  = "#5A5A5E"
+_M_OPTION_OFF   = "#76767A"
 # Tint backgrounds for stat cells
 _M_ERROR_TINT   = "#FFCDD2"
 _M_SUCCESS_TINT = "#DCEDC8"
@@ -151,7 +152,7 @@ def _apply_theme(dark: bool = False) -> None:
     global _M_HINT, _M_HINT2, _M_HINT3, _M_HINT4, _M_HINT5
     global _M_HEADER_BG, _M_HEADER_SUB, _M_INFO_BG, _M_INFO_FG, _M_INFO_BORDER
     global _M_DEV_BG, _M_DEV_BORDER, _M_DEV_TITLE_FG, _M_DEV_BODY_FG
-    global _M_DETAIL_BG, _M_PURPLE, _M_NOT_INST, _M_DISABLED_FG
+    global _M_DETAIL_BG, _M_PURPLE, _M_NOT_INST, _M_DISABLED_FG, _M_OPTION_OFF
     global _BTN_PRIMARY, _BTN_SUCCESS, _BTN_ERROR, _BTN_WARNING, _BTN_SECONDARY
     global _SL_REC_BAND, _SL_TRACK, _SL_THUMB, _SL_THUMB_OL
     global _M_ERROR_TINT, _M_SUCCESS_TINT, _M_WARNING_TINT
@@ -192,6 +193,7 @@ def _apply_theme(dark: bool = False) -> None:
     _M_PURPLE      = p["PURPLE"]
     _M_NOT_INST    = p["NOT_INSTALLED"]
     _M_DISABLED_FG = p["DISABLED_FG"]
+    _M_OPTION_OFF  = p["OPTION_OFF"]
     _BTN_PRIMARY   = p["BTN_PRIMARY"]
     _BTN_SUCCESS   = p["BTN_SUCCESS"]
     _BTN_ERROR     = p["BTN_ERROR"]
@@ -405,7 +407,8 @@ def _mat_enable(btn: tk.Button) -> None:
 
 
 def _mat_disable(btn: tk.Button) -> None:
-    btn.configure(state=tk.DISABLED, bg=_MAT_DISABLED, fg=_M_DISABLED_FG, cursor="")
+    btn.configure(state=tk.DISABLED, bg=_MAT_DISABLED, fg=_M_DISABLED_FG,
+                  disabledforeground=_M_DISABLED_FG, cursor="")
 
 
 # ── Custom ttk checkbox images ───────────────────────────────────────────────
@@ -508,6 +511,9 @@ def _configure_material_style(style: ttk.Style) -> None:
                     foreground=_ACCENT, background=_CARD_BG)
 
     style.configure("TRadiobutton", padding=[0, 0, 10, 0])
+    # Switched-off options stay readable; during a scan that is all of them.
+    for name in ("TCheckbutton", "TRadiobutton", "TButton"):
+        style.map(name, foreground=[("disabled", _M_OPTION_OFF)])
     _theme_mod.register_ttk_styles("Page.TFrame", "Page.TLabel", "Card.TFrame")
 
     # ── Bars: visible without shouting ───────────────────────────────────
@@ -1828,11 +1834,11 @@ class App:
         _mat_btn(self._date_org_idle_frame, "↩ Revert Last Run",
                  self._revert_date_org_run, _GR).pack(side=tk.LEFT, padx=4)
         _mat_btn(self._date_org_idle_frame, "Start",
-                 self._start_date_org, _ACCENT).pack(side=tk.RIGHT, padx=4)
+                 self._start_date_org, _BTN_PRIMARY).pack(side=tk.RIGHT, padx=4)
 
         self._date_org_active_frame = tk.Frame(btn_bar, bg=_M3_SURFACE2)
         _mat_btn(self._date_org_active_frame, "Stop",
-                 self._stop_date_org, _M_ERROR).pack(side=tk.RIGHT, padx=4)
+                 self._stop_date_org, _BTN_ERROR).pack(side=tk.RIGHT, padx=4)
 
         # Internal state
         self._date_org_running   = False
@@ -2087,11 +2093,12 @@ class App:
         # Build summary text
         op_word = self.date_org_op_var.get() or "move"
         verb = "Would " if result.get("dry_run") else ""
+        done = "copied" if op_word == "copy" else "moved"
         action_count = result.get("copied" if op_word == "copy" else "moved", 0)
         lines = []
         lines.append(f"{'(DRY RUN) ' if result.get('dry_run') else ''}"
                      f"Scanned: {result.get('scanned', 0):,} files")
-        lines.append(f"{verb}{op_word.capitalize()}d: {action_count:,}")
+        lines.append(f"{'Would be ' + done if verb else done.capitalize()}: {action_count:,}")
         lines.append(f"Skipped:  {result.get('skipped', 0):,}")
         lines.append(f"Errors:   {result.get('errors', 0):,}")
         if result.get("no_date"):
@@ -2117,7 +2124,7 @@ class App:
             if n > 0:
                 messagebox.showinfo(
                     "Organize by Date",
-                    f"{n:,} files {op_word}d into date subfolders.\n\n"
+                    f"{count_of(n, 'file')} {done} into date subfolders.\n\n"
                     f"Destination: {result.get('dest_root', '')}",
                     parent=self.root,
                 )
@@ -3733,8 +3740,8 @@ class App:
                     0, self.settings,
                 )
                 self._custom_report_path = report
-                err_note = f"  ({err_count} errors)" if err_count else ""
-                msg = f"Moved {moved_prev} duplicates from check folder to trash{err_note}."
+                err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
+                msg = f"Moved {count_of(moved_prev, 'duplicate')} from check folder to trash{err_note}."
                 self.root.after(0, lambda: self._custom_phase_label.set(msg))
                 if self._scan_history:
                     for e in reversed(self._scan_history):
@@ -5706,7 +5713,7 @@ class App:
         self._show_results_tab()
         self._update_results_tab_ui()
         self._phase_label_var.set(
-            f"Previous scan ({ts})  ·  {n_groups} groups, {n_prev} duplicates.  "
+            f"Previous scan ({ts})  ·  {count_of(n_groups, 'group')}, {count_of(n_prev, 'duplicate')}.  "
             "Switch to Results tab to review."
         )
 
@@ -5744,7 +5751,7 @@ class App:
         self._update_custom_results_ui(n_main, n_check, n_groups, n_dups, dry_run, src)
         self._show_custom_results_in_tab()
         self._custom_phase_label.set(
-            f"Previous Compare Scan  ·  {n_groups} groups, {n_dups} duplicates.  "
+            f"Previous Compare Scan  ·  {count_of(n_groups, 'group')}, {count_of(n_dups, 'duplicate')}.  "
             "Switch to Compare Scan tab to review."
         )
 
@@ -6238,7 +6245,7 @@ class App:
                                        "videos": len(_video_recs)})
             msg = (
                 f"Done. {scanned} scanned — "
-                f"{len(sure)} groups, {n_orig} kept, {n_prev} duplicates"
+                f"{count_of(len(sure), 'group')}, {n_orig} kept, {count_of(n_prev, 'duplicate')}"
                 + (f", {n_ambiguous} to check by hand." if n_ambiguous else ".")
                 + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
                 + (f"  {video_note}" if video_note else "")
@@ -6533,8 +6540,8 @@ class App:
                 )
                 self.report_path = report
                 trash_dir = Path(out) / "trash"
-                err_note = f"  ({err_count} errors)" if err_count else ""
-                msg = f"Moved {moved_prev} duplicate(s) to trash{err_note}."
+                err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
+                msg = f"Moved {count_of(moved_prev, 'duplicate')} to trash{err_note}."
                 self.root.after(0, lambda: self._phase_label_var.set(msg))
                 self.root.after(0, lambda: _mat_enable(self.revert_all_btn))
                 from scan_state import delete_results
@@ -6644,9 +6651,9 @@ class App:
         def _do() -> None:
             from mover import revert_operations
             reverted, errors = revert_operations(log_path)
-            msg = f"Reverted {reverted} files."
+            msg = f"Reverted {count_of(reverted, 'file')}."
             if errors:
-                msg += f" ({errors} errors)"
+                msg += f" ({count_of(errors, 'error')})"
             self.root.after(0, lambda: self._phase_label_var.set(msg))
 
         threading.Thread(target=_do, daemon=True).start()
@@ -6882,7 +6889,7 @@ class App:
         later_btn = _mat_btn(btn_row, "Remind Me Later", _on_close,
                               _M3_SURFACE3, fg=_M_TEXT2, font_size=9)
         dl_btn    = _mat_btn(btn_row, f"⬇  Download {new_version}",
-                              _do_download, _ACCENT, font_size=9)
+                              _do_download, _BTN_PRIMARY, font_size=9)
 
         dl_btn.pack(side=tk.RIGHT)
         later_btn.pack(side=tk.RIGHT, padx=(0, 8))

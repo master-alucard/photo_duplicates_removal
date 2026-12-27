@@ -44,7 +44,7 @@ class Settings:
     use_histogram: bool = True
     hist_min_similarity: float = 0.70
     brightness_max_diff: float = 60.0
-    use_rawpy: bool = True                 # compare RAW photos too (off = RAW files are ignored)
+    use_rawpy: bool = True                 # compare RAW photos too (off = a RAW only follows the photo of the same name)
     keep_strategy: str = "pixels"          # "pixels" or "oldest"
     keep_all_formats: bool = True
     prefer_rich_metadata: bool = True
@@ -135,7 +135,7 @@ class Settings:
     hdd_thread_cap: int = 2                      # max parallel readers when drive is HDD (prevents seek-thrash & overheating)
     raw_use_embedded_thumb: bool = True          # Use rawpy.extract_thumb() for RAW hashing: 30-80x faster, and produces pHash that matches the camera-generated JPEG (same tone curve).
                                                  # Note: changes pHash values vs the old postprocess default — existing RAW cache entries hashed before this change will be treated as stale
-                                                 # (mtime/size check in library.py detects the mismatch).  False = use rawpy.postprocess() demosaic (legacy behaviour, ~30 bit pHash offset).
+                                                 # (their stored hash mode is not in media_decode.accepted_raw_modes()).  False = use rawpy.postprocess() demosaic (legacy behaviour, ~30 bit pHash offset).
     # ── Runaway-group safety net ─────────────────────────────────────────────
     # Single-linkage union-find can chain unrelated images together via 1-bit
     # pHash intermediates, which is common when a collection contains many

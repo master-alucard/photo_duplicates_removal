@@ -94,50 +94,61 @@ def _apply_theme(dark: bool = False) -> None:
 # ── Privacy policy text ───────────────────────────────────────────────────────
 
 _PRIVACY_POLICY = """\
-Image Deduper processes all images entirely on your device. No image \
-data, file paths, metadata, or personal information is ever transmitted \
-to any server or third party.
+Image Deduper does all its work on your PC. It never sends your photos, \
+videos, file names, folder paths or metadata to anyone.
 
-What this app accesses
-  • Image files in the folders you select — read locally to compute \
-perceptual hashes and find duplicates. Files are never copied, \
-uploaded, or shared with any external service.
-  • Settings and scan history are saved to your local AppData folder \
-and are never transmitted.
+What this app reads
+  • Photos (including RAW and HEIC) and videos in the folders you select. \
+Photos are compared by picture, videos by picture and sound.
+  • Information stored in photos, such as date, camera and GPS position.
 
-Auto-update check
-  If "Check for updates automatically" is enabled, the app sends a \
-single HTTPS request to the GitHub public API (api.github.com) on \
-startup. This request contains only your current app version number \
-in the User-Agent header. No image data, file paths, or personal \
-information are included. GitHub's own Privacy Policy applies to this \
-request: https://docs.github.com/en/site-policy/privacy-policies
-  You can disable this check at any time using the checkbox on this page.
+What this app does with your files
+  • Duplicates are moved to a trash folder inside your output folder, or to \
+the Recycle Bin if you choose that.
+  • Merge and Organize by Date move or copy files when you ask for it.
+  • Calibration from the review screen links the chosen photos into the \
+Windows temp folder. If linking is not possible, it copies them there.
+
+What is stored on your PC
+  • Settings and scan history: %APPDATA%\\ImageDeduper
+  • Library: %APPDATA%\\Katador\\ImageDeduper\\library. It holds file paths, \
+sizes, dates and picture fingerprints. For videos it also holds very small \
+frames and a loudness curve. Your "Not a duplicate" decisions are kept here.
+  • Your output folder: the report (it can contain small pictures), scan \
+results, a log of moved files, and metadata files if the export is on. The \
+metadata export can contain GPS positions.
+
+Update check
+  If "Check for updates automatically on startup" is on, the app asks GitHub \
+(api.github.com) for the newest version when it starts. "Check Now" does the \
+same at any time. The request contains the app name and version, and nothing \
+about you or your files. As with any web request, GitHub sees your IP \
+address. GitHub's privacy policy applies: \
+https://docs.github.com/en/site-policy/privacy-policies
+  You can turn the automatic check off on this page.
 
 Data collection
-  None. There is no analytics, telemetry, crash reporting, or any \
-form of user tracking in this application.
+  None. The app has no analytics, telemetry, crash reporting or user tracking.
 
-Third-party network contact
-  The only external network request this app ever makes is the \
-optional GitHub update check described above. All other operations \
-are fully local and offline.
+Other network use
+  None. Links and download buttons open in your web browser.
 
-Data retention
-  Settings and scan history are stored locally in your AppData folder \
-and are deleted when you uninstall the application. No data is \
-retained by Katador.net.
+Removing your data
+  The uninstaller asks two questions: whether to delete the settings and scan \
+history, and whether to delete the Library. The default answer is No, so the \
+data stays unless you choose Yes. Files in your output folder are never \
+deleted by the uninstaller. Katador.net holds none of your data.
 
 Contact
   Questions about privacy: privacy@katador.net
 
-Last updated: April 2026
+Last updated: December 2026
 """
 
 # ── Open-source attributions ─────────────────────────────────────────────────
 
 _LIBRARIES = [
-    ("Pillow",      "≥ 10.0",  "HPND License",    "https://python-pillow.org"),
+    ("Pillow",      "≥ 13.0",  "HPND License",    "https://python-pillow.org"),
     ("imagehash",   "≥ 4.3.1", "MIT License",      "https://github.com/JohannesBuchner/imagehash"),
     ("NumPy",       "",        "BSD-3-Clause",      "https://numpy.org"),
     ("SciPy",       "",        "BSD-3-Clause",      "https://scipy.org"),

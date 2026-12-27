@@ -53,7 +53,7 @@ git tag v1.X.Y && git push origin v1.X.Y
 
 1. **Discovery** (`scanner.collect_images`): Walk folder tree, filter by extension.
 2. **Hashing** (`scanner._hash_image` / `_hash_raw`): Parallel `ThreadPoolExecutor` (drive-aware thread cap). Computes pHash, dHash, histogram, brightness, and rotation hashes.
-3. **Grouping** (`scanner.find_groups`): Union-find via BK-tree (n > 200) or brute O(n²). Runaway mega-groups are split via medoid-split safety net (`_split_oversized_bucket`). Groups are classified (exact-dup / series / cross-format / original+preview).
+3. **Grouping** (`scanner.find_groups`): Union-find via BK-tree (n > 50) or brute O(n²). Runaway mega-groups are split via medoid-split safety net (`_split_oversized_bucket`). Groups are classified (exact-dup / series / cross-format / original+preview).
 4. **Review** (`report_viewer.ReportViewer`): Paginated cards (default 20/page) with checkboxes for trash selection.
 5. **Move** (`mover.move_groups`): Trash selected files to `<output>/trash/`, log ops to `operations_log.json`.
 6. **Report** (`reporter.generate_report`): HTML summary.
@@ -64,6 +64,9 @@ git tag v1.X.Y && git push origin v1.X.Y
 |------|------|
 | `main.py` | Tkinter `App` class, all tabs, scan orchestration |
 | `scanner.py` | Image discovery, hashing, duplicate grouping (`ImageRecord`, `DuplicateGroup`) |
+| `media_formats.py`, `media_decode.py` | File types; decoding of RAW, HEIC and damaged files |
+| `video_scan.py`, `video_match.py` | Reading videos through ffmpeg; comparing picture and sound |
+| `ui_icons.py` | Button icons |
 | `report_viewer.py` | Paginated group display + selection UI (`ReportViewer`, `GroupCard`) |
 | `library.py` | Persistent hash cache (`Library`, `FolderEntry`) |
 | `library_tab.py` | Library management UI, folder updates |
@@ -82,7 +85,7 @@ git tag v1.X.Y && git push origin v1.X.Y
 - `max_group_size: int = 50` — triggers medoid-split safety net
 - `keep_strategy: str = "pixels"` — `"pixels"` (larger res wins) or `"oldest"` (earlier mtime wins)
 - `scan_threads: int = 0` — 0 = auto (HDD cap: 2 threads, SSD: unlimited)
-- `raw_use_embedded_thumb: bool = False` — opt-in RAW fast path (~6× speedup, but invalidates existing cache)
+- `raw_use_embedded_thumb: bool = True` — hash the preview inside a RAW (much faster, matches the camera JPEG)
 - `dry_run: bool = True` — no actual file moves on startup
 
 ### Test infrastructure (`tests/conftest.py`)

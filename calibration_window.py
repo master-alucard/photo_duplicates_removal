@@ -28,12 +28,16 @@ _M_TEXT2        = "#616161"
 _MAT_DISABLED   = "#BDBDBD"
 _M_DISABLED_FG  = "#838387"
 _SUCCESS_TINT   = "#E8F5E9"
+_BTN_PRIMARY    = "#1565C0"
+_BTN_SUCCESS    = "#2E7D32"
+_BTN_ERROR      = "#C62828"
 
 
 def _apply_theme(dark: bool = False) -> None:
     """Overwrite module colours from the theme palette."""
     global _BG, _SURFACE, _M_PRIMARY, _M_SUCCESS, _M_ERROR
     global _M_DIVIDER, _M_TEXT1, _M_TEXT2, _MAT_DISABLED, _M_DISABLED_FG, _SUCCESS_TINT
+    global _BTN_PRIMARY, _BTN_SUCCESS, _BTN_ERROR
     import theme as _t
     p = _t.get_palette(dark)
     _BG           = p["BG"]
@@ -47,6 +51,9 @@ def _apply_theme(dark: bool = False) -> None:
     _MAT_DISABLED = p["DISABLED"]
     _M_DISABLED_FG = p["DISABLED_FG"]
     _SUCCESS_TINT = p["SUCCESS_TINT"]
+    _BTN_PRIMARY  = p["BTN_PRIMARY"]
+    _BTN_SUCCESS  = p["BTN_SUCCESS"]
+    _BTN_ERROR    = p["BTN_ERROR"]
 
 _MONO   = ("Consolas", 9)
 _SMALL  = ("Segoe UI", 8)
@@ -98,7 +105,8 @@ def _mat_enable(btn: "tk.Button") -> None:
 
 
 def _mat_disable(btn: "tk.Button") -> None:
-    btn.configure(state=tk.DISABLED, bg=_MAT_DISABLED, fg=_M_DISABLED_FG, cursor="")
+    btn.configure(state=tk.DISABLED, bg=_MAT_DISABLED, fg=_M_DISABLED_FG,
+                  disabledforeground=_M_DISABLED_FG, cursor="")
 
 _INSTRUCTIONS = """\
 Calibration lets the app find the best detection settings for YOUR photo
@@ -235,7 +243,7 @@ class CalibrationPanel(tk.Frame):
         bar = tk.Frame(f, bg=_BG)
         bar.pack(fill="x", padx=12, pady=6)
         _mat_btn(bar, "Next: Select folder and run →",
-                 lambda: self._nb.select(1), _M_PRIMARY).pack(side="right")
+                 lambda: self._nb.select(1), _BTN_PRIMARY).pack(side="right")
 
     # ── tab 2: run ────────────────────────────────────────────────────────────
 
@@ -306,9 +314,9 @@ class CalibrationPanel(tk.Frame):
         # ── buttons ───────────────────────────────────────────────────────
         btn_row = tk.Frame(f, bg=_BG)
         btn_row.pack(fill="x", padx=16, pady=6)
-        self._start_btn = _mat_btn(btn_row, "▶  Start Calibration", self._start, _M_SUCCESS)
+        self._start_btn = _mat_btn(btn_row, "▶  Start Calibration", self._start, _BTN_SUCCESS)
         self._start_btn.pack(side="left")
-        self._stop_btn = _mat_btn(btn_row, "■  Stop", self._stop, _M_ERROR)
+        self._stop_btn = _mat_btn(btn_row, "■  Stop", self._stop, _BTN_ERROR)
         self._stop_btn.pack(side="left", padx=8)
         _mat_disable(self._stop_btn)
 
@@ -470,8 +478,8 @@ class CalibrationPanel(tk.Frame):
         # action bar
         bar = tk.Frame(f, bg=_BG)
         bar.pack(fill="x", padx=16, pady=6)
-        _mat_btn(bar, "✓  Apply Selected", self._apply_selected, _M_PRIMARY).pack(side="left")
-        _mat_btn(bar, "★  Apply Best", self._apply_best, _M_SUCCESS).pack(side="left", padx=8)
+        _mat_btn(bar, "✓  Apply Selected", self._apply_selected, _BTN_PRIMARY).pack(side="left")
+        _mat_btn(bar, "★  Apply Best", self._apply_best, _BTN_SUCCESS).pack(side="left", padx=8)
         tk.Label(
             bar, textvariable=self._apply_var,
             fg=_M_SUCCESS, bg=_BG, font=_NORMAL,

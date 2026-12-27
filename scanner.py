@@ -1164,15 +1164,7 @@ def _can_be_similar(a: ImageRecord, b: ImageRecord, settings: Settings) -> bool:
             use_embedded = raw_source == media_decode.RAW_EMBEDDED
         else:
             use_embedded = getattr(settings, "raw_use_embedded_thumb", True)
-        if not use_embedded and not _shot_together(a, b):
-            # A developed RAW and a similar-looking photo without any sign that
-            # they are one shot: in a burst the next picture is just as close.
-            pass
-        elif not use_embedded:
-            # Postprocess path: use the large fixed CF threshold.
-            cf_abs_threshold = int(_CF_BASE_THRESHOLD * cf_factor)
-            eff_threshold = max(eff_threshold, cf_abs_threshold)
-        else:
+        if use_embedded:
             # Embedded-thumb path: the camera's own JPEG preview is nearly identical
             # to the companion camera JPEG so true-pair pHash ≤ 2 bits.  Cap the
             # threshold at _CF_EMBEDDED_THUMB_MAX_PHASH (3 bits) regardless of the
@@ -1180,6 +1172,12 @@ def _can_be_similar(a: ImageRecord, b: ImageRecord, settings: Settings) -> bool:
             # seconds apart (inter-shot pHash = 4 bits) from being chained into the
             # same group as a different RAW+JPEG pair (the "Group-19 false chain" bug).
             eff_threshold = min(eff_threshold, _CF_EMBEDDED_THUMB_MAX_PHASH)
+        elif _shot_together(a, b):
+            # Postprocess path: use the large fixed CF threshold.  Not without a
+            # sign that both are one shot: in a burst the next picture is just as
+            # close to a developed RAW.
+            cf_abs_threshold = int(_CF_BASE_THRESHOLD * cf_factor)
+            eff_threshold = max(eff_threshold, cf_abs_threshold)
 
     if settings.dark_protection:
         if a.brightness < settings.dark_threshold or b.brightness < settings.dark_threshold:

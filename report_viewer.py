@@ -29,6 +29,7 @@ except ImportError:
 import false_positives
 import selection_rules
 import ui_icons
+from info_texts import count_of
 from theme import on_colour
 from media_decode import open_for_display
 from media_formats import is_heif
@@ -212,7 +213,7 @@ def _apply_theme(dark: bool = False) -> None:
     global _M_SOLO_TINT, _M_SOLO_BORDER, _M_BROKEN_TINT, _M_BROKEN_BDR
     global _M_MANUAL, _M_MANUAL_TINT, _M_MANUAL_HDR, _M_MANUAL_DARK
     global _RV_REVERT_BG, _RV_CALIB_BG, _RV_SELECT_BG, _RV_SELECT_FG
-    global _RV_HEADER_STATS, _RV_HEADER_BG, _RV_BTN_PRIMARY, _RV_BTN_SUCCESS
+    global _RV_HEADER_STATS, _RV_HEADER_BG, _RV_BTN_PRIMARY, _RV_BTN_SUCCESS, _RV_BTN_ERROR
     global _CARD_BG, _ORIG_BG, _PREV_BG, _HEADER_BG, _SERIES_COLOR
     global _SOLO_BG, _BROKEN_BG
     import theme as _t
@@ -264,6 +265,7 @@ def _apply_theme(dark: bool = False) -> None:
     _RV_HEADER_STATS = p["RV_HEADER_STATS"]
     _RV_HEADER_BG    = p["HEADER_BG"]
     _RV_BTN_PRIMARY  = p["BTN_PRIMARY"]
+    _RV_BTN_ERROR    = p["BTN_ERROR"]
     _RV_BTN_SUCCESS  = p["BTN_SUCCESS"]
     # Legacy aliases
     _CARD_BG      = _M_SURFACE
@@ -282,6 +284,7 @@ _RV_SELECT_FG    = "#1565C0"
 _RV_HEADER_STATS = "#BBDEFB"
 _RV_HEADER_BG    = "#1565C0"
 _RV_BTN_PRIMARY  = "#1565C0"
+_RV_BTN_ERROR    = "#C62828"
 _RV_BTN_SUCCESS  = "#2E7D32"
 
 _THUMB_SIZE = 156
@@ -427,7 +430,8 @@ def _mat_enable(btn: tk.Button) -> None:
 
 
 def _mat_disable(btn: tk.Button) -> None:
-    btn.configure(state=tk.DISABLED, bg=_M_DIVIDER, fg=_M_TEXT3, cursor="")
+    btn.configure(state=tk.DISABLED, bg=_M_DIVIDER, fg=_M_TEXT3,
+                  disabledforeground=_M_TEXT3, cursor="")
 
 
 def _darken_color(hex_color: str) -> str:
@@ -812,7 +816,7 @@ class ReportViewer(tk.Frame):
         n_groups   = len(self._groups)
         n_previews = sum(len(g.previews) for g in self._groups)
         n_series   = sum(1 for g in self._groups if g.is_series)
-        parts = [f"{n_groups} groups", f"{n_previews} previews"]
+        parts = [count_of(n_groups, "group"), count_of(n_previews, "preview")]
         if n_series:
             parts.append(f"{n_series} series")
         if self._solo_originals:
@@ -1303,7 +1307,7 @@ class ReportViewer(tk.Frame):
         head.pack(fill=tk.X)
         _tklabel(
             head, bg=_M_SOLO_TINT, fg=_M_SOLO_BORDER,
-            text=f"Unique images — no duplicates found  ({len(visible)} files)",
+            text=f"Unique images — no duplicates found  ({count_of(len(visible), 'file')})",
             font=("Segoe UI", 9, "bold"),
         ).pack(side=tk.LEFT, padx=12, pady=8)
         _tklabel(
@@ -1364,7 +1368,7 @@ class ReportViewer(tk.Frame):
         head.pack(fill=tk.X)
         _tklabel(
             head, bg=_M_BROKEN_TINT, fg=_M_BROKEN_BDR,
-            text=f"Unreadable / broken files  ({len(self._broken_files)} files)",
+            text=f"Unreadable / broken files  ({count_of(len(self._broken_files), 'file')})",
             font=("Segoe UI", 9, "bold"),
         ).pack(side=tk.LEFT, padx=12, pady=8)
         _tklabel(
@@ -2458,7 +2462,7 @@ class ReportViewer(tk.Frame):
                     for w in list_frame.winfo_children():
                         w.destroy()
                     list_frame.pack_forget()
-                    toggle_btn.configure(text=f"▼  Show {len(file_list)} files moved")
+                    toggle_btn.configure(text=f"▼  Show {count_of(len(file_list), 'file')} moved")
                     _list_visible[0] = False
                 else:
                     for p in file_list:
@@ -2474,7 +2478,7 @@ class ReportViewer(tk.Frame):
 
             toggle_btn = _mat_btn(
                 card,
-                f"▼  Show {len(file_list)} files moved",
+                f"▼  Show {count_of(len(file_list), 'file')} moved",
                 _toggle_list,
                 bg=_M_PRIMARY_TINT, fg=_M_PRIMARY, font_size=8,
             )
@@ -2819,7 +2823,7 @@ class ReportViewer(tk.Frame):
             # Disable start, show interrupt
             start_btn.pack_forget()
             cancel_btn.pack_forget()
-            interrupt_btn = _mat_btn(btn_frame, "Interrupt", lambda: interrupted.__setitem__(0, True), _M_ERROR)
+            interrupt_btn = _mat_btn(btn_frame, "Interrupt", lambda: interrupted.__setitem__(0, True), _RV_BTN_ERROR)
             interrupt_btn.pack(side=tk.RIGHT, padx=4)
 
             current_threshold = self._settings.threshold if self._settings else 2
@@ -3670,7 +3674,7 @@ class ReportViewer(tk.Frame):
                 self._page_info_var.set(f"Page {page + 1} of {total}")
         elif self._is_unique_page(page):
             self._page_info_var.set(
-                f"Unique Images  ·  {len(self._solo_originals)} files  ·  page {page + 1} of {total}")
+                f"Unique Images  ·  {count_of(len(self._solo_originals), 'file')}  ·  page {page + 1} of {total}")
         elif n > 0:
             end = min((page + 1) * self._page_size, n)
             self._page_info_var.set(
