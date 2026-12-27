@@ -2155,6 +2155,8 @@ class App:
         lines.append(f"{'Would be ' + done if verb else done.capitalize()}: {action_count:,}")
         lines.append(f"Skipped:  {result.get('skipped', 0):,}")
         lines.append(f"Errors:   {result.get('errors', 0):,}")
+        for path in result.get("left_overs", []):
+            lines.append(f"Replaced file could not be deleted: {path}")
         if result.get("no_date"):
             lines.append(f"No date detected → '{self.date_org_unknown_var.get() or 'unknown_date'}': "
                          f"{result['no_date']:,}")
@@ -6926,8 +6928,8 @@ class App:
             import time as _time
             _time.sleep(3)   # let the main window finish drawing
             try:
-                from about_tab import _check_github
-                result = _check_github()
+                from about_tab import check_once
+                result = check_once()
             except Exception:
                 return
             if not result or not result.get("url"):

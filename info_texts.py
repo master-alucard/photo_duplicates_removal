@@ -484,6 +484,8 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "When enabled, .xmp (RAW edit metadata) and .aae (iPhone Live Photo / "
         "edit metadata) files that share an image's stem are relocated alongside "
         "the image file.\n\n"
+        "An .xmp shared by a RAW and a JPEG belongs to the RAW: it goes where "
+        "the RAW goes, and stays when RAW files are not included.\n\n"
         "Without this, your RAW edits and Live Photo metadata would be left "
         "behind in the source folder when you organize.\n\n"
         "Recommended: ON."

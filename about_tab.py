@@ -229,6 +229,19 @@ def _link_btn(parent, text: str, url: str, bg=_SURFACE) -> tk.Label:
 
 # ── GitHub update check ───────────────────────────────────────────────────────
 
+_first_check: dict = {}
+_first_check_lock = threading.Lock()
+
+
+def check_once() -> "dict | None":
+    """The automatic check at the start: asked once, used by the message and by
+    this tab.  "Check Now" always asks again."""
+    with _first_check_lock:                 # the second caller waits for the answer
+        if "result" not in _first_check:
+            _first_check["result"] = _check_github()
+        return _first_check["result"]
+
+
 def _check_github(timeout: int = 8) -> dict | None:
     """
     Poll GitHub Releases API for a newer version.
@@ -353,12 +366,12 @@ def build_about_tab(frame: ttk.Frame, app: "App") -> None:
 
     _download_btn: list[tk.Widget] = []   # single-element list so inner funcs can rebind it
 
-    def _do_check() -> None:
+    def _do_check(ask=None) -> None:
         status_var.set("Checking…")
         check_btn.configure(state=tk.DISABLED)
 
         def _run():
-            result = _check_github()
+            result = (ask or _check_github)()
             def _update():
                 # Remove any previous download button before potentially creating a new one
                 if _download_btn:
@@ -408,7 +421,7 @@ def build_about_tab(frame: ttk.Frame, app: "App") -> None:
         _time.sleep(2)
         try:
             if inner.winfo_exists():
-                inner.after(0, _do_check)
+                inner.after(0, lambda: _do_check(check_once))
         except Exception:
             pass
 

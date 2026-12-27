@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from mover import _transfer, _transfer_sidecar, _unique_path
+from mover import _transfer, _transfer_sidecar, _unique_path, belongs_to_raw
 
 
 # ---------------------------------------------------------------------------
@@ -648,7 +648,7 @@ class MergeExecutor:
         for ext in SIDECAR_EXTENSIONS:
             for try_ext in (ext, ext.upper()):
                 sib = op.src.with_suffix(try_ext)
-                if sib.exists():
+                if sib.exists() and not belongs_to_raw(sib, op.src):
                     try:
                         sib_dst = _transfer_sidecar(sib, op.dst, op.action)
                         if sib_dst is not None:

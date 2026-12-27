@@ -99,10 +99,11 @@ def _delete(path: Path) -> None:
         path.unlink()
 
 
-def _transfer(src: Path, dest: Path, operation: str = "move") -> None:
+def _transfer(src: Path, dest: Path, operation: str = "move") -> "Path | None":
     """Move or copy *src* to *dest*; when that fails, *dest* is as it was before.
 
     A file already at *dest* is deleted only after the new one is in place.
+    Returns where it is when it could not be deleted, else None.
     """
     old = None
     if dest.exists():
@@ -128,6 +129,19 @@ def _transfer(src: Path, dest: Path, operation: str = "move") -> None:
             _delete(old)
         except OSError as exc:
             print(f"[mover] could not delete the replaced file {old}: {exc}", file=sys.stderr)
+            return old
+    return None
+
+
+def belongs_to_raw(sidecar: Path, photo: Path) -> bool:
+    """True when *sidecar* holds the edits of a RAW file next to *photo*.
+
+    IMG_1.xmp beside IMG_1.CR2 and IMG_1.JPG is the RAW's: a JPEG keeps its
+    edits inside.  It goes where the RAW goes, and stays when the RAW stays.
+    """
+    return (sidecar.suffix.lower() == ".xmp"
+            and photo.suffix.lower() not in ORGANIZE_RAW_EXTENSIONS
+            and any(_safe_exists(photo.with_suffix(ext)) for ext in ORGANIZE_RAW_EXTENSIONS))
 
 
 def _transfer_sidecar(sib: Path, photo_dest: Path, operation: str) -> "Path | None":
@@ -462,6 +476,7 @@ def organize_by_date_standalone(
     operations: list[dict] = [] if log is None else log.operations
     moved = copied = skipped = errors = no_date = 0
     sidecar_count = 0
+    left_overs: list[str] = []          # replaced files that could not be deleted
     real_folder = {d: d.resolve() for d in {p.parent for p in files}}
     own = {_norm(real_folder[p.parent] / p.name) for p in files}
 
@@ -523,7 +538,9 @@ def organize_by_date_standalone(
             try:
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 own.add(_real(dest))        # only now: Windows may shorten a new folder's name
-                _transfer(src_path, dest, operation)
+                left_over = _transfer(src_path, dest, operation)
+                if left_over is not None:
+                    left_overs.append(str(left_over))
                 if operation == "copy":
                     copied += 1
                 else:
@@ -539,7 +556,8 @@ def organize_by_date_standalone(
                             # Try uppercase too (camera default on some bodies)
                             sib_u = src_path.with_suffix(ext.upper())
                             sib = sib_u if sib_u.exists() else None
-                        if sib is None or not sib.exists():
+                        if (sib is None or not sib.exists()
+                                or belongs_to_raw(sib, src_path)):
                             continue
                         try:
                             sib_dest = _transfer_sidecar(sib, dest, operation)
@@ -576,6 +594,7 @@ def organize_by_date_standalone(
         "errors": errors,
         "no_date": no_date,
         "sidecars": sidecar_count,
+        "left_overs": left_overs,
         "operations": operations,
         "dry_run": dry_run,
         "dest_root": str(dest_root),

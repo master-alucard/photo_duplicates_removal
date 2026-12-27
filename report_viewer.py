@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -788,6 +789,8 @@ class ReportViewer(tk.Frame):
 
         # True right after a Select All that left out unsure groups.
         self._select_all_again = False
+
+        self._calib_base: "Optional[Path]" = None      # temporary folder
 
         # Applied state — paths successfully moved to trash (populated after apply)
         self._trashed_paths: set[Path] = set()
@@ -2600,12 +2603,38 @@ class ReportViewer(tk.Frame):
         text.pack(side=tk.LEFT, fill=tk.X, expand=True)
         return box
 
+    def destroy(self) -> None:
+        super().destroy()
+        self._drop_calib_folder()
+
+    def _drop_calib_folder(self) -> None:
+        """Delete the temporary folder with links to photos (or copies of them).
+
+        Left behind, it kept the space of photos deleted later.  A calibration
+        that is just stopping may have one of the files open for a moment.
+        """
+        base, self._calib_base = self._calib_base, None
+        if base is None:
+            return
+        shutil.rmtree(base, ignore_errors=True)
+        if not base.exists():
+            return
+
+        def _again() -> None:
+            for _ in range(20):
+                time.sleep(0.5)
+                shutil.rmtree(base, ignore_errors=True)
+                if not base.exists():
+                    return
+        threading.Thread(target=_again, daemon=True).start()
+
     def _restore_review(self) -> None:
         """Destroy any inline panel and restore the scrollable review canvas."""
         for attr in ("_results_frame", "_calib_inline_frame"):
             frame = getattr(self, attr, None)
             if frame and frame.winfo_exists():
                 frame.destroy()
+        self._drop_calib_folder()
         self._nav_bar_frame.pack(fill=tk.X)
         self._update_fp_calib_btn()
         self._canvas_container.pack(fill=tk.BOTH, expand=True)
@@ -2728,7 +2757,9 @@ class ReportViewer(tk.Frame):
             return
 
         # Create temp calibration folder
+        self._drop_calib_folder()
         base = Path(tempfile.mkdtemp(prefix="deduper_review_calib_"))
+        self._calib_base = base
         groups_dir  = base / "groups"
         neg_dir     = base / "negatives"
         singles_dir = base / "singles"
@@ -2741,10 +2772,16 @@ class ReportViewer(tk.Frame):
         def _link(src: Path, dst: Path) -> None:
             dst.parent.mkdir(parents=True, exist_ok=True)
             try:
+                # A link shares "read-only" with the photo and could not be
+                # deleted afterwards without changing the photo.
+                if not os.access(src, os.W_OK):
+                    raise PermissionError(src)
                 os.link(src, dst)
             except (OSError, NotImplementedError, PermissionError):
                 try:
-                    shutil.copy2(src, dst)
+                    shutil.copyfile(src, dst)
+                    st = os.stat(src)
+                    os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
                 except Exception as e:
                     errors.append(f"{src.name}: {e}")
 
@@ -2822,7 +2859,7 @@ class ReportViewer(tk.Frame):
                     "Check some groups as correct or uncheck wrongly matched groups first."
                 ),
             )
-            shutil.rmtree(base, ignore_errors=True)
+            self._drop_calib_folder()
             return
 
         # Build inline calibration panel
