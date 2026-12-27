@@ -16,27 +16,23 @@ from typing import List
 from PIL import Image as PILImage
 
 from config import Settings
+from media_decode import open_for_display
 
 
 # ── thumbnail helpers ─────────────────────────────────────────────────────────
 
 def _thumb_b64(path: Path, max_px: int = 400) -> str:
-    """Base64 data-URI thumbnail, resized to fit max_px. Returns '' on error."""
+    """Base64 data-URI thumbnail, resized to fit max_px. Returns '' on error.
+
+    Goes through media_decode, so RAW and HEIC files get a picture as well and
+    portrait photos are shown upright.
+    """
     try:
-        with PILImage.open(path) as img:
-            # JPEG fast-decode: request a DCT-scaled draft before loading pixels.
-            # This alone makes JPEG thumbnailing 3-4× faster on large photos.
-            if img.format == "JPEG" and hasattr(img, "draft"):
-                img.draft("RGB", (max_px, max_px))
-            if img.mode not in ("RGB", "RGBA"):
-                img = img.convert("RGB")
-            img.thumbnail((max_px, max_px), PILImage.LANCZOS)
-            buf = io.BytesIO()
-            fmt = "PNG" if path.suffix.lower() == ".png" else "JPEG"
-            img.save(buf, format=fmt, quality=82)
+        img = open_for_display(path, max_px)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=82)
         data = base64.b64encode(buf.getvalue()).decode()
-        mime = "png" if fmt == "PNG" else "jpeg"
-        return f"data:image/{mime};base64,{data}"
+        return f"data:image/jpeg;base64,{data}"
     except Exception:
         return ""
 
@@ -44,14 +40,14 @@ def _thumb_b64(path: Path, max_px: int = 400) -> str:
 def _video_thumb_b64(path: Path, max_px: int = 400) -> str:
     """Extract a representative frame from a video and return a data-URI.
 
-    Uses ``scanner._extract_video_thumb`` (ffmpeg or OpenCV) to grab the frame,
-    then resizes and encodes it the same way :func:`_thumb_b64` does for images.
+    Uses :func:`video_scan.video_thumbnail` to grab the frame, then encodes it
+    the same way :func:`_thumb_b64` does for images.
     Returns ``''`` if the video cannot be decoded or if no extraction tool is
     available — the caller will render a placeholder instead.
     """
     try:
-        from scanner import _extract_video_thumb
-        img = _extract_video_thumb(path)
+        from video_scan import video_thumbnail
+        img = video_thumbnail(path, max_px)
         if img is None:
             return ""
         if img.mode != "RGB":

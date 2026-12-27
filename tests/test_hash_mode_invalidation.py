@@ -165,7 +165,7 @@ class TestHashModeMismatchCausesRehash:
 class TestHashModeMatchSkipsRehash:
 
     def test_embedded_mode_matches_hits_cache(self, tmp_path):
-        """Cache hash_mode="embedded" + settings embedded=True → cache hit."""
+        """Cache hash_mode="raw2:embedded" + settings embedded=True → cache hit."""
         from scanner import collect_images
 
         folder = tmp_path / "photos"
@@ -173,7 +173,7 @@ class TestHashModeMatchSkipsRehash:
         raw.parent.mkdir(parents=True, exist_ok=True)
         raw.write_bytes(b"\x00" * 512)
 
-        cache = {str(raw.resolve()): _warm_file_record(raw, hash_mode="embedded")}
+        cache = {str(raw.resolve()): _warm_file_record(raw, hash_mode="raw2:embedded")}
         settings = _settings_with_raw(embedded=True)
 
         with (
@@ -191,7 +191,7 @@ class TestHashModeMatchSkipsRehash:
         assert mock_r.call_count == 0
 
     def test_standard_mode_matches_hits_cache(self, tmp_path):
-        """Cache hash_mode="" + settings embedded=False → cache hit."""
+        """Cache hash_mode="raw2:demosaic" + settings embedded=False → cache hit."""
         from scanner import collect_images
 
         folder = tmp_path / "photos"
@@ -199,7 +199,7 @@ class TestHashModeMatchSkipsRehash:
         raw.parent.mkdir(parents=True, exist_ok=True)
         raw.write_bytes(b"\x00" * 512)
 
-        cache = {str(raw.resolve()): _warm_file_record(raw, hash_mode="")}
+        cache = {str(raw.resolve()): _warm_file_record(raw, hash_mode="raw2:demosaic")}
         settings = _settings_with_raw(embedded=False)
 
         with (
@@ -387,7 +387,7 @@ class TestStubWithoutHashModeAttr:
 class TestWritebackSetsCorrectHashMode:
 
     def test_writeback_sets_embedded_mode_for_raw(self, tmp_path):
-        """After hashing a RAW file with embedded=True, cache entry has hash_mode='embedded'."""
+        """After hashing a RAW file, the cache entry says which picture was used."""
         from scanner import collect_images
 
         folder = tmp_path / "photos"
@@ -397,17 +397,19 @@ class TestWritebackSetsCorrectHashMode:
 
         cache: dict = {}
         settings = _settings_with_raw(embedded=True)
+        rec = _dummy_image_record(raw)
+        rec.hash_source = "raw2:embedded"
 
         with (
             _rawpy_ctx(),
-            patch("scanner._hash_raw", return_value=_dummy_image_record(raw)),
+            patch("scanner._hash_raw", return_value=rec),
         ):
             collect_images(folder, set(), settings,
                            library_cache=cache, trust_library=False)
 
         key = str(raw.resolve())
         assert key in cache, "cache entry should be written back after hash"
-        assert cache[key].hash_mode == "embedded"
+        assert cache[key].hash_mode == "raw2:embedded"
 
     def test_writeback_sets_standard_mode_for_jpeg(self, tmp_path):
         """After hashing a JPEG, cache entry has hash_mode=''."""

@@ -90,7 +90,7 @@ All tests share a single session-wide withdrawn Tk root. ttkbootstrap image cach
 
 ### RAW file support
 
-`rawpy` decodes RAW sensor formats (CR2, NEF, ARW, DNG, etc.) and bundles LibRaw as a pre-compiled DLL — no extra setup needed. Enabled via `use_rawpy: bool = False` in settings.
+`rawpy` decodes RAW sensor formats (CR2, NEF, ARW, DNG, etc.) and bundles LibRaw as a pre-compiled DLL — no extra setup needed. `media_decode.load_raw` prefers the camera's embedded preview and only develops the sensor data when there is none. Controlled by `use_rawpy: bool = True` in settings.
 
 ### Sidecar files (`.xmp`, `.aae`)
 

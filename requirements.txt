@@ -5,6 +5,6 @@ PyWavelets
 numpy
 scipy
 rawpy>=0.18.0
-ttkbootstrap>=1.10
+ttkbootstrap>=1.10,<2
 imageio-ffmpeg>=0.5.1
 send2trash>=1.8

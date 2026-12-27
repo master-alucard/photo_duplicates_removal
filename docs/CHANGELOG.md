@@ -5,6 +5,66 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
+## v1.4.0 (2026-12-27)
+
+Includes everything listed under 1.3.0, which was prepared but not published
+on its own.
+
+### Finds converted and compressed videos
+Videos are now compared by what they show and how they sound. A clip sent
+through WhatsApp or Telegram, converted from MOV to MP4, or saved at a smaller
+size is found next to its original even though its size and file type differ.
+Copies without sound, with a changed picture (cropped, stabilised, recoloured),
+with other sound, damaged, or the same only in part are shown as "possible
+copies": they start un-ticked, the card says what is different, and nothing
+moves until you tick it. Pause and Stop work during this step too.
+
+The first scan of a folder reads the videos once, up to about half a second per
+clip on an SSD. After that the results are remembered. To go back to the old,
+quicker rule (same format and same file size only), switch off "Compare picture
+and sound".
+
+### Reads far more RAW and HEIC photos
+- CR3 and many other RAW formats are now scanned next to CR2, NEF, ARW and DNG,
+  and the RAW option is available in Quick mode too.
+- HEIC and HEIF photos are read through the codec that Windows provides. If
+  Windows does not have it, they are listed as unreadable with a hint which two
+  free Microsoft Store extensions to install.
+- A RAW file and its JPEG are matched even when the camera saved them with
+  slightly different framing.
+- With "Keep all formats" on, RAW and JPEG both stay, and the result now says
+  how many photos that applies to.
+- A file that this PC has no decoder for is no longer treated as broken, and it
+  is never moved.
+
+### Easier to review
+- The picture of the original and of the copy have the same size, so they can be
+  compared. Videos show resolution and length.
+- The full trash folder is written in the header.
+- Clearer colours in light and dark mode, readable captions, proper icons, and
+  a visible mark on the chosen mode.
+- Select All ticks the clear groups first. A second click also ticks the groups
+  that need a decision.
+- No option was removed. "Use rawpy for RAW files" is now called "Scan RAW
+  photos".
+
+### Safer moves and undo
+- Accept & Move follows the ticks you set in the review. Before, it moved every
+  suggested file, also the ones you had un-ticked.
+- Compare Scan never moves a file out of your main folder.
+- Revert All brings back everything from the scan, including files moved in
+  several steps. Before, a second move replaced the list of the first one.
+- Merging no longer skips a file that is only similar to one already there.
+
+### Fixed
+- The installed app now remembers your settings and the scan history. It tried to
+  save them in the program folder, where Windows does not let it write.
+- Portrait photos were shown lying on their side in the review.
+- Groups that need a decision are no longer counted as duplicates or as space
+  to free.
+- Merging folders no longer treats unsure matches as duplicates.
+- Very large groups of similar photos are split up to eight times faster.
+
 ## v1.3.0 (2026-11-08)
 
 ### Decide once, and the app remembers

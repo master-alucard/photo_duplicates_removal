@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import imagehash
+import numpy as np
 
 from config import Settings
 from scanner import (
@@ -568,40 +569,30 @@ class TestSameFormatSameDimKeepBoth(unittest.TestCase):
 class TestVideoZeroHashFix(unittest.TestCase):
     """
     Historical note: v1.1.23 fixed a bug where a same-size video whose
-    thumbnail extraction failed (zero pHash) was silently excluded from a
-    group with a video that had a valid thumbnail, because the single-frame
-    pHash comparison rejected the zero hash outright.
+    thumbnail could not be read (zero pHash) was silently left out of its
+    group.  Videos are no longer compared by ``.phash`` at all: a single frame
+    at a fixed position "combined unrelated videos".  Sound and several frames
+    decide now (video_match.py), kept in ``ImageRecord.video``.
 
-    That whole comparison mechanism is gone (2026-09): find_video_duplicates
-    no longer reads `.phash` for grouping decisions at all -- a fixed single
-    frame at a hardcoded offset turned out to be exactly the false-positive
-    source behind a separate, later bug report ("combines unrelated videos"),
-    reproduced with real ffmpeg-generated test clips (see
-    tests/test_real_video_duplicates.py).  Matching now goes through the
-    ``_video_duration`` / ``_video_frame_hashes`` attributes collect_videos
-    attaches (a multi-frame + duration signal, or exact byte content), never
-    the cosmetic single-frame ``.phash``.
-
-    A deliberate, related design decision this class used to test the
-    opposite of: a video with usable content data and a same-size video with
-    none no longer group.  The old fix's goal (don't miss a real duplicate
-    just because one side's thumbnail failed) is superseded by a stricter
-    one -- a file whose extraction failed only unions with OTHER
-    extraction-failures in its bucket, never directly with a confirmed file
-    -- because the old "either side zero -> union" rule is also exactly what
-    let ONE failed-extraction file transitively bridge together every other
-    file in a same-size bucket regardless of whether those files matched
-    each other.  See tests/test_video_content_matching.py's
-    test_one_confirmed_one_failed_never_bridges and
-    test_failed_extraction_pair_bridging_a_confirmed_pair_stays_separate for
-    the current, superseding regression coverage of this exact concern.
+    A related, deliberate decision: a readable video and an unreadable one of
+    the same size do not group.  Otherwise ONE unreadable file could bridge
+    every other file of that size, whether or not those match each other.
     """
 
     _SIZE = 500_000_000               # 500 MB — any consistent value
 
     def _video(self, path_stem: str, size: int = _SIZE, mtime: float = 0.0,
-              duration=None, frame_hashes=None) -> ImageRecord:
-        rec = ImageRecord(
+               content=None) -> ImageRecord:
+        """*content* is a seed for made-up frames; None = could not be read."""
+        info = None
+        if content is not None:
+            import video_match as vm
+            rng = np.random.default_rng(content)
+            info = vm.VideoInfo(duration=10.0, width=640, height=360)
+            for t in set(vm.quick_times(10.0)) | set(vm.frame_times(10.0)):
+                info.frames[t] = rng.integers(
+                    0, 256, (vm.FRAME_ROWS, vm.FRAME_SIDE), np.uint8)
+        return ImageRecord(
             path=Path(f"/videos/{path_stem}.mp4"),
             width=0, height=0,
             file_size=size,
@@ -611,10 +602,8 @@ class TestVideoZeroHashFix(unittest.TestCase):
             brightness=128.0,
             histogram=[],
             is_video=True,
+            video=info,
         )
-        rec._video_duration = duration              # type: ignore[attr-defined]
-        rec._video_frame_hashes = frame_hashes or [] # type: ignore[attr-defined]
-        return rec
 
     def _settings(self) -> Settings:
         s = Settings()
@@ -622,11 +611,9 @@ class TestVideoZeroHashFix(unittest.TestCase):
         return s
 
     def test_confirmed_and_unconfirmed_same_size_video_no_longer_group(self):
-        """The old fix's exact scenario now produces the opposite result,
-        deliberately -- see the class docstring."""
-        video_ok = self._video("ok", mtime=1000.0, duration=10.0,
-                               frame_hashes=["abcd1234abcd1234"] * 5)
-        video_fail = self._video("fail", mtime=2000.0)  # no content data at all
+        """See the class docstring."""
+        video_ok = self._video("ok", mtime=1000.0, content=1)
+        video_fail = self._video("fail", mtime=2000.0)
 
         groups = find_video_duplicates([video_ok, video_fail], self._settings())
 
@@ -635,12 +622,9 @@ class TestVideoZeroHashFix(unittest.TestCase):
 
     def test_two_content_confirmed_videos_still_require_a_real_match(self):
         """Two same-size videos with genuinely different content must NOT be
-        grouped -- the multi-frame signal must still discriminate, not just
-        rubber-stamp every same-size pair."""
-        video_a = self._video("a", duration=10.0, frame_hashes=["abcd1234abcd1234"] * 5)
-        video_b = self._video("b", duration=10.0, frame_hashes=["ffff0000ffff0000"] * 5)
-
-        groups = find_video_duplicates([video_a, video_b], self._settings())
+        grouped."""
+        groups = find_video_duplicates(
+            [self._video("a", content=1), self._video("b", content=2)], self._settings())
 
         self.assertEqual(
             len(groups), 0,
@@ -669,9 +653,8 @@ class TestVideoZeroHashFix(unittest.TestCase):
 
     def test_confirmed_video_group_has_no_ambiguous_reason(self):
         """A confirmed (non-ambiguous) group has nothing to explain."""
-        h = "abcd1234abcd1234"
-        a = self._video("a", duration=10.0, frame_hashes=[h] * 5)
-        b = self._video("b", duration=10.0, frame_hashes=[h] * 5)
+        a = self._video("a", content=1)
+        b = self._video("b", content=1)
 
         groups = find_video_duplicates([a, b], self._settings())
 

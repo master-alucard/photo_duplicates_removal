@@ -62,6 +62,10 @@ a = Analysis(
         'send2trash',
         # Imported inside functions, so the analyser can miss them
         'exact_dupes',
+        'video_match',
+        'video_scan',
+        'media_decode',
+        'media_formats',
         'false_positives',
         'selection_rules',
         # scipy / numpy sub-modules sometimes missed by the auto-analyser

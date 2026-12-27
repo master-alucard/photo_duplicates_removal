@@ -13,9 +13,10 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from typing import Callable
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from ttkbootstrap import Style as _TtkbStyle
 
 # ── dependency check ─────────────────────────────────────────────────────────
@@ -53,20 +54,23 @@ try:
 except ImportError:
     _RAWPY_AVAILABLE = False
 
-from config import Settings, DEFAULTS, load_settings, save_settings
+from config import Settings, DEFAULTS, load_settings, save_settings, user_data_path
 from info_texts import INFO_TEXTS
 import theme as _theme_mod
+import ui_icons
 import ui_animations as _anim
 from progress_tracker import PhaseTracker
-from scanner import (collect_images, find_groups, IMAGE_EXTENSIONS,
-                     collect_videos, find_video_duplicates, scan_skip_paths)
+from media_decode import is_confirmed_damaged
+from media_formats import count_media, describe_counts, is_raw
+from scanner import collect_images, find_groups, scan_skip_paths
 from scan_request import ScanRequest
 from scan_pipeline import (collect_folder_records, compute_solo_originals,
                           folders_are_nested, inner_folder_of,
+                          compare_roles, find_video_groups,
                           reclassify_compare_groups)
-from mover import move_groups, ops_log_path
+from mover import move_groups, ops_log_path, start_new_run, trash_files
 from reporter import generate_report
-from report_viewer import ReportViewer
+from report_viewer import ReportViewer, ticked_groups
 from about_tab import build_about_tab
 import false_positives
 from library_tab import build_library_tab
@@ -75,8 +79,8 @@ import error_handler
 
 # ── constants ────────────────────────────────────────────────────────────────
 
-SETTINGS_PATH = Path(__file__).parent / "settings.json"
-HISTORY_PATH  = Path(__file__).parent / "scan_history.json"
+SETTINGS_PATH = user_data_path("settings.json")
+HISTORY_PATH  = user_data_path("scan_history.json")
 PHASE_NAMES   = ["Discovery", "Hashing", "Comparing", "Metadata", "Moving", "Report"]
 _CUSTOM_PHASES = ["Main folder", "Check folder", "Comparing", "Report"]
 
@@ -269,20 +273,6 @@ def _set_interactive_state(widget: tk.Widget, state: str) -> None:
         _set_interactive_state(child, state)
 
 
-def _unique_dest(folder: Path, name: str) -> Path:
-    """Return a non-colliding path inside folder for the given filename."""
-    p = folder / name
-    if not p.exists():
-        return p
-    stem, suffix = Path(name).stem, Path(name).suffix
-    i = 1
-    while True:
-        p = folder / f"{stem}_{i}{suffix}"
-        if not p.exists():
-            return p
-        i += 1
-
-
 def _fmt_duration(seconds: float) -> str:
     """Format a number of seconds as a human-readable duration string."""
     s = max(0, int(seconds))
@@ -378,6 +368,31 @@ def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw) -> tk.B
     btn.bind("<FocusOut>", _focus_out)
     # Brief pressed-state feedback (100 ms darker bg on click)
     _anim.bind_press_feedback(btn)
+    ui_icons.decorate(btn, font_size)
+    return btn
+
+
+def _segment_btn(parent, text: str, variable: tk.Variable, value: str,
+                 command, width: int) -> tk.Radiobutton:
+    """One half of a two-way switch; the chosen half is blue with white text."""
+    btn = tk.Radiobutton(
+        parent, text=text, variable=variable, value=value, command=command,
+        bg=_M3_SURFACE2, selectcolor=_BTN_PRIMARY, font=("Segoe UI", 9, "bold"),
+        indicatoron=False, width=width, relief=tk.FLAT, bd=0, pady=5,
+        highlightthickness=2, highlightbackground=_CARD_BG,
+        highlightcolor=_ACCENT_DARK, cursor="hand2",
+    )
+
+    def _sync(*_) -> None:
+        on = variable.get() == value
+        fg = "#FFFFFF" if on else _M_TEXT1
+        btn.configure(
+            fg=fg, activeforeground=fg,
+            activebackground=_darken_color(_BTN_PRIMARY) if on else _M3_SURFACE3)
+
+    trace = variable.trace_add("write", _sync)
+    btn.bind("<Destroy>", lambda _e: variable.trace_remove("write", trace))
+    _sync()
     return btn
 
 
@@ -490,6 +505,15 @@ def _configure_material_style(style: ttk.Style) -> None:
     style.configure("TLabelframe.Label", font=_font_bold,
                     foreground=_ACCENT, background=_CARD_BG)
 
+    style.configure("TRadiobutton", padding=[0, 0, 10, 0])
+    _theme_mod.register_ttk_styles("Page.TFrame", "Page.TLabel", "Card.TFrame")
+
+    # ── Bars: visible without shouting ───────────────────────────────────
+    for side in ("Horizontal", "Vertical"):
+        style.configure(f"{side}.TScrollbar", troughcolor=_M3_SURFACE2)
+        style.configure(f"{side}.TProgressbar", troughcolor=_M3_SURFACE3)
+    style.map("TCombobox", fieldbackground=[("readonly", _CARD_BG)])
+
     # ── Treeview (accent selection) ──────────────────────────────────────
     style.configure("Treeview", rowheight=42)
     if _IS_DARK:
@@ -504,6 +528,59 @@ def _configure_material_style(style: ttk.Style) -> None:
 
 
 # ── app icon ─────────────────────────────────────────────────────────────────
+
+_NOTHING_TICKED = (
+    "There is nothing to move.\n\n"
+    "Either no group is ticked, or the ticked files were moved already. "
+    "Groups the scan was not sure about have to be ticked in the review first.")
+
+
+def _count_duplicates(groups: list) -> int:
+    """Files that go to the trash on Accept & Move; unsure groups never do."""
+    return sum(len(g.previews) for g in groups if not g.is_ambiguous)
+
+
+def _forget_destroyed_widgets(root: tk.Misc) -> None:
+    """Drop closed widgets from ttkbootstrap's list.
+
+    It tells every widget it ever saw about a theme change.  A drop-down of a
+    review that was closed raised an error there, and Night Mode was applied
+    to half of the window.
+    """
+    try:
+        from ttkbootstrap.publisher import Channel, Publisher
+        for channel in Channel:
+            for sub in Publisher.get_subscribers(channel):
+                if not root.tk.getboolean(root.tk.call("winfo", "exists", str(sub.name))):
+                    Publisher.unsubscribe(sub.name)
+    except Exception as exc:
+        print(f"[theme] {exc}", file=sys.stderr)
+
+
+def _kept_formats_text(n: int) -> str:
+    """Why a RAW file and its JPEG are not listed as duplicates."""
+    if n == 1:
+        return "1 photo in several formats (like RAW + JPEG), all kept"
+    return f"{n:,} photos in several formats (like RAW + JPEG), all kept"
+
+
+def _cover_label_strip(event: tk.Event) -> None:
+    """Let the page show above a card.
+
+    ttk paints a LabelFrame's colour from the top of its title, half a line
+    above the border, which leaves a white strip on the off-white page.
+    """
+    card = event.widget
+    if not isinstance(card, ttk.LabelFrame) or hasattr(card, "_label_strip"):
+        return
+    font = tkfont.Font(font=("Segoe UI", 9, "bold"))
+    height = font.metrics("linespace") // 2 - 1
+    title_end = 12 + font.measure(str(card.cget("text")))
+    card._label_strip = [tk.Frame(card, bg=_BG) for _ in range(2)]
+    card._label_strip[0].place(x=0, y=0, width=6, height=height, bordermode="outside")
+    card._label_strip[1].place(x=title_end, y=0, relwidth=1, height=height,
+                               bordermode="outside")
+
 
 def _find_ico() -> "Path | None":
     """Return the path to assets/app.ico, handling both source and PyInstaller bundle."""
@@ -611,6 +688,9 @@ def _label(parent: tk.Widget, text: str, width: int = 26) -> ttk.Label:
     return lbl
 
 
+_RAW_OPTION_TEXT = "Scan RAW photos (CR2, CR3, NEF, ARW, DNG…)"
+
+
 def _first_sentence(text: str) -> str:
     line = text.split("\n")[0].strip()
     if "." in line:
@@ -661,7 +741,9 @@ class App:
         self.root.geometry("1160x800")
         self.root.configure(bg=_BG)
         self.root.resizable(True, True)
-        self.root.minsize(700, 520)
+        # Narrower than this, tab names and button rows are cut off.
+        self.root.minsize(min(self.root.winfo_screenwidth(), round(
+            1000 * max(1.0, self.root.winfo_fpixels("1i") / 96))), 520)
 
         # Refresh UI after the PC wakes from sleep (canvas can go blank)
         self.root.bind("<FocusIn>", self._on_focus_in)
@@ -680,7 +762,8 @@ class App:
 
         # Apply ttkbootstrap theme + colour tokens before any widget is created
         dark = self.settings.dark_mode
-        self._ttkb_style = _TtkbStyle(theme="darkly" if dark else "litera")
+        _theme_mod.adapt_ttkbootstrap()
+        self._ttkb_style = _TtkbStyle(theme=_theme_mod.THEME_NAMES[dark])
         _apply_theme(dark)
         import about_tab as _about_mod, library_tab as _lib_mod, report_viewer as _rv_mod
         _about_mod._apply_theme(dark)
@@ -755,9 +838,14 @@ class App:
     # ── UI construction ───────────────────────────────────────────────────
 
     def _build_ui(self) -> None:
+        self._settings_locked = False
+        self._raw_option_cbs: list = []
+        self._video_option_rows: "list[tuple[list, list]]" = []
         # ── App-specific style overrides on top of ttkbootstrap ───────────
         style = ttk.Style()
         _configure_material_style(style)
+
+        self.root.bind_class("TLabelframe", "<Map>", _cover_label_strip)
 
         # Header — M3 top app bar
         hdr = tk.Frame(self.root, bg=_M_HEADER_BG)
@@ -804,6 +892,11 @@ class App:
         self._build_library_tab()
         self._build_settings_tab()
         self._build_about_tab()
+
+        # ttkbootstrap writes its own defaults for a widget class when the first
+        # widget of that class is created, over the styles set above.
+        _configure_material_style(style)
+        self.root.after_idle(lambda: _configure_material_style(style))
 
         # Bind tab indicator after all tabs are added so bbox() works correctly
         try:
@@ -887,6 +980,7 @@ class App:
         self.include_videos_var   = tk.BooleanVar(value=s.include_videos)
         self.video_use_thumb_var  = tk.BooleanVar(value=s.video_use_thumb)
         # Compare Conditions for videos (issue #300)
+        self.video_match_content_var = tk.BooleanVar(value=getattr(s, "video_match_content", True))
         self.video_match_format_var = tk.BooleanVar(value=getattr(s, "video_match_format", True))
         self.video_match_size_var   = tk.BooleanVar(value=getattr(s, "video_match_size", True))
 
@@ -965,10 +1059,15 @@ class App:
             self.recursive_var, self.dry_var, self.os_trash_var,
             self.remember_nondup_var, self.exact_prepass_var,
             self.include_videos_var, self.video_use_thumb_var,
+            self.video_match_content_var,
             self.video_match_format_var, self.video_match_size_var,
         ):
             var.trace_add("write", self._on_setting_change)
         self.date_sort_var.trace_add("write", self._on_setting_change)
+        for var in (self.recursive_var, self.rawpy_var, self.include_videos_var):
+            var.trace_add("write", self._on_counted_kinds_change)
+        for var in (self.include_videos_var, self.video_match_content_var):
+            var.trace_add("write", self._refresh_video_options)
 
         # Organize-by-Date tab — persist any change immediately
         for _v in (
@@ -988,6 +1087,78 @@ class App:
         self._date_order_var.trace_add("write", self._on_date_fmt_change)
 
     # ── Scan tab ──────────────────────────────────────────────────────────
+
+    # ── options shared by several screens ─────────────────────────────────
+
+    def _build_raw_option(self, parent: tk.Widget, inline: bool = False) -> None:
+        """RAW checkbox.  *inline* adds it to an existing row of options."""
+        row = parent
+        if not inline:
+            row = ttk.Frame(parent)
+            row.pack(fill=tk.X, pady=(4, 0))
+        cb = ttk.Checkbutton(
+            row, text=_RAW_OPTION_TEXT, variable=self.rawpy_var,
+            state=tk.NORMAL if _RAWPY_AVAILABLE else tk.DISABLED)
+        cb.pack(side=tk.LEFT)
+        self._raw_option_cbs.append(cb)
+        _info_btn(row, "use_rawpy").pack(side=tk.LEFT, padx=2)
+        if not _RAWPY_AVAILABLE:
+            ttk.Label(row, text="(not installed)", foreground=_M_NOT_INST,
+                      font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=2)
+
+    def _build_video_options(self, parent: tk.Widget) -> None:
+        """The video settings, identical on every screen that shows them.
+
+        Scan (Quick and Advanced), Compare Scan and Settings used to hold four
+        hand-made copies of these rows (Mantis #2751).
+        """
+        def option(row, text, var, info, first=False):
+            cb = ttk.Checkbutton(row, text=text, variable=var)
+            cb.pack(side=tk.LEFT, padx=(0 if first else 12, 0))
+            _info_btn(row, info).pack(side=tk.LEFT, padx=2)
+            return cb
+
+        row = ttk.Frame(parent)
+        row.pack(fill=tk.X, pady=(4, 0))
+        option(row, "Also find video duplicates", self.include_videos_var,
+               "include_videos", first=True)
+        thumb = option(row, "Show video thumbnails", self.video_use_thumb_var,
+                       "video_use_thumb")
+
+        row = ttk.Frame(parent)
+        row.pack(fill=tk.X, padx=(24, 0), pady=(2, 0))
+        content = option(row, "Compare picture and sound (finds converted and resized copies)",
+                         self.video_match_content_var, "video_match_content", first=True)
+
+        # Conditions of issue #300: they pick the pairs when the content
+        # comparison above is off, and have no effect while it is on.
+        row = ttk.Frame(parent)
+        row.pack(fill=tk.X, padx=(24, 0), pady=(2, 0))
+        label = ttk.Label(row, text="Or only compare videos with:")
+        label.pack(side=tk.LEFT, padx=(0, 8))
+        conditions = [
+            option(row, "Same format", self.video_match_format_var,
+                   "video_match_format", first=True),
+            option(row, "Same file size", self.video_match_size_var, "video_match_size")]
+        self._video_option_rows.append(([thumb, content], [label] + conditions))
+        self._refresh_video_options()
+
+    def _refresh_video_options(self, *_) -> None:
+        """Grey out the video settings that have no effect right now."""
+        if self._settings_locked:
+            return      # a scan runs or is paused; unlocking calls this again
+        videos = self.include_videos_var.get()
+        conditions_on = videos and not self.video_match_content_var.get()
+        for basic, conditions in self._video_option_rows:
+            for widget in basic:
+                widget.configure(state=tk.NORMAL if videos else tk.DISABLED)
+            for widget in conditions:
+                widget.configure(state=tk.NORMAL if conditions_on else tk.DISABLED)
+
+    def _on_counted_kinds_change(self, *_) -> None:
+        """What is counted changed: refresh both "Estimated time" lines."""
+        self._schedule_estimate_update(delay_ms=400)
+        self._on_custom_folder_change()
 
     def _build_scan_tab(self) -> None:
         tab = self._tab_scan
@@ -1011,15 +1182,8 @@ class App:
         mode_row = ttk.Frame(self._scan_mode_card)
         mode_row.pack(fill=tk.X)
         for val, lbl in (("quick", "Quick"), ("advanced", "Advanced")):
-            rb = tk.Radiobutton(
-                mode_row, text=lbl, variable=self._mode_var, value=val,
-                bg=_M3_SURFACE2, fg=_M_TEXT1, font=("Segoe UI", 9, "bold"),
-                indicatoron=False, width=12, relief=tk.FLAT,
-                command=self._on_mode_change,
-                selectcolor=_ACCENT, activebackground=_M3_SURFACE3,
-                bd=0, pady=5,
-            )
-            rb.pack(side=tk.LEFT, padx=2)
+            _segment_btn(mode_row, lbl, self._mode_var, val,
+                         self._on_mode_change, 12).pack(side=tk.LEFT)
 
         # Quick Speed card (quick mode only)
         self._quick_speed_frame = ttk.LabelFrame(body, text="Scan Speed", padding=(12, 8, 12, 10))
@@ -1095,38 +1259,12 @@ class App:
                         variable=self.all_formats_var).pack(side=tk.LEFT)
         _info_btn(_qs_fmt_row, "keep_all_formats").pack(side=tk.LEFT, padx=2)
 
-        # These video-setting widgets are duplicated 4 places (this row, the
-        # advanced-mode block below, Compare Scan's block, and Settings ->
-        # Detection) since each screen needs its own local checkbox bound to
-        # the same Tk variable -- Mantis #2751. A label-text change here
-        # needs the same edit everywhere else (search "Also find video
-        # duplicates").
-        _qs_video_row = ttk.Frame(self._quick_speed_frame)
-        _qs_video_row.pack(fill=tk.X, pady=(4, 0))
-        ttk.Checkbutton(_qs_video_row, text="Also find video duplicates",
-                        variable=self.include_videos_var).pack(side=tk.LEFT)
-        _info_btn(_qs_video_row, "include_videos").pack(side=tk.LEFT, padx=2)
-        ttk.Label(_qs_video_row, text="  ").pack(side=tk.LEFT)
-        ttk.Checkbutton(_qs_video_row, text="Show video thumbnails",
-                        variable=self.video_use_thumb_var).pack(side=tk.LEFT)
-        _info_btn(_qs_video_row, "video_use_thumb").pack(side=tk.LEFT, padx=2)
-
-        # Compare Conditions row (issue #300) — controls how two videos are
-        # judged identical.  Indented under the video toggle for visual grouping.
-        _qs_video_cc_row = ttk.Frame(self._quick_speed_frame)
-        _qs_video_cc_row.pack(fill=tk.X, pady=(2, 0))
-        ttk.Label(_qs_video_cc_row, text="    Compare Conditions:").pack(side=tk.LEFT)
-        ttk.Checkbutton(_qs_video_cc_row, text="Same format",
-                        variable=self.video_match_format_var).pack(side=tk.LEFT, padx=(6, 0))
-        _info_btn(_qs_video_cc_row, "video_match_format").pack(side=tk.LEFT, padx=2)
-        ttk.Checkbutton(_qs_video_cc_row, text="Same file size",
-                        variable=self.video_match_size_var).pack(side=tk.LEFT, padx=(6, 0))
-        _info_btn(_qs_video_cc_row, "video_match_size").pack(side=tk.LEFT, padx=2)
+        self._build_raw_option(self._quick_speed_frame)
+        self._build_video_options(self._quick_speed_frame)
 
         # Compact key settings (advanced mode only)
         self._compact_adv_frame = ttk.LabelFrame(body, text="Key Settings", padding=(10, 6, 10, 8))
-        # Row 5 (index) hosts the video Compare Conditions added for issue #300.
-        _crows = [ttk.Frame(self._compact_adv_frame) for _ in range(6)]
+        _crows = [ttk.Frame(self._compact_adv_frame) for _ in range(4)]
         for cr in _crows:
             cr.pack(fill=tk.X, pady=2)
 
@@ -1141,14 +1279,7 @@ class App:
                         variable=self.recursive_var).pack(side=tk.LEFT)
         _info_btn(_crows[1], "recursive").pack(side=tk.LEFT, padx=2)
         ttk.Label(_crows[1], text="  ", width=3).pack(side=tk.LEFT)
-        self._compact_rawpy_cb = ttk.Checkbutton(
-            _crows[1], text="Use rawpy for RAW files", variable=self.rawpy_var,
-            state=tk.NORMAL if _RAWPY_AVAILABLE else tk.DISABLED,
-        )
-        self._compact_rawpy_cb.pack(side=tk.LEFT)
-        if not _RAWPY_AVAILABLE:
-            ttk.Label(_crows[1], text="(not installed)", foreground=_M_NOT_INST,
-                      font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=2)
+        self._build_raw_option(_crows[1], inline=True)
 
         ttk.Label(_crows[2], text="Prefer to keep:", width=14, anchor=tk.W).pack(side=tk.LEFT)
         ttk.Radiobutton(_crows[2], text="Largest resolution",
@@ -1161,25 +1292,7 @@ class App:
                         variable=self.all_formats_var).pack(side=tk.LEFT)
         _info_btn(_crows[3], "keep_all_formats").pack(side=tk.LEFT, padx=2)
 
-        # Video duplicate detection row
-        # See the quick-mode row above for why this is duplicated 4 places
-        # (Mantis #2751).
-        ttk.Checkbutton(_crows[4], text="Also find video duplicates",
-                        variable=self.include_videos_var).pack(side=tk.LEFT)
-        _info_btn(_crows[4], "include_videos").pack(side=tk.LEFT, padx=2)
-        ttk.Label(_crows[4], text="  ", width=3).pack(side=tk.LEFT)
-        ttk.Checkbutton(_crows[4], text="Show video thumbnails",
-                        variable=self.video_use_thumb_var).pack(side=tk.LEFT)
-        _info_btn(_crows[4], "video_use_thumb").pack(side=tk.LEFT, padx=2)
-
-        # Compare Conditions row for videos (issue #300)
-        ttk.Label(_crows[5], text="    Compare Conditions:").pack(side=tk.LEFT)
-        ttk.Checkbutton(_crows[5], text="Same format",
-                        variable=self.video_match_format_var).pack(side=tk.LEFT, padx=(6, 0))
-        _info_btn(_crows[5], "video_match_format").pack(side=tk.LEFT, padx=2)
-        ttk.Checkbutton(_crows[5], text="Same file size",
-                        variable=self.video_match_size_var).pack(side=tk.LEFT, padx=(6, 0))
-        _info_btn(_crows[5], "video_match_size").pack(side=tk.LEFT, padx=2)
+        self._build_video_options(self._compact_adv_frame)
 
         # Estimate
         self._estimate_frame = ttk.Frame(body, style="Page.TFrame")
@@ -1342,7 +1455,7 @@ class App:
         _mat_btn(self._results_new_frame, "   +  Start New Scan   ",
                  self._new_scan_prompt, _BTN_PRIMARY, font_size=11).pack()
         ttk.Label(self._results_new_frame,
-                  text="Clears current results and starts a new scan.",
+                  text="Clears current results and starts a new scan.", style="Page.TLabel",
                   foreground=_M_HINT3, font=("Segoe UI", 8)).pack(pady=(6, 0))
 
         # Container for the embedded ReportViewer (packed on demand)
@@ -1485,7 +1598,7 @@ class App:
             tk.Label(cell, text=vstr, font=("Segoe UI", 20, "bold"),
                      bg=cell_bg, fg=fg).pack(anchor=tk.W)
             tk.Label(cell, text=label, font=("Segoe UI", 8),
-                     bg=cell_bg, fg=_M_HINT5).pack(anchor=tk.W)
+                     bg=cell_bg, fg=_M_TEXT2).pack(anchor=tk.W)
 
         _stat_cell(stats_row, files, "files scanned")
         _dup_tint = _M_ERROR_TINT if n_groups > 0 else None
@@ -1507,6 +1620,8 @@ class App:
             parts.append(f"✓  {n_solo:,} safe originals")
         if n_ambig:
             parts.append(f"⚠  {n_ambig} need review")
+        if i.get("n_formats"):
+            parts.append(_kept_formats_text(i["n_formats"]))
         if n_groups == 0:
             parts.append("No duplicates found — your collection looks clean!")
         if parts:
@@ -2069,17 +2184,17 @@ class App:
 
         col_cfg = [
             ("date",     "Date",      130, "w"),
-            ("duration", "Duration",   70, "center"),
+            ("duration", "Duration",   70, "w"),
             ("src",      "Source",    210, "w"),
-            ("files",    "Files",      60, "center"),
-            ("groups",   "Groups",     60, "center"),
-            ("dups",     "Dups",       60, "center"),
-            ("dup_pct",  "Dup %",      60, "center"),
+            ("files",    "Files",      60, "e"),
+            ("groups",   "Groups",     60, "e"),
+            ("dups",     "Dups",       60, "e"),
+            ("dup_pct",  "Dup %",      60, "e"),
             ("dry_run",  "Dry Run",    65, "center"),
             ("applied",  "Applied",    65, "center"),
         ]
         for cid, head, w, anch in col_cfg:
-            self._hist_tree.heading(cid, text=head)
+            self._hist_tree.heading(cid, text=head, anchor=anch)
             self._hist_tree.column(cid, width=w, anchor=anch)
 
         vsb = ttk.Scrollbar(tab, orient="vertical", command=self._hist_tree.yview)
@@ -2210,7 +2325,7 @@ class App:
         ttk.Checkbutton(r, text="Ambiguous Match Detection",
                         variable=self.ambig_var).pack(side=tk.LEFT)
         _info_btn(r, "ambiguous_detection").pack(side=tk.LEFT, padx=2)
-        self._slider_row(det, "  Ambiguous Threshold Factor", self.ambig_factor_var,
+        self._slider_row(det, "Ambiguous Threshold Factor", self.ambig_factor_var,
                          1.0, 3.0, 1.3, 2.0, 1.5, "ambiguous_threshold_factor", 0.1,
                          lambda v: f"{v:.1f}\u00d7")
 
@@ -2222,34 +2337,7 @@ class App:
                   foreground=_M_HINT, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=8)
 
         # ── Videos ──────────────────────────────────────────────────────
-        # Mantis #2751: these settings previously lived nowhere in the
-        # Settings dialog -- only triplicated by hand across the Scan tab's
-        # quick/advanced "Key Settings" panels and Compare Scan's own copy,
-        # which is exactly the pattern that let a stale checkbox label ship
-        # in iteration 4. Adding them here too (same Tk variables, so state
-        # stays in sync automatically) at least gives Settings -> Detection
-        # a canonical, discoverable copy, matching where every other
-        # matching toggle on this screen lives. If you change a video
-        # setting's on-screen label, all 4 sites need the same edit: here,
-        # and the Scan tab's quick-mode row, advanced-mode block, and
-        # Compare Scan's block (search "Show video thumbnails").
-        r = _row(det)
-        ttk.Checkbutton(r, text="Also find video duplicates",
-                        variable=self.include_videos_var).pack(side=tk.LEFT)
-        _info_btn(r, "include_videos").pack(side=tk.LEFT, padx=2)
-        ttk.Label(r, text="  ").pack(side=tk.LEFT)
-        ttk.Checkbutton(r, text="Show video thumbnails",
-                        variable=self.video_use_thumb_var).pack(side=tk.LEFT)
-        _info_btn(r, "video_use_thumb").pack(side=tk.LEFT, padx=2)
-
-        r = _row(det)
-        ttk.Label(r, text="    Compare Conditions:").pack(side=tk.LEFT)
-        ttk.Checkbutton(r, text="Same format",
-                        variable=self.video_match_format_var).pack(side=tk.LEFT, padx=(6, 0))
-        _info_btn(r, "video_match_format").pack(side=tk.LEFT, padx=2)
-        ttk.Checkbutton(r, text="Same file size",
-                        variable=self.video_match_size_var).pack(side=tk.LEFT, padx=(6, 0))
-        _info_btn(r, "video_match_size").pack(side=tk.LEFT, padx=2)
+        self._build_video_options(det)
 
         # ── Parallel threads ──────────────────────────────────────────────
         import os as _os
@@ -2287,7 +2375,7 @@ class App:
             _mat_disable(self._calib_apply_btn)
 
         self._calib_info_lbl = ttk.Label(calib_sec, textvariable=self._calib_info_var,
-                                         foreground=_M_SUCCESS if self.settings.calibrated_threshold > 0 else "#999",
+                                         foreground=_M_SUCCESS if self.settings.calibrated_threshold > 0 else _M_HINT5,
                                          font=("Segoe UI", 8, "bold"))
         self._calib_info_lbl.pack(anchor=tk.W, pady=(2, 2))
 
@@ -2441,7 +2529,7 @@ class App:
 
         r = _row(raw_sec)
         rawpy_cb = ttk.Checkbutton(
-            r, text="Use rawpy for RAW files (CR2, NEF, ARW…)",
+            r, text=_RAW_OPTION_TEXT,
             variable=self.rawpy_var,
             state=tk.NORMAL if _RAWPY_AVAILABLE else tk.DISABLED,
         )
@@ -2537,7 +2625,7 @@ class App:
         self._custom_ks_frame = ttk.LabelFrame(body, text="Key Settings", padding=(10, 6, 10, 8))
         ks = self._custom_ks_frame
         ks.pack(fill=tk.X, pady=(0, 6))
-        _ksrows = [ttk.Frame(ks) for _ in range(6)]
+        _ksrows = [ttk.Frame(ks) for _ in range(4)]
         for kr in _ksrows:
             kr.pack(fill=tk.X, pady=2)
 
@@ -2554,14 +2642,7 @@ class App:
                         variable=self.recursive_var).pack(side=tk.LEFT)
         _info_btn(_ksrows[1], "recursive").pack(side=tk.LEFT, padx=2)
         ttk.Label(_ksrows[1], text="  ", width=3).pack(side=tk.LEFT)
-        self._compact_rawpy_cb2 = ttk.Checkbutton(
-            _ksrows[1], text="Use rawpy for RAW files", variable=self.rawpy_var,
-            state=tk.NORMAL if _RAWPY_AVAILABLE else tk.DISABLED,
-        )
-        self._compact_rawpy_cb2.pack(side=tk.LEFT)
-        if not _RAWPY_AVAILABLE:
-            ttk.Label(_ksrows[1], text="(not installed)", foreground=_M_NOT_INST,
-                      font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=2)
+        self._build_raw_option(_ksrows[1], inline=True)
 
         # Row 2: Keep strategy
         ttk.Label(_ksrows[2], text="Prefer to keep:", width=14, anchor=tk.W).pack(side=tk.LEFT)
@@ -2576,25 +2657,7 @@ class App:
                         variable=self.all_formats_var).pack(side=tk.LEFT)
         _info_btn(_ksrows[3], "keep_all_formats").pack(side=tk.LEFT, padx=2)
 
-        # Row 4: Video duplicates
-        # See the quick-mode row in the Scan tab for why this is duplicated
-        # 4 places (Mantis #2751).
-        ttk.Checkbutton(_ksrows[4], text="Also find video duplicates",
-                        variable=self.include_videos_var).pack(side=tk.LEFT)
-        _info_btn(_ksrows[4], "include_videos").pack(side=tk.LEFT, padx=2)
-        ttk.Label(_ksrows[4], text="  ", width=3).pack(side=tk.LEFT)
-        ttk.Checkbutton(_ksrows[4], text="Show video thumbnails",
-                        variable=self.video_use_thumb_var).pack(side=tk.LEFT)
-        _info_btn(_ksrows[4], "video_use_thumb").pack(side=tk.LEFT, padx=2)
-
-        # Row 5: Compare Conditions for videos (issue #300)
-        ttk.Label(_ksrows[5], text="    Compare Conditions:").pack(side=tk.LEFT)
-        ttk.Checkbutton(_ksrows[5], text="Same format",
-                        variable=self.video_match_format_var).pack(side=tk.LEFT, padx=(6, 0))
-        _info_btn(_ksrows[5], "video_match_format").pack(side=tk.LEFT, padx=2)
-        ttk.Checkbutton(_ksrows[5], text="Same file size",
-                        variable=self.video_match_size_var).pack(side=tk.LEFT, padx=(6, 0))
-        _info_btn(_ksrows[5], "video_match_size").pack(side=tk.LEFT, padx=2)
+        self._build_video_options(ks)
 
         # Estimate
         self._custom_estimate_frame = ttk.Frame(body, style="Page.TFrame")
@@ -2602,6 +2665,7 @@ class App:
         ttk.Label(self._custom_estimate_frame, textvariable=self._custom_estimate_var,
                   foreground=_M_HINT2, font=("Segoe UI", 8, "italic"),
                   style="Page.TLabel").pack(anchor=tk.W)
+        self._custom_estimate_after_id = self.root.after(700, self._update_custom_estimate)
 
         # Resume notice (Compare Scan)
         self._custom_resume_frame = ttk.Frame(body, style="Page.TFrame")
@@ -2776,7 +2840,7 @@ class App:
         _mat_btn(self._custom_results_new_frame, "   +  Start New Compare Scan   ",
                  self._new_custom_scan, _BTN_PRIMARY, font_size=11).pack()
         ttk.Label(self._custom_results_new_frame,
-                  text="Clears current results and starts a new compare scan.",
+                  text="Clears current results and starts a new compare scan.", style="Page.TLabel",
                   foreground=_M_HINT3, font=("Segoe UI", 8)).pack(pady=(6, 0))
 
         # Container for embedded ReportViewer (shown on demand)
@@ -2914,40 +2978,16 @@ class App:
         if not main and not check:
             return
 
+        recursive, skip = self._walk_options()
+
         def _count() -> None:
-            total = 0
-            try:
-                recursive      = self.recursive_var.get()
-                skip_names_set = {s.strip() for s in self.skip_names_var.get().split(",") if s.strip()}
-                for folder in (main, check):
-                    if not folder or not Path(folder).is_dir():
-                        continue
-                    if recursive:
-                        for root_d, dirs, files in os.walk(folder):
-                            dirs[:] = [d for d in dirs if d not in skip_names_set]
-                            for f in files:
-                                if Path(f).suffix.lower() in IMAGE_EXTENSIONS:
-                                    total += 1
-                    else:
-                        for f in os.listdir(folder):
-                            if Path(f).suffix.lower() in IMAGE_EXTENSIONS:
-                                total += 1
-
-                hash_time    = total * 0.3
-                compare_time = total * (total - 1) / 2 * 0.0000005
-                total_s      = hash_time + compare_time
-                if total_s < 60:
-                    time_str = f"~{int(total_s)}s"
-                elif total_s < 3600:
-                    si = int(total_s)
-                    time_str = f"~{si // 60}m {si % 60}s"
-                else:
-                    time_str = f"~{int(total_s) // 3600}h"
-
-                msg = f"Estimated time: {time_str}  ·  {total} images total across both folders"
-                self.root.after(0, lambda m=msg: self._custom_estimate_var.set(m))
-            except Exception:
-                pass
+            counts = {"photos": 0, "raw": 0, "videos": 0}
+            for folder in (main, check):
+                if folder and Path(folder).is_dir():
+                    for kind, n in count_media(folder, recursive, skip).items():
+                        counts[kind] += n
+            self.root.after(0, lambda: self._custom_estimate_var.set(
+                self._estimate_text(counts) + " in both folders"))
 
         threading.Thread(target=_count, daemon=True).start()
 
@@ -3022,6 +3062,7 @@ class App:
         # Freeze this scan's output folder so later edits to the field can't
         # redirect the accept/manual-trash moves (#159 class, compare scan).
         self._custom_last_scan_out = out
+        self._custom_scan_folders = (main, check)
         self._custom_stop_flag[0]  = False
         self._custom_pause_flag[0] = False
         self._custom_is_paused     = False
@@ -3161,6 +3202,7 @@ class App:
 
         try:
             out_path.mkdir(parents=True, exist_ok=True)
+            start_new_run(out_path)
             skip_paths = scan_skip_paths(out_path)
 
             main_records = []
@@ -3271,6 +3313,7 @@ class App:
                 stop_flag=self._custom_stop_flag,
                 pause_flag=self._custom_pause_flag,
                 resume_state=_compare_resume,
+                kept_formats_out=(kept_formats := []),
             )
 
             if self._custom_stop_flag[0]:
@@ -3291,71 +3334,50 @@ class App:
 
             # Reclassify: main = originals (never moved), check = duplicates (candidates for trash)
             cross_groups, within_check_groups = reclassify_compare_groups(
-                all_groups, main_path, check_path)
+                all_groups, main_path, check_path, settings.keep_all_formats)
 
             combined_groups = cross_groups + within_check_groups
-            n_cross = sum(len(g.previews) for g in cross_groups)
-            n_inner = sum(len(g.previews) for g in within_check_groups)
+            n_cross = _count_duplicates(cross_groups)
+            n_inner = _count_duplicates(within_check_groups)
             n_total = n_cross + n_inner
 
             # ── Video duplicate detection (Compare Scan) ─────────────────
-            # Mirrors the regular-scan video pipeline (issue #300): respect
-            # include_videos + Compare Conditions (video_match_format /
-            # video_match_size).  Without this, the Custom-Scan Key Settings
-            # video checkboxes would be UI-only and have no effect.
-            if getattr(settings, "include_videos", False) and not self._custom_stop_flag[0]:
-                try:
-                    from library import get_library_or_none
-                    _video_lib = get_library_or_none()
-                    cb("Collecting videos (main folder)…", 0, 1, "Comparing")
-                    _main_videos = collect_videos(
-                        main_path,
-                        scan_skip_paths(out_path),
-                        settings,
-                        progress_cb=cb,
-                        stop_flag=self._custom_stop_flag,
-                        library=_video_lib,
-                    )
-                    if not self._custom_stop_flag[0]:
-                        cb("Collecting videos (check folder)…", 0, 1, "Comparing")
-                        _check_videos = collect_videos(
-                            check_path,
-                            scan_skip_paths(out_path),
-                            settings,
-                            progress_cb=cb,
-                            stop_flag=self._custom_stop_flag,
-                            library=_video_lib,
-                        )
-                    else:
-                        _check_videos = []
+            # Same options and code as the regular scan (issue #300).
+            n_photos = len(main_records) + len(check_records)
+            video_note, n_videos = "", 0
+            if settings.include_videos and not self._custom_stop_flag[0]:
+                videos = find_video_groups(
+                    [main_path, check_path], scan_skip_paths(out_path), settings,
+                    progress_cb=cb, stop_flag=self._custom_stop_flag,
+                    pause_flag=self._custom_pause_flag)
+                video_note = videos.note
+                if self._custom_pause_flag[0] and not self._custom_stop_flag[0]:
+                    _save_custom_pause("check_hashing", main_records, check_records)
+                    self.root.after(0, lambda: self._on_custom_done(
+                        "Compare Scan paused (videos).", success=False, paused=True))
+                    return
+                if not self._custom_stop_flag[0]:
+                    _video_groups_raw = self._apply_remembered_nonduplicates(
+                        videos.groups, settings)
+                    _video_cross, _video_within_check = reclassify_compare_groups(
+                        _video_groups_raw, main_path, check_path)
+                    combined_groups = combined_groups + _video_cross + _video_within_check
+                    _vn_cross = _count_duplicates(_video_cross)
+                    _vn_inner = _count_duplicates(_video_within_check)
+                    n_cross += _vn_cross
+                    n_inner += _vn_inner
+                    n_total += _vn_cross + _vn_inner
+                    cross_groups = cross_groups + _video_cross
+                    within_check_groups = within_check_groups + _video_within_check
+                    # Include video records in main/check counts so the
+                    # final summary reflects what was actually scanned.
+                    main_records = main_records + videos.records[0]
+                    check_records = check_records + videos.records[1]
+                    n_videos = sum(map(len, videos.records))
 
-                    _all_videos = _main_videos + _check_videos
-                    if not self._custom_stop_flag[0] and _all_videos:
-                        cb("Finding video duplicates…", 0, 1, "Comparing")
-                        _video_groups_raw = find_video_duplicates(_all_videos, settings)
-                        _video_groups_raw = self._apply_remembered_nonduplicates(
-                            _video_groups_raw, settings)
-
-                        # Reclassify same as image groups: main → originals,
-                        # check → previews.  Drop main-only or check-only-singleton.
-                        _video_cross: list = []
-                        _video_within_check: list = []
-                        _video_cross, _video_within_check = (
-                            reclassify_compare_groups(
-                                _video_groups_raw, main_path, check_path))
-
-                        combined_groups = combined_groups + _video_cross + _video_within_check
-                        _vn_cross = sum(len(g.previews) for g in _video_cross)
-                        _vn_inner = sum(len(g.previews) for g in _video_within_check)
-                        n_cross += _vn_cross
-                        n_inner += _vn_inner
-                        n_total += _vn_cross + _vn_inner
-                        # Include video records in main/check counts so the
-                        # final summary reflects what was actually scanned.
-                        main_records = main_records + _main_videos
-                        check_records = check_records + _check_videos
-                except Exception:
-                    pass   # video detection is best-effort, never blocks image results
+            if self._custom_stop_flag[0]:
+                self.root.after(0, lambda: self._on_custom_done("Stopped.", success=False))
+                return
 
             # Phase 4 — report
             cb("Generating report…", 0, 1, "Report")
@@ -3383,11 +3405,16 @@ class App:
             )
 
             dry = settings.dry_run
+            n_unsure = sum(1 for g in combined_groups if g.is_ambiguous)
             msg = (
-                f"Done. {len(main_records)} main + {len(check_records)} check images scanned.  "
+                f"Done. {len(main_records)} main + {len(check_records)} check files scanned "
+                f"({n_photos:,} photos, {n_videos:,} videos).  "
                 f"{len(cross_groups)} cross-folder matches ({n_cross} dups from check folder)"
                 + (f",  {len(within_check_groups)} within-check groups ({n_inner} dups)" if n_inner else "")
+                + (f", {n_unsure} to check by hand" if n_unsure else "")
                 + "."
+                + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
+                + (f"  {video_note}" if video_note else "")
             )
             self.root.after(0, lambda: self._on_custom_done(
                 msg, success=True, dry_run=dry,
@@ -3651,6 +3678,7 @@ class App:
             settings=self.settings,
             on_close_cb=_on_close,
             selection_cache=self._custom_selection_cache,
+            protected=self._is_main_folder_file(),
             out_folder=out,
         )
         viewer.pack(fill=tk.BOTH, expand=True)
@@ -3659,13 +3687,30 @@ class App:
         if self._custom_report_path and self._custom_report_path.exists():
             webbrowser.open(self._custom_report_path.as_uri())
 
+    def _is_main_folder_file(self) -> "Callable[[Path], bool]":
+        """Test for files of the main folder of the Compare Scan on screen."""
+        main, check = getattr(self, "_custom_scan_folders", None) or (
+            self._custom_main_var.get().strip(), self._custom_check_var.get().strip())
+        if not main or not check:
+            return lambda _path: False
+        roles = compare_roles(Path(main), Path(check))
+        return lambda path: roles(path)[0]
+
     def _custom_accept_and_move(self) -> None:
         if not self._custom_groups:
             messagebox.showwarning("Accept & Move", "No groups to move.", parent=self.root)
             return
+        # The ticks and keep rules of the review count here too.
+        chosen = ticked_groups(self._custom_groups, self._custom_selection_cache,
+                               self._is_main_folder_file())
+        n_files = sum(len(g.previews) for g in chosen)
+        if not n_files:
+            messagebox.showinfo("Accept & Move", _NOTHING_TICKED, parent=self.root)
+            return
         if not messagebox.askyesno(
             "Accept & Move",
-            "Move duplicate files from the Check folder to trash?\n"
+            f"Move {n_files:,} duplicate file{'s' if n_files != 1 else ''} from the "
+            "Check folder to trash?\n"
             "Main folder files will NOT be touched.",
             parent=self.root,
         ):
@@ -3679,10 +3724,7 @@ class App:
 
         def _do() -> None:
             try:
-                moved_prev, err_count = move_groups(
-                    self._custom_groups, Path(out),
-                    dry_run=False,
-                )
+                moved_prev, err_count = move_groups(chosen, Path(out), dry_run=False)
                 report = generate_report(
                     self._custom_groups, Path(out),
                     Path(self._custom_main_var.get()),
@@ -4160,14 +4202,27 @@ class App:
             self.ratio_var.set(self.settings.calibrated_preview_ratio)
             self._on_setting_change()
 
+    def _keep_review_choices(self) -> None:
+        """Remember the ticks of a review that is about to be destroyed."""
+        for host, attr in (("_results_viewer_host", "_scan_selection_cache"),
+                           ("_custom_results_viewer_host", "_custom_selection_cache")):
+            frame = getattr(self, host, None)
+            for w in (frame.winfo_children() if frame is not None else ()):
+                if isinstance(w, ReportViewer):
+                    setattr(self, attr, w.export_selection_cache())
+
     def _on_dark_mode_toggle(self, *_) -> None:
         """Apply the new theme live by rebuilding the entire UI."""
         dark = self.dark_mode_var.get()
         self.settings.dark_mode = dark
         save_settings(self.settings, SETTINGS_PATH)
 
+        # An open review is torn down below; its ticks have to survive that.
+        self._keep_review_choices()
+        _forget_destroyed_widgets(self.root)
+
         # Switch ttkbootstrap theme + re-apply colour constants in every module
-        self._ttkb_style.theme_use("darkly" if dark else "litera")
+        self._ttkb_style.theme_use(_theme_mod.THEME_NAMES[dark])
         _apply_theme(dark)
         import about_tab as _about_mod, library_tab as _lib_mod
         import report_viewer as _rv_mod
@@ -4196,13 +4251,6 @@ class App:
             child.destroy()
         self.root.configure(bg=_BG)
         self._build_ui()
-
-        # Force re-apply material style overrides after ttkbootstrap theme switch
-        # (multiple deferred re-applies to beat ttkbootstrap's lazy updates)
-        style = ttk.Style()
-        _configure_material_style(style)
-        for delay in (50, 150, 400):
-            self.root.after(delay, lambda: _configure_material_style(ttk.Style()))
 
         # Restore persistent state (resume notices, last results, etc.)
         self._check_resume_state()
@@ -4291,11 +4339,12 @@ class App:
         s.dark_mode                = self.dark_mode_var.get()
         s.include_videos           = self.include_videos_var.get()
         s.video_use_thumb          = self.video_use_thumb_var.get()
+        s.video_match_content      = self.video_match_content_var.get()
         s.video_match_format       = self.video_match_format_var.get()
         s.video_match_size         = self.video_match_size_var.get()
-        # Belt-and-braces: ensure at least one of format/size matching is on so the
-        # video pipeline can never silently match every pair (issue #300).
-        if not s.video_match_format and not s.video_match_size:
+        # Without content matching, at least one of the two conditions has to be
+        # on: they are then the only thing that picks pairs (issue #300).
+        if not (s.video_match_content or s.video_match_format or s.video_match_size):
             s.video_match_size = True
             try:
                 self.video_match_size_var.set(True)
@@ -4367,7 +4416,7 @@ class App:
         ttk.Label(sf_lbl_row, text="Source folders:", anchor=tk.W).pack(side=tk.LEFT)
         ttk.Button(sf_lbl_row, text="Add…",
                    command=self._merge_add_source).pack(side=tk.RIGHT, padx=(4, 0))
-        ttk.Button(sf_lbl_row, text="Remove selected",
+        ttk.Button(sf_lbl_row, text="Remove selected", bootstyle="secondary-outline",
                    command=self._merge_remove_source).pack(side=tk.RIGHT, padx=4)
 
         self._merge_src_listbox = tk.Listbox(
@@ -4379,40 +4428,31 @@ class App:
         for sf in self._merge_source_folders:
             self._merge_src_listbox.insert(tk.END, sf)
         # Inline empty-state hint shown only while the listbox is empty so
-        # the user knows the next action is "Add Source".
+        # the user knows the next action is "Add…".
         self._merge_src_hint_lbl = tk.Label(
             self._merge_folders_section,
-            text="No source folders yet — click Add Source to pick one.",
-            bg=_BG, fg=_M_HINT2, font=("Segoe UI", 8, "italic"),
+            text="No source folders yet. Click Add… to pick one.",
+            bg=_CARD_BG, fg=_M_HINT2, font=("Segoe UI", 8, "italic"),
         )
         self._merge_refresh_src_hint()
 
         # ── Mode ─────────────────────────────────────────────────────────
         mode_card = ttk.LabelFrame(body, text="Merge Mode", padding=(12, 8, 12, 10))
         mode_card.pack(fill=tk.X, pady=(0, 8))
-        for val, lbl, desc in (
+        mode_card.columnconfigure(1, weight=1)
+        for row, (val, lbl, desc) in enumerate((
             ("destructive", "Destructive (default)",
              "Originals are physically moved to main; duplicates stay in source. "
              "Trash step removes those leftover source duplicates."),
             ("nondestructive", "Non-destructive",
              "Originals are copied to main; source folders are not depleted. "
              "Trash step removes only intra-folder duplicates; main is untouched."),
-        ):
-            rb = tk.Radiobutton(
-                mode_card, text=lbl, variable=self._merge_mode_var, value=val,
-                bg=_M3_SURFACE2, fg=_M_TEXT1, font=("Segoe UI", 9, "bold"),
-                indicatoron=False, width=22, relief=tk.FLAT,
-                command=self._on_setting_change,
-                selectcolor=_ACCENT, activebackground=_M3_SURFACE3,
-                bd=0, pady=5,
-            )
-            rb.pack(side=tk.LEFT, padx=2)
-            # bg matches the surrounding ttk.LabelFrame (_M3_SURFACE2) rather
-            # than _CARD_BG so the caption doesn't sit on a white rectangle
-            # inside the grey card — and so it flips correctly under dark theme.
-            tk.Label(mode_card, text=f"  {desc}",
-                     bg=_M3_SURFACE2, fg=_M_HINT2,
-                     font=("Segoe UI", 8), wraplength=400, justify=tk.LEFT).pack(anchor=tk.W, pady=(0, 4))
+        )):
+            _segment_btn(mode_card, lbl, self._merge_mode_var, val,
+                         self._on_setting_change, 22).grid(row=row, column=0, pady=1)
+            tk.Label(mode_card, text=desc, bg=_CARD_BG, fg=_M_HINT2,
+                     font=("Segoe UI", 8), wraplength=640, justify=tk.LEFT,
+                     ).grid(row=row, column=1, sticky=tk.W, padx=(12, 0))
 
         # ── Key settings ──────────────────────────────────────────────────
         ks = ttk.LabelFrame(body, text="Settings", padding=(10, 6, 10, 8))
@@ -5158,7 +5198,7 @@ class App:
             tk.Label(cell, text=vstr, font=("Segoe UI", 20, "bold"),
                      bg=cell_bg, fg=fg).pack(anchor=tk.W)
             tk.Label(cell, text=label, font=("Segoe UI", 8),
-                     bg=cell_bg, fg=_M_HINT5).pack(anchor=tk.W)
+                     bg=cell_bg, fg=_M_TEXT2).pack(anchor=tk.W)
 
         _stat_cell(stats_row, total_files, "files scanned")
         _to_main_lbl = f"files to {action_word} to main"
@@ -5388,6 +5428,7 @@ class App:
         self.date_org_dry_var.set(d.date_org_dry_run)
         self.include_videos_var.set(d.include_videos)
         self.video_use_thumb_var.set(d.video_use_thumb)
+        self.video_match_content_var.set(getattr(d, "video_match_content", True))
         self.video_match_format_var.set(getattr(d, "video_match_format", True))
         self.video_match_size_var.set(getattr(d, "video_match_size", True))
         self._schedule_settings_save()
@@ -5414,7 +5455,7 @@ class App:
                 _mat_enable(self._custom_last_calib_btn)
             self._calib_info_var.set(self._calib_info_text())
             try:
-                fg = _M_SUCCESS if self.settings.calibrated_threshold > 0 else "#999"
+                fg = _M_SUCCESS if self.settings.calibrated_threshold > 0 else _M_HINT5
                 self._calib_info_lbl.configure(foreground=fg)
             except Exception:
                 pass
@@ -5452,6 +5493,46 @@ class App:
 
     # ── pre-scan estimate ─────────────────────────────────────────────────
 
+    def _walk_options(self) -> "tuple[bool, set[str]]":
+        """(recursive, folder names to skip) for counting files."""
+        return self.recursive_var.get(), {
+            s.strip() for s in self.skip_names_var.get().split(",") if s.strip()}
+
+    def _estimate_text(self, counts: "dict[str, int]") -> str:
+        """"Estimated time: ~2m 10s  ·  1,204 photos, 56 RAW, 78 videos"."""
+        raw_on, videos_on = self.rawpy_var.get(), self.include_videos_var.get()
+        try:
+            threads = max(1, int(self.scan_threads_var.get()))
+        except Exception:
+            threads = 1
+        # Seconds per file and thread, measured on real folders.
+        photo_s = 0.059
+        try:
+            if self._mode_var.get() == "quick":
+                dual, _hist, dark = _quality_to_params(int(self.quick_scan_speed_var.get()))
+            else:
+                dual, dark = self.dual_hash_var.get(), self.dark_var.get()
+            photo_s *= (1.0 if dark else 0.65) * (1.0 if dual else 0.97)
+        except Exception:
+            pass
+        n = counts["photos"] + (counts["raw"] if raw_on else 0)
+        total_s = (counts["photos"] * photo_s
+                   + (counts["raw"] * 0.12 if raw_on else 0)) / threads
+        if self.meta_csv_var.get():
+            total_s *= 1.15
+        total_s += n * (n - 1) / 2 * 0.0000005
+        if videos_on:
+            total_s += counts["videos"] * 0.15
+        s = int(total_s)
+        if s < 60:
+            time_str = f"~{max(s, 1)}s"
+        elif s < 3600:
+            time_str = f"~{s // 60}m {s % 60}s"
+        else:
+            time_str = f"~{s // 3600}h {s % 3600 // 60}m"
+        return (f"Estimated time: {time_str}  ·  "
+                f"{describe_counts(counts, raw_on, videos_on)}")
+
     def _schedule_estimate_update(self, delay_ms: int = 600) -> None:
         if getattr(self, "_estimate_after_id", None) is not None:
             try:
@@ -5465,74 +5546,15 @@ class App:
         if not src or not Path(src).is_dir():
             return
 
+        recursive, skip = self._walk_options()
+
+        def _show(counts: "dict[str, int]") -> None:
+            if self.src_var.get().strip() == src:   # else a newer count is running
+                self._estimate_var.set(self._estimate_text(counts) + " found")
+
         def _count() -> None:
-            try:
-                count = 0
-                recursive      = self.recursive_var.get()
-                skip_names_set = {s.strip() for s in self.skip_names_var.get().split(",") if s.strip()}
-                src_path       = Path(src)
-
-                if recursive:
-                    for root_dir, dirs, files in os.walk(src_path):
-                        dirs[:] = [d for d in dirs if d not in skip_names_set]
-                        for f in files:
-                            if Path(f).suffix.lower() in IMAGE_EXTENSIONS:
-                                count += 1
-                else:
-                    for f in os.listdir(src_path):
-                        if Path(f).suffix.lower() in IMAGE_EXTENSIONS:
-                            count += 1
-
-                # Derive active thread count and quality params
-                try:
-                    _thr = max(1, int(self.scan_threads_var.get()))
-                except Exception:
-                    _thr = 1
-                try:
-                    mode = self._mode_var.get()
-                    if mode == "quick":
-                        _udh, _uhi, _udp = _quality_to_params(int(self.quick_scan_speed_var.get()))
-                    else:
-                        _udh = self.dual_hash_var.get()
-                        _uhi = self.hist_var.get()
-                        _udp = self.dark_var.get()
-                except Exception:
-                    _udh, _uhi, _udp = True, True, True
-
-                # Base hash time: ~0.06s/image per-thread at full speed
-                # (measured: 848 images in ~50s sequential = 0.059s each)
-                per_image_s = 0.059
-                if not _udp:
-                    per_image_s *= 0.65   # skip brightness computation
-                if not _udh:
-                    per_image_s *= 0.97   # dHash is cheap, minor saving
-                hash_time = count * per_image_s / max(1, _thr)
-
-                compare_time = count * (count - 1) / 2 * 0.0000005
-                extras       = 0.0
-                try:
-                    if self.meta_csv_var.get():
-                        extras += hash_time * 0.15
-                    if self.rawpy_var.get():
-                        extras += hash_time * 0.30
-                except Exception:
-                    pass
-
-                total_s = hash_time + compare_time + extras
-                if total_s < 60:
-                    time_str = f"~{int(total_s)}s"
-                elif total_s < 3600:
-                    s_int = int(total_s)
-                    time_str = f"~{s_int // 60}m {s_int % 60}s"
-                else:
-                    hrs  = int(total_s) // 3600
-                    mins = (int(total_s) % 3600) // 60
-                    time_str = f"~{hrs}h {mins}m"
-
-                msg = f"Estimated time: {time_str}  ·  {count} images found"
-                self.root.after(0, lambda m=msg: self._estimate_var.set(m))
-            except Exception:
-                pass
+            counts = count_media(src, recursive, skip)
+            self.root.after(0, lambda: _show(counts))
 
         threading.Thread(target=_count, daemon=True).start()
 
@@ -5655,10 +5677,11 @@ class App:
             pass
 
         n_groups    = len(self.scan_groups)
-        n_prev      = sum(len(g.previews) for g in self.scan_groups)
+        n_prev      = _count_duplicates(self.scan_groups)
         n_ambiguous = sum(1 for g in self.scan_groups if getattr(g, "is_ambiguous", False))
         n_solo      = len(self._solo_originals)
-        space_saved = sum(r.file_size for g in self.scan_groups for r in g.previews)
+        space_saved = sum(r.file_size for g in self.scan_groups
+                          if not g.is_ambiguous for r in g.previews)
 
         _mat_enable(self.browser_report_btn)
         _mat_enable(self.inapp_report_btn)
@@ -5696,10 +5719,12 @@ class App:
             return
 
         self._custom_groups = result["groups"]
+        if result.get("main_folder") and result.get("check_folder"):
+            self._custom_scan_folders = (result["main_folder"], result["check_folder"])
         self._custom_broken = result["broken_files"]
 
         n_groups = len(self._custom_groups)
-        n_dups   = sum(len(g.previews) for g in self._custom_groups)
+        n_dups   = _count_duplicates(self._custom_groups)
         n_main   = result.get("total_main", 0)
         n_check  = result.get("total_check", 0)
         dry_run  = result.get("dry_run", True)
@@ -6025,6 +6050,7 @@ class App:
 
         try:
             out.mkdir(parents=True, exist_ok=True)
+            start_new_run(out)
             skip_paths = scan_skip_paths(out)
 
             if resume_state and resume_state.phase == "comparing":
@@ -6091,23 +6117,23 @@ class App:
 
             # ── Video duplicate detection (optional) ─────────────────────────
             _video_groups: list = []
-            if getattr(settings, "include_videos", False):
-                cb("Collecting videos…", 0, 1, "Videos")
-                try:
-                    from library import get_library_or_none
-                    _video_recs = collect_videos(
-                        src, skip_paths, settings,
-                        progress_cb=cb,
-                        stop_flag=self._stop_flag,
-                        library=get_library_or_none(),
-                    )
-                    if not self._stop_flag[0] and _video_recs:
-                        cb("Finding video duplicates…", 0, 1, "Videos")
-                        _video_groups = find_video_duplicates(_video_recs, settings)
-                        # Include video records in scan_records for stats
-                        self.scan_records = records + _video_recs
-                except Exception:
-                    pass   # video detection is best-effort
+            _video_recs: list = []
+            video_note = ""
+            if settings.include_videos:
+                videos = find_video_groups(
+                    [src], skip_paths, settings,
+                    progress_cb=cb, stop_flag=self._stop_flag,
+                    pause_flag=self._pause_flag)
+                if self._pause_flag[0] and not self._stop_flag[0]:
+                    self._save_pause_state(records, out, settings, compare_i=0,
+                                           union_parent=[])
+                    self.root.after(0, lambda: self._on_done(
+                        "Scan paused.", success=False, paused=True))
+                    return
+                _video_groups, _video_recs = videos.groups, videos.records[0]
+                video_note = videos.note
+                # Include video records in scan_records for stats
+                self.scan_records = records + _video_recs
 
             if self._stop_flag[0]:
                 self.root.after(0, lambda: self._on_done("Stopped by user.", success=False))
@@ -6119,6 +6145,7 @@ class App:
                 stop_flag=self._stop_flag,
                 pause_flag=self._pause_flag,
                 resume_state=resume_state,
+                kept_formats_out=(kept_formats := []),
             )
 
             # Merge video groups with image groups
@@ -6158,19 +6185,17 @@ class App:
             # Move broken/unreadable files to trash/broken/
             broken = getattr(self, "_broken_files", [])
             if not settings.dry_run and broken:
-                broken_dir = out / "trash" / "broken"
-                broken_dir.mkdir(parents=True, exist_ok=True)
-                for bp in broken:
-                    try:
-                        bp = Path(bp) if not isinstance(bp, Path) else bp
-                        if bp.exists():
-                            import shutil as _sh
-                            _sh.move(str(bp), str(_unique_dest(broken_dir, bp.name)))
-                    except Exception:
-                        pass
+                # "Could not be opened" is not proof of damage: a RAW of a new
+                # camera, a HEIC without a codec, a locked file or a huge
+                # panorama are fine and stay where they are.
+                damaged = [p for p in map(Path, broken) if is_confirmed_damaged(p)]
+                if damaged:
+                    # Logged like every other move, so Revert All brings them back.
+                    trash_files(damaged, out / "trash" / "broken", log_folder=out)
 
             cb("Generating report…", 0, 1, "Report")
-            report = generate_report(groups, out, src, len(records), settings,
+            report = generate_report(groups, out, src,
+                                     len(records) + len(_video_recs), settings,
                                      progress_cb=cb)
             self.report_path = report
             self.scan_groups = groups
@@ -6187,7 +6212,7 @@ class App:
                 groups=groups,
                 solo_originals=solo_originals,
                 broken_files=getattr(self, "_broken_files", []),
-                total_scanned=len(records),
+                total_scanned=len(records) + len(_video_recs),
                 output_folder=out,
                 src_folder=str(src),
                 dry_run=settings.dry_run,
@@ -6198,20 +6223,30 @@ class App:
             if _sp_file.exists():
                 _sp_file.unlink()
 
-            n_orig      = sum(len(g.originals) for g in groups)
-            n_prev      = sum(len(g.previews)  for g in groups)
-            n_ambiguous = sum(1 for g in groups if getattr(g, "is_ambiguous", False))
+            # Groups that need a decision are counted on their own: nothing in
+            # them is a duplicate until the user says so.
+            sure        = [g for g in groups if not g.is_ambiguous]
+            n_orig      = sum(len(g.originals) for g in sure)
+            n_prev      = sum(len(g.previews)  for g in sure)
+            n_ambiguous = len(groups) - len(sure)
             n_solo      = len(solo_originals)
-            space_saved = sum(r.file_size for g in groups for r in g.previews)
+            space_saved = sum(r.file_size for g in sure for r in g.previews)
+            n_raw       = sum(1 for r in records if is_raw(r.path))
+            scanned = describe_counts({"photos": len(records) - n_raw, "raw": n_raw,
+                                       "videos": len(_video_recs)})
             msg = (
-                f"Done. {len(records):,} scanned — "
-                f"{len(groups)} groups, {n_orig} kept, {n_prev} duplicates."
+                f"Done. {scanned} scanned — "
+                f"{len(sure)} groups, {n_orig} kept, {n_prev} duplicates"
+                + (f", {n_ambiguous} to check by hand." if n_ambiguous else ".")
+                + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
+                + (f"  {video_note}" if video_note else "")
             )
             self.root.after(0, lambda: self._on_done(
                 msg, success=True, dry_run=settings.dry_run,
-                total_scanned=len(records), n_groups=len(groups),
+                total_scanned=len(records) + len(_video_recs), n_groups=len(groups),
                 n_prev=n_prev, src_folder=str(src),
                 n_solo=n_solo, n_ambiguous=n_ambiguous, space_saved=space_saved,
+                n_formats=len(kept_formats),
             ))
 
         except Exception as exc:
@@ -6238,6 +6273,7 @@ class App:
 
     def _lock_settings(self) -> None:
         """Disable all settings controls while a scan is running."""
+        self._settings_locked = True
         for frame in (
             self._scan_folders_section,
             self._scan_mode_card,
@@ -6257,6 +6293,7 @@ class App:
 
     def _unlock_settings(self) -> None:
         """Re-enable all settings controls after scan completes or is cancelled."""
+        self._settings_locked = False
         for frame in (
             self._scan_folders_section,
             self._scan_mode_card,
@@ -6273,17 +6310,10 @@ class App:
             self._nb.tab(self._tab_settings, state="normal")
         except Exception:
             pass
-        # Restore rawpy buttons if library not installed
         if not _RAWPY_AVAILABLE:
-            for cb in (
-                getattr(self, "_compact_rawpy_cb", None),
-                getattr(self, "_compact_rawpy_cb2", None),
-            ):
-                if cb is not None:
-                    try:
-                        cb.configure(state=tk.DISABLED)
-                    except Exception:
-                        pass
+            for cb in self._raw_option_cbs:
+                cb.configure(state=tk.DISABLED)
+        self._refresh_video_options()
 
     # ── done / error callbacks ────────────────────────────────────────────
 
@@ -6353,6 +6383,7 @@ class App:
         total_scanned: int = 0, n_groups: int = 0,
         n_prev: int = 0, src_folder: str = "",
         n_solo: int = 0, n_ambiguous: int = 0, space_saved: int = 0,
+        n_formats: int = 0,
     ) -> None:
         _set_sleep_prevention(False)
         self._progress_bar.stop()
@@ -6427,6 +6458,7 @@ class App:
             self._update_results_tab_ui({
                 "n_solo":      n_solo,
                 "n_ambiguous": n_ambiguous,
+                "n_formats":   n_formats,
                 "space_saved": space_saved,
                 "duration_s":  _elapsed_s,
             })
@@ -6460,12 +6492,11 @@ class App:
             error_handler.show_warning(self.root, "Nothing to Move",
                 "No duplicate groups found. Run a scan first.")
             return
-        n_dups = sum(len(g.previews) for g in self.scan_groups
-                     if not getattr(g, "is_ambiguous", False))
+        # The ticks and keep rules of the review count here too.
+        chosen = ticked_groups(self.scan_groups, self._scan_selection_cache)
+        n_dups = sum(len(g.previews) for g in chosen)
         if n_dups == 0:
-            error_handler.show_info(self.root, "Nothing to Move",
-                "All groups are flagged for manual review (ambiguous).\n"
-                "No files to move automatically.")
+            error_handler.show_info(self.root, "Nothing to Move", _NOTHING_TICKED)
             return
         if not messagebox.askyesno(
             "Accept & Move",
@@ -6492,9 +6523,7 @@ class App:
 
         def _do_move() -> None:
             try:
-                moved_prev, err_count = move_groups(
-                    self.scan_groups, Path(out), dry_run=False
-                )
+                moved_prev, err_count = move_groups(chosen, Path(out), dry_run=False)
                 report = generate_report(
                     self.scan_groups, Path(out),
                     Path(self.settings.src_folder),

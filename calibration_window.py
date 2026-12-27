@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 from pathlib import Path
 from typing import Callable
 
+import ui_icons
 from config import Settings
 
 # ── Material Design colour palette (light defaults, overwritten by _apply_theme) ──
@@ -84,6 +85,7 @@ def _mat_btn(parent, text: str, command, bg: str, fg: str = "#FFFFFF",
 
     btn.bind("<Enter>", _enter)
     btn.bind("<Leave>", _leave)
+    ui_icons.decorate(btn, font_size)
     return btn
 
 
@@ -217,7 +219,7 @@ class CalibrationPanel(tk.Frame):
 
         text = tk.Text(
             f, wrap="word", relief="flat",
-            bg="#fafafa", padx=14, pady=12,
+            bg=_SURFACE, fg=_M_TEXT1, padx=14, pady=12,
             font=_MONO, spacing1=1, spacing3=2,
         )
         text.insert("1.0", _INSTRUCTIONS)
@@ -276,7 +278,7 @@ class CalibrationPanel(tk.Frame):
 
         self._params_text = tk.Text(
             params_outer, wrap="none", relief="flat",
-            bg="#fafafa", padx=10, pady=6,
+            bg=_SURFACE, fg=_M_TEXT1, padx=10, pady=6,
             font=_MONO, state="disabled", height=12,
         )
         params_vsb = ttk.Scrollbar(params_outer, orient="vertical",
@@ -640,7 +642,7 @@ class CalibrationPanel(tk.Frame):
 
         self._log_widget = tk.Text(
             f, wrap="none", relief="flat",
-            bg="#fafafa", padx=10, pady=8,
+            bg=_SURFACE, fg=_M_TEXT1, padx=10, pady=8,
             font=_MONO, state="disabled",
         )
         vsb = ttk.Scrollbar(f, orient="vertical",   command=self._log_widget.yview)

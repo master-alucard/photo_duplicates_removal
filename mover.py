@@ -6,11 +6,12 @@ Writes operations_log.json and supports revert.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 
 OPS_LOG_VERSION = 1
@@ -91,14 +92,19 @@ def trash_files(
     trash_dir: Path,
     dry_run: bool = False,
     use_os_trash: bool = False,
+    moved_out: Optional[list] = None,
+    log_folder: Optional[Path] = None,
 ) -> tuple[int, list]:
     """
     Move explicit file paths to trash_dir, or to the OS Recycle Bin.
     Originals are never touched — only the caller-selected paths are moved.
     Returns (moved_count, error_list).
-    Appends operations to operations_log.json in trash_dir.parent.
+    Appends operations to operations_log.json in trash_dir.parent, or in
+    *log_folder*.
 
     Args:
+        moved_out: receives ``(from, to)`` for every file that was moved (or
+            would be, in a dry run); *to* is None for the Recycle Bin.
         use_os_trash: send files to the OS Recycle Bin instead of trash_dir.
             NOTE: operations logged this way record ``to: "<os-trash>"`` and are
             deliberately NOT revertable by revert_operations -- the app cannot
@@ -124,47 +130,39 @@ def trash_files(
 
     moved = 0
     errors: list[str] = []
-    operations: list[dict] = []
+    log = None if dry_run else OpsLog(log_folder or trash_dir.parent)
 
     for p in paths:
         if not _safe_exists(p):
             errors.append(f"{p.name}: file not found")
             continue
 
-        if use_os_trash:
-            op = {"type": "trash", "from": str(p), "to": "<os-trash>",
-                  "os_trash": True}
-            if not dry_run:
-                try:
-                    _send_to_os_trash(p)
-                    moved += 1
-                    op["status"] = "moved"
-                except Exception as exc:
-                    errors.append(f"{p.name}: {exc}")
-                    op["status"] = f"error: {exc}"
-            else:
-                moved += 1
-                op["status"] = "dry_run"
-            operations.append(op)
-            continue
-
-        dest = _unique_path(trash_dir / p.name)
-        op = {"type": "trash", "from": str(p), "to": str(dest)}
-        if not dry_run:
+        dest = None if use_os_trash else _unique_path(trash_dir / p.name)
+        if log is not None:
+            op = {"type": "trash", "from": str(p),
+                  "to": "<os-trash>" if dest is None else str(dest),
+                  "status": "moving"}
+            if dest is None:
+                op["os_trash"] = True
+            number = log.begin(op)
             try:
-                shutil.move(str(p), str(dest))
-                moved += 1
+                if dest is None:
+                    _send_to_os_trash(p)
+                else:
+                    shutil.move(str(p), str(dest))
                 op["status"] = "moved"
             except Exception as exc:
                 errors.append(f"{p.name}: {exc}")
                 op["status"] = f"error: {exc}"
-        else:
-            moved += 1
-            op["status"] = "dry_run"
-        operations.append(op)
+            log.note(number)
+            if op["status"] != "moved":
+                continue
+        moved += 1
+        if moved_out is not None:
+            moved_out.append((p, dest))
 
-    if not dry_run and operations:
-        _write_ops_log(operations, trash_dir.parent)
+    if log is not None and log.operations:
+        log.save()
 
     return moved, errors
 
@@ -186,7 +184,7 @@ def move_groups(
 
     moved_previews = 0
     error_count = 0
-    operations: list[dict] = []
+    log = None if dry_run else OpsLog(output_folder)
 
     for group in groups:
         # Ambiguous groups are flagged for manual review — never move their files
@@ -196,41 +194,37 @@ def move_groups(
         group_id = getattr(group, "group_id", "unknown")
 
         for preview in group.previews:
-            if not _safe_exists(preview.path):
-                op = {
-                    "group_id": group_id,
-                    "type": "preview",
-                    "from": str(preview.path),
-                    "to": "",
-                    "status": "skipped: file not found",
-                }
-                operations.append(op)
-                error_count += 1
-                continue
-
-            dest = _unique_path(trash_dir / preview.path.name)
             op = {
                 "group_id": group_id,
                 "type": "preview",
                 "from": str(preview.path),
-                "to": str(dest),
+                "to": "",
             }
-            if not dry_run:
-                try:
-                    shutil.move(str(preview.path), str(dest))
-                    preview.path = dest
-                    moved_previews += 1
-                    op["status"] = "moved"
-                except Exception as exc:
-                    op["status"] = f"error: {exc}"
-                    error_count += 1
-            else:
-                op["status"] = "dry_run"
+            if not _safe_exists(preview.path):
+                op["status"] = "skipped: file not found"
+                if log is not None:
+                    log.add(op)
+                error_count += 1
+                continue
+            if log is None:
                 moved_previews += 1
-            operations.append(op)
+                continue
 
-    if not dry_run:
-        _write_ops_log(operations, output_folder)
+            dest = _unique_path(trash_dir / preview.path.name)
+            op.update(to=str(dest), status="moving")
+            number = log.begin(op)
+            try:
+                shutil.move(str(preview.path), str(dest))
+                preview.path = dest
+                moved_previews += 1
+                op["status"] = "moved"
+            except Exception as exc:
+                op["status"] = f"error: {exc}"
+                error_count += 1
+            log.note(number)
+
+    if log is not None:
+        log.save()
 
     return moved_previews, error_count
 
@@ -243,19 +237,11 @@ def move_groups(
 # Sidecar extensions that travel with their image (RAW edits, iPhone .aae, etc.)
 SIDECAR_EXTENSIONS = {".xmp", ".aae"}
 
-# RAW formats the organize tab can include alongside images.  Mirrors the set
-# in scanner.RAW_EXTENSIONS so the two stay in sync without a hard import.
-ORGANIZE_RAW_EXTENSIONS = {
-    ".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf",
-    ".rw2", ".pef", ".srw", ".x3f", ".3fr",
-}
-
-# Image extensions copied from scanner.IMAGE_EXTENSIONS to avoid a circular
-# import — these are the formats Pillow can open natively.
-ORGANIZE_IMAGE_EXTENSIONS = {
-    ".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tiff", ".tif",
-    ".gif", ".heic", ".heif",
-}
+# The formats the organize tab handles are the ones the scanner handles.
+from media_formats import (  # noqa: E402
+    IMAGE_EXTENSIONS as ORGANIZE_IMAGE_EXTENSIONS,
+    RAW_EXTENSIONS as ORGANIZE_RAW_EXTENSIONS,
+)
 
 
 def _resolve_date(
@@ -396,7 +382,9 @@ def organize_by_date_standalone(
         }
 
     # ── Phase 2: organize ────────────────────────────────────────────────
-    operations: list[dict] = []
+    # A run of its own: "Revert last run" must not touch an earlier one.
+    log = None if dry_run else OpsLog(dest_root, new_run=True)
+    operations: list[dict] = [] if log is None else log.operations
     moved = copied = skipped = errors = no_date = 0
     sidecar_count = 0
 
@@ -453,6 +441,8 @@ def organize_by_date_standalone(
                 copied += 1
             operations.append(op)
         else:
+            op["status"] = "moving" if operation == "move" else "copying"
+            number = log.begin(op)
             try:
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 if operation == "copy":
@@ -461,8 +451,8 @@ def organize_by_date_standalone(
                 else:
                     shutil.move(str(src_path), str(dest))
                     moved += 1
-                op["status"] = operation + "d"
-                operations.append(op)
+                op["status"] = "moved" if operation == "move" else "copied"
+                log.note(number)
 
                 # Co-locate sidecars (xmp / aae)
                 if move_sidecars:
@@ -481,13 +471,13 @@ def organize_by_date_standalone(
                             else:
                                 shutil.move(str(sib), str(sib_dest))
                             sidecar_count += 1
-                            operations.append({
+                            log.add({
                                 "type": "organize_sidecar", "op": operation,
                                 "from": str(sib), "to": str(sib_dest),
-                                "status": operation + "d",
+                                "status": "moved" if operation == "move" else "copied",
                             })
                         except Exception as exc:
-                            operations.append({
+                            log.add({
                                 "type": "organize_sidecar", "op": operation,
                                 "from": str(sib), "to": str(sib_dest),
                                 "status": f"error: {exc}",
@@ -495,10 +485,10 @@ def organize_by_date_standalone(
             except Exception as exc:
                 op["status"] = f"error: {exc}"
                 errors += 1
-                operations.append(op)
+                log.note(number)
 
-    if not dry_run and operations:
-        _write_ops_log(operations, dest_root)
+    if log is not None and operations:
+        log.save()
 
     if progress_cb:
         progress_cb("Done.", total, total, "Done")
@@ -517,32 +507,38 @@ def organize_by_date_standalone(
     }
 
 
+def _norm(path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
 def revert_operations(
     ops_log_path: Path,
     group_ids: Optional[list[str]] = None,
+    paths: "Optional[Iterable[Path]]" = None,
+    restored_out: Optional[list] = None,
 ) -> tuple[int, int]:
     """
-    Revert file moves recorded in operations_log.json.
+    Move files recorded in operations_log.json back.
 
-    group_ids=None reverts all groups.
-    Returns (reverted_count, error_count).
+    Without *group_ids* and *paths* everything in the log goes back.  *paths*
+    limits it to these files, given by their old or their present location.
+    Returns (reverted_count, error_count).  *restored_out* receives
+    ``(old location, location in the trash, where it is now)`` per file.
     """
-    if not ops_log_path.exists():
-        return 0, 0
-
-    try:
-        data = json.loads(ops_log_path.read_text(encoding="utf-8"))
-        operations = data.get("operations", [])
-    except Exception:
-        return 0, 0
-
+    log = OpsLog(ops_log_path.parent, append=True)
+    wanted = None if paths is None else {_norm(p) for p in paths}
     reverted = 0
     errors = 0
 
-    for op in operations:
-        if op.get("status") != "moved":
+    # Newest first: when a name was used twice, the later file has to leave
+    # before the earlier one can have its place back.
+    for op in reversed(log.operations):
+        if op.get("status") not in ("moved", "moving"):
             continue
         if group_ids is not None and op.get("group_id") not in group_ids:
+            continue
+        if wanted is not None and not (
+                {_norm(op.get("from", "")), _norm(op.get("to", ""))} & wanted):
             continue
         if op.get("os_trash"):
             # Sent to the OS Recycle Bin: there is no destination path to move
@@ -554,7 +550,9 @@ def revert_operations(
         src = Path(op["to"])    # where it currently is
         dst = Path(op["from"])  # where it should go back
 
-        if not src.exists():
+        if op["status"] == "moving" and (_safe_exists(dst) or not _safe_exists(src)):
+            continue            # the program was closed before this move happened
+        if not _safe_exists(src):
             errors += 1
             continue
 
@@ -563,9 +561,14 @@ def revert_operations(
             dest = _unique_path(dst)
             shutil.move(str(src), str(dest))
             reverted += 1
+            op["status"] = "reverted"
+            if restored_out is not None:
+                restored_out.append((dst, src, dest))
         except Exception:
             errors += 1
 
+    if reverted:
+        log.save()
     return reverted, errors
 
 
@@ -574,21 +577,136 @@ def ops_log_path(output_folder: Path) -> Path:
     return output_folder / "operations_log.json"
 
 
-def _write_ops_log(operations: list[dict], output_folder: Path) -> None:
-    """Write operations_log.json to output_folder."""
-    log = {
-        "version": OPS_LOG_VERSION,
-        "timestamp": datetime.now().isoformat(),
-        "operations": operations,
-    }
-    log_path = ops_log_path(output_folder)
-    try:
-        log_path.write_text(
-            json.dumps(log, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-    except Exception:
-        pass
+class OpsLog:
+    """operations_log.json: what was moved where since the last scan.
+
+    * Every batch is added to what the log already holds.  The review can move
+      files several times, and "Revert All" has to bring all of them back.
+    * A new scan starts a new log (see :func:`start_new_run`); the previous one
+      stays next to it under its date.
+    * Each move is noted in a small journal *before* it happens, so nothing is
+      forgotten when the program or the PC goes down half way.
+    """
+
+    def __init__(self, folder: Path, new_run: bool = False, append: bool = False) -> None:
+        self.path = ops_log_path(folder)
+        self._journal_path = self.path.with_name("operations_log.journal")
+        self._journal = None
+        data, self._damaged = self._read()
+        self.operations: list[dict] = data.get("operations", [])
+        # Set when a newer scan has started; reverting is still possible.
+        self.finished = bool(data.get("finished"))
+        if not append and self.path.exists() and (
+                new_run or self.finished or self._damaged):
+            self._set_aside()
+            self.operations, self.finished = [], False
+
+    def _read(self) -> "tuple[dict, bool]":
+        """(contents, damaged), including moves only the journal knows."""
+        data: dict = {}
+        damaged = False
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("operations", []), list):
+                data, damaged = {}, True
+        except FileNotFoundError:
+            pass
+        except Exception:
+            damaged = True
+        try:
+            lines = self._journal_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        known = data.setdefault("operations", [])
+        for line in lines:
+            try:
+                number, op = json.loads(line)
+            except ValueError:
+                continue                    # cut off in the middle of writing
+            else:
+                while len(known) <= number:
+                    known.append({"status": "not recorded"})
+                known[number] = op
+        return data, damaged
+
+    def _set_aside(self) -> None:
+        if self._journal_path.exists() and not self._damaged:
+            self.save()                     # fold in what only the journal knows
+        try:
+            stamp = datetime.fromtimestamp(self.path.stat().st_mtime)
+            os.replace(self.path, _unique_path(self.path.with_name(
+                f"operations_log_{stamp:%Y-%m-%d_%H%M%S}.json")))
+        except OSError as exc:
+            print(f"[mover] could not set {self.path} aside: {exc}", file=sys.stderr)
+
+    def begin(self, op: dict) -> int:
+        """Note a move that is about to happen; returns its number."""
+        self.operations.append(op)
+        number = len(self.operations) - 1
+        if self._journal is None:
+            self.save()                     # so that the log exists from now on
+            try:
+                self._journal = open(self._journal_path, "a", encoding="utf-8")
+            except OSError as exc:
+                print(f"[mover] no journal: {exc}", file=sys.stderr)
+        self.note(number)
+        return number
+
+    def add(self, op: dict) -> None:
+        """Record something that needs no undo, or has already happened."""
+        self.operations.append(op)
+        self.note(len(self.operations) - 1)
+
+    def note(self, number: int) -> None:
+        """Write the present state of one move."""
+        if self._journal is None:
+            return
+        try:
+            self._journal.write(json.dumps([number, self.operations[number]],
+                                           ensure_ascii=False) + "\n")
+            self._journal.flush()
+        except (OSError, ValueError):
+            pass
+
+    def write_all(self, operations: list[dict]) -> None:
+        self.operations = operations
+        self._write()
+
+    def _write(self) -> None:
+        """Replace the file in one step: a half-written log is worth nothing."""
+        temp = self.path.with_name("operations_log.tmp")
+        temp.write_text(json.dumps({
+            "version": OPS_LOG_VERSION,
+            "timestamp": datetime.now().isoformat(),
+            "finished": self.finished,
+            "operations": self.operations,
+        }, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, self.path)
+
+    def save(self) -> None:
+        try:
+            self._write()
+        except OSError as exc:              # the journal still has everything
+            print(f"[mover] could not write {self.path}: {exc}", file=sys.stderr)
+            return
+        if self._journal is not None:
+            self._journal.close()
+            self._journal = None
+        try:
+            self._journal_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def start_new_run(output_folder: Path) -> None:
+    """Call when a scan starts.  The next move opens a fresh log; until then
+    the files of the previous scan can still be reverted."""
+    if not _safe_exists(ops_log_path(output_folder)):
+        return
+    log = OpsLog(output_folder, append=True)
+    if not log._damaged:
+        log.finished = True
+        log.save()
 
 
 def _unique_path(path: Path) -> Path:

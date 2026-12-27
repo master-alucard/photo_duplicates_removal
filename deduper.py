@@ -50,11 +50,11 @@ from datetime import datetime
 from pathlib import Path
 
 import false_positives
-from config import Settings, load_settings
-from mover import move_groups, ops_log_path
+from config import Settings, load_settings, user_data_path
+from mover import move_groups, ops_log_path, start_new_run
 from scanner import DuplicateGroup, collect_images, find_groups, scan_skip_paths
 
-SETTINGS_PATH = Path(__file__).parent / "settings.json"
+SETTINGS_PATH = user_data_path("settings.json")
 
 _PHASH_BITS = 64
 
@@ -381,6 +381,7 @@ def main(argv: "list[str] | None" = None) -> int:
         return 0
 
     try:
+        start_new_run(out_folder)
         moved, errors = move_groups(groups, out_folder, dry_run=False)
     except Exception as exc:
         print(f"ERROR: move failed: {exc}", file=sys.stderr)

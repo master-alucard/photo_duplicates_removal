@@ -813,7 +813,7 @@ class TestVideoThumbnailLoader(unittest.TestCase):
 
         label.after = fake_after
 
-        with patch("scanner._extract_video_thumb", mock_extract):
+        with patch("video_scan.video_thumbnail", mock_extract):
             # Temporarily clear batch_id guard by setting batch_id to current
             # (default batch_id is always in sync at this point)
             viewer._spawn_thumb_thread(
@@ -836,14 +836,14 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         rec = _make_video_record()
         called = {"extract": False, "pil_open": False}
 
-        def fake_extract(path):
+        def fake_extract(path, max_px=0):
             called["extract"] = True
             return PILImage.new("RGB", (320, 240), (100, 100, 100))
 
         label = tk.Label(self.root)
         label.pack()
 
-        with patch("scanner._extract_video_thumb", fake_extract), \
+        with patch("video_scan.video_thumbnail", fake_extract), \
              patch("PIL.Image.open", side_effect=lambda *a, **kw: called.__setitem__("pil_open", True) or (_ for _ in ()).throw(Exception("should not be called"))):
             v._spawn_thumb_thread(
                 rec.path, label, 120, False, v._thumb_batch_id, is_video=True
@@ -904,7 +904,7 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         path = Path("/fake/cached.mp4")
         call_count = {"n": 0}
 
-        def fake_extract(p):
+        def fake_extract(p, max_px=0):
             call_count["n"] += 1
             return PILImage.new("RGB", (320, 240), (80, 80, 80))
 
@@ -913,7 +913,7 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         label2 = tk.Label(self.root)
         label2.pack()
 
-        with patch("scanner._extract_video_thumb", fake_extract):
+        with patch("video_scan.video_thumbnail", fake_extract):
             v._spawn_thumb_thread(path, label1, 120, False, v._thumb_batch_id, is_video=True)
             # Wait for the first extraction to populate the cache, then issue the
             # second request — it must hit the cache and never call extract again.
@@ -934,7 +934,7 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         path = Path("/fake/broken.mp4")
         call_count = {"n": 0}
 
-        def fake_extract(p):
+        def fake_extract(p, max_px=0):
             call_count["n"] += 1
             return None
 
@@ -943,7 +943,7 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         label2 = tk.Label(self.root)
         label2.pack()
 
-        with patch("scanner._extract_video_thumb", fake_extract):
+        with patch("video_scan.video_thumbnail", fake_extract):
             v._spawn_thumb_thread(path, label1, 120, False, v._thumb_batch_id, is_video=True)
             # Wait for the failed extraction to record None, then issue the second
             # request — the cached None must short-circuit it (no re-extraction).
@@ -1029,7 +1029,7 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         path = Path("/fake/semaphore_test.mp4")
         call_count = {"n": 0}
 
-        def fake_extract(p):
+        def fake_extract(p, max_px=0):
             call_count["n"] += 1
             return PILImage.new("RGB", (640, 480), (100, 150, 200))
 
@@ -1039,7 +1039,7 @@ class TestVideoThumbnailLoader(unittest.TestCase):
         label2 = tk.Label(self.root)
         label2.pack()
 
-        with patch("scanner._extract_video_thumb", fake_extract):
+        with patch("video_scan.video_thumbnail", fake_extract):
             # First call — cache miss, should invoke extract once
             v._spawn_thumb_thread(path, label1, 120, False, v._thumb_batch_id, True)
             _wait_until(lambda: path in v._video_frame_cache)

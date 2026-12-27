@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -158,6 +159,7 @@ def serialize_group(grp) -> dict:
         "previews":    [serialize_record(r) for r in grp.previews],
         "is_series":   grp.is_series,
         "is_ambiguous": grp.is_ambiguous,
+        "ambiguous_reason": getattr(grp, "ambiguous_reason", "") or "",
         "group_id":    grp.group_id,
     }
 
@@ -169,6 +171,7 @@ def deserialize_group(data: dict):
         previews=[deserialize_record(r) for r in data.get("previews", [])],
         is_series=data.get("is_series", False),
         is_ambiguous=data.get("is_ambiguous", False),
+        ambiguous_reason=data.get("ambiguous_reason", "") or "",
         group_id=data.get("group_id", ""),
     )
 
@@ -347,6 +350,10 @@ def serialize_record(rec) -> dict:
         "phash_r180": str(rec.phash_r180) if rec.phash_r180 is not None else None,
         "phash_r270": str(rec.phash_r270) if rec.phash_r270 is not None else None,
         "is_video":   getattr(rec, "is_video", False),
+        "exif_date":  (rec.exif_date.isoformat()
+                       if getattr(rec, "exif_date", None) is not None else ""),
+        "hash_source": getattr(rec, "hash_source", "") or "",
+        "duration":   getattr(rec, "duration", None),
     }
 
 
@@ -359,6 +366,12 @@ def deserialize_record(data: dict):
     _r90  = data.get("phash_r90")
     _r180 = data.get("phash_r180")
     _r270 = data.get("phash_r270")
+    _exif_date = None
+    if data.get("exif_date"):
+        try:
+            _exif_date = datetime.fromisoformat(data["exif_date"])
+        except (TypeError, ValueError):
+            pass
     return ImageRecord(
         path=Path(data["path"]),
         width=data["width"],
@@ -375,4 +388,7 @@ def deserialize_record(data: dict):
         phash_r180 = imagehash.hex_to_hash(_r180) if _r180 else None,
         phash_r270 = imagehash.hex_to_hash(_r270) if _r270 else None,
         is_video   = bool(data.get("is_video", False)),
+        exif_date  = _exif_date,
+        hash_source = data.get("hash_source", "") or "",
+        duration   = data.get("duration"),
     )

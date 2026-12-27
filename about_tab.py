@@ -18,13 +18,15 @@ import tkinter as tk
 from tkinter import ttk
 from typing import TYPE_CHECKING
 
+import ui_icons
+
 if TYPE_CHECKING:
     from main import App   # type-check only; no runtime circular import
 
 # ── App metadata ─────────────────────────────────────────────────────────────
 
 APP_NAME      = "Image Deduper"
-APP_VERSION   = "1.3.0"
+APP_VERSION   = "1.4.0"
 APP_COPYRIGHT = "© 2026 Katador.net  ·  All rights reserved."
 APP_EMAIL     = "office@katador.net"
 GITHUB_URL    = "https://github.com/master-alucard/photo_duplicates_removal"
@@ -179,6 +181,7 @@ def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw):
                   activeforeground=fg, padx=12, pady=5)
     btn.bind("<Enter>", lambda _: btn.configure(bg=_darken(bg)))
     btn.bind("<Leave>", lambda _: btn.configure(bg=bg))
+    ui_icons.decorate(btn, font_size)
     return btn
 
 

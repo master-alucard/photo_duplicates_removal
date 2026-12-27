@@ -1,507 +1,455 @@
 """
-tests/test_real_video_duplicates.py -- video duplicate detection against
-REAL ffmpeg-decoded video files, not synthetic ImageRecord/hash mocks.
+tests/test_real_video_duplicates.py -- video duplicate detection on REAL video
+files, decoded by the real ffmpeg.
 
-Why this file exists
----------------------
-Both tests/test_video_duplicates.py and tests/test_video_content_matching.py
-construct fake ImageRecord/hash values directly and never call
-scanner.collect_videos or exercise ffmpeg at all (see their own header
-docstrings). That is exactly why a real false-positive bug -- the app
-grouping genuinely unrelated videos as duplicates -- went undetected despite
-~70 passing synthetic tests: none of them ever decoded a real frame.
+Tests with made-up numbers once stayed green while the app grouped unrelated
+videos (September 2026) and, later, while it missed every converted copy.
+Everything here builds short clips with ffmpeg's own test sources and runs the
+complete collect_videos -> find_video_duplicates path.
 
-Every test here builds actual, short video files with ffmpeg (via the
-imageio-ffmpeg dependency this project already vendors, resolved through
-scanner._ffmpeg_exe()) and runs them through the real collect_videos ->
-find_video_duplicates pipeline. Generation uses ffmpeg's lavfi virtual
-sources (testsrc, smptebars, a black color field) plus the concat filter, so
-every fixture is deterministic, needs no external asset, and takes well
-under a second to build. Nothing here touches the large calibration corpora
-this repo gates behind @pytest.mark.slow and E:\\MEDIA\\test\\.
-
-Root causes this file directly reproduces (see scanner.py's
-find_video_duplicates and _extract_video_multi_frame_hashes docstrings for
-the full history):
-  1. The old single fixed-1.0s-offset thumbnail frame produced a pHash
-     distance of 0 between two videos that shared an identical intro and
-     then diverged completely -- confidently "identical" on that one frame
-     despite having nothing else in common. Reproduced directly in
-     TestSharedIntroDivergingContent.
-  2. A same-size bucket with one extraction-failure member used to merge
-     transitively with every other member regardless of whether they
-     matched each other. Reproduced in TestTransitivityFix.
+Two promises are checked from both sides:
+  * copies are found, whatever was done to the file;
+  * different recordings are never offered for trash.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import imagehash
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import scanner
+import video_match as vm
+import video_scan
 from config import Settings
-from scanner import collect_videos, find_video_duplicates
+from scanner import ImageRecord
+from video_scan import collect_videos, find_video_duplicates
+
+SECONDS = 6
+
+# Moving pictures without any camera footage.
+MOVING_A = f"mandelbrot=size=320x240:rate=10:start_scale=1:end_scale=0.05:end_pts=80,trim=duration={SECONDS}"
+MOVING_B = f"life=size=80x60:rate=10:seed=7:mold=12:life_color=#ffcc55:death_color=#203060,scale=320:240,trim=duration={SECONDS}"
+MOVING_C = f"testsrc2=size=320x240:rate=10:duration={SECONDS}"
 
 
-# ── fixture builders ─────────────────────────────────────────────────────────
-
-def _ffmpeg_run(args: "list[str]") -> None:
-    proc = subprocess.run(
-        [scanner._ffmpeg_exe(), "-hide_banner", "-loglevel", "error", *args],
-        capture_output=True, timeout=30,
-    )
-    assert proc.returncode == 0, (
-        f"ffmpeg failed: {proc.stderr.decode('utf-8', errors='replace')}"
-    )
+def _tune(base: int, wobble: float, beat: float) -> str:
+    return (f"aevalsrc='0.5*sin(2*PI*{base}*t+3*sin(2*PI*{wobble}*t))"
+            f"*(0.55+0.45*sin(2*PI*{beat}*t))*lt(mod(t*{wobble}*1.7\\,1)\\,0.8)'"
+            f":s=22050:d={SECONDS}")
 
 
-def _lavfi_spec(source: str, size: str, rate: int, duration: float) -> str:
-    """Build an ffmpeg lavfi source spec.
-
-    A bare filter name ("testsrc") needs its first option joined with "=":
-    "testsrc=size=...:rate=...".  A source that already carries its own
-    option ("color=c=black") needs every further option joined with ":"
-    instead: "color=c=black:size=...:rate=...".  Whether "=" already
-    appears in *source* tells them apart.
-    """
-    tail = f"size={size}:rate={rate}:duration={duration}"
-    return f"{source}:{tail}" if "=" in source else f"{source}={tail}"
+SOUND_A = _tune(330, 0.7, 1.3)
+SOUND_B = _tune(700, 1.1, 0.45)
 
 
-def _make_clip(path: Path, source: str, duration: float,
-              size: str = "320x240", rate: int = 10) -> Path:
-    """A single-source lavfi clip (testsrc, smptebars, color=c=..., etc.)."""
-    _ffmpeg_run([
-        "-f", "lavfi", "-i", _lavfi_spec(source, size, rate, duration),
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path), "-y",
-    ])
+def _ffmpeg(*args) -> None:
+    p = subprocess.run([video_scan.ffmpeg_exe(), "-hide_banner", "-loglevel", "error",
+                        "-y", *map(str, args)], capture_output=True, timeout=60)
+    assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
+
+
+def _make(path: Path, picture: str, sound: "str | None" = None, *extra) -> Path:
+    inputs = ["-f", "lavfi", "-i", picture]
+    if sound:
+        inputs += ["-f", "lavfi", "-i", sound]
+    _ffmpeg(*inputs, "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", *extra, path)
     return path
 
 
-def _make_concat_clip(path: Path, segments: "list[tuple[str, float]]",
-                      size: str = "320x240", rate: int = 10) -> Path:
-    """A clip built by concatenating several lavfi segments in order, e.g.
-    [("color=c=black", 1.5), ("testsrc", 4.5)] for a shared-intro-then-
-    diverging-content fixture."""
-    args: "list[str]" = []
-    for source, dur in segments:
-        args += ["-f", "lavfi", "-i", _lavfi_spec(source, size, rate, dur)]
-    n = len(segments)
-    filt = "".join(f"[{i}:v]" for i in range(n)) + f"concat=n={n}:v=1:a=0[outv]"
-    _ffmpeg_run([*args, "-filter_complex", filt, "-map", "[outv]",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path), "-y"])
-    return path
+@pytest.fixture(scope="module")
+def originals(tmp_path_factory) -> "dict[str, Path]":
+    d = tmp_path_factory.mktemp("originals")
+    return {
+        "a": _make(d / "a.mp4", MOVING_A, SOUND_A),
+        "b": _make(d / "b.mp4", MOVING_B, SOUND_B),
+        "silent": _make(d / "silent.mp4", MOVING_A),
+    }
 
 
-def _pad_to_size(path: Path, target_size: int) -> None:
-    """Append null bytes so *path* reaches exactly *target_size*.
-
-    Used to force two different-content encodes to the same byte count
-    without relying on encoder luck -- the padding lands after the valid
-    moov/mdat boxes ffmpeg already wrote, so frame extraction (-ss seeks
-    into the readable stream) is unaffected.
-    """
-    current = path.stat().st_size
-    pad = target_size - current
-    assert pad >= 0, f"{path} ({current} bytes) is already larger than target {target_size}"
-    if pad:
-        with open(path, "ab") as fh:
-            fh.write(b"\x00" * pad)
+@pytest.fixture
+def folder(tmp_path) -> Path:
+    d = tmp_path / "videos"
+    d.mkdir()
+    return d
 
 
-def _settings(**overrides) -> Settings:
+def _pad_to(path: Path, size: int) -> None:
+    """Give two different files the same byte count; the video stays valid."""
+    with open(path, "ab") as fh:
+        fh.write(b"\0" * (size - path.stat().st_size))
+
+
+def _same_size(*paths: Path) -> None:
+    size = max(p.stat().st_size for p in paths)
+    for p in paths:
+        _pad_to(p, size)
+
+
+def _settings(**kw) -> Settings:
     s = Settings()
-    s.include_videos = True
     s.recursive = False
-    for k, v in overrides.items():
+    s.scan_threads = 4
+    for k, v in kw.items():
         setattr(s, k, v)
     return s
 
 
-def _scan(folder: Path, **settings_overrides):
-    s = _settings(**settings_overrides)
-    records = collect_videos(folder, set(), s)
-    groups = find_video_duplicates(records, s)
-    return records, groups
+def _scan(folder: Path, library=None, **kw):
+    s = _settings(**kw)
+    return find_video_duplicates(
+        collect_videos(folder, set(), s, library=library), s, library=library)
 
 
-def _names(records) -> "set[str]":
-    return {r.path.name for r in records}
+def _names(group) -> "list[str]":
+    return [r.path.name for r in group.originals + group.previews]
 
 
-# ── 1. byte-identical duplicate ──────────────────────────────────────────────
+# ── copies are found ──────────────────────────────────────────────────────────
 
-def test_byte_identical_copy_is_grouped_and_confirmed(tmp_path):
-    orig = _make_clip(tmp_path / "orig.mp4", "testsrc", duration=2.0)
-    shutil.copy2(orig, tmp_path / "copy.mp4")
-
-    records, groups = _scan(tmp_path)
-
-    assert len(records) == 2
-    assert len(groups) == 1
-    assert _names(groups[0].originals + groups[0].previews) == {"orig.mp4", "copy.mp4"}
-    assert groups[0].is_ambiguous is False
-
-
-# ── 2. same size, unrelated content (the false-positive core case) ──────────
-
-class TestSameSizeUnrelatedContent:
-    """Two videos forced to the exact same byte count via padding, but with
-    genuinely different content throughout their full duration -- no shared
-    material of any kind.  This is the single most important case for
-    "same size" grouping: it must never be confirmed."""
-
-    def test_not_grouped(self, tmp_path):
-        a = _make_clip(tmp_path / "a.mp4", "testsrc", duration=2.0)
-        b = _make_clip(tmp_path / "b.mp4", "smptebars", duration=2.0)
-        target = max(a.stat().st_size, b.stat().st_size)
-        _pad_to_size(a, target)
-        _pad_to_size(b, target)
-        assert a.stat().st_size == b.stat().st_size
-
-        records, groups = _scan(tmp_path)
-
-        assert len(records) == 2
-        assert groups == []
-
-
-# ── 3. shared intro, diverging content -- the exact bug reproduced ──────────
-
-class TestSharedIntroDivergingContent:
-    """Two clips share an identical 1.5s black intro, then diverge into
-    completely different content for the remaining 4.5s, forced to the same
-    byte count.  The old single-frame check (fixed 1.0s offset) landed
-    squarely inside the shared intro and measured these as identical; the
-    multi-frame check must sample enough of the diverging body to reject
-    them."""
-
-    def test_not_grouped(self, tmp_path):
-        a = _make_concat_clip(tmp_path / "a.mp4",
-                              [("color=c=black", 1.5), ("testsrc", 4.5)])
-        b = _make_concat_clip(tmp_path / "b.mp4",
-                              [("color=c=black", 1.5), ("smptebars", 4.5)])
-        target = max(a.stat().st_size, b.stat().st_size)
-        _pad_to_size(a, target)
-        _pad_to_size(b, target)
-        assert a.stat().st_size == b.stat().st_size, (
-            "the pair must land in the same size bucket, or this test "
-            "would pass without ever reaching the confirmation logic it "
-            "exists to exercise"
-        )
-
-        records, groups = _scan(tmp_path)
-
-        assert len(records) == 2
-        assert groups == [], (
-            "a shared intro must not be enough to confirm two otherwise-"
-            "unrelated videos as duplicates"
-        )
-
-
-# ── 4. re-encode at a different size: deliberately out of scope now ────────
-
-def test_reencoded_duplicate_at_a_different_size_is_not_grouped(tmp_path):
-    """Same content, encoded twice at different quality settings so the
-    byte size differs.  This app no longer compares across different sizes
-    at all (see find_video_duplicates' docstring) -- a real user's genuine
-    re-encode is out of scope by design now, in exchange for eliminating the
-    much more damaging false-positive risk that came with matching content
-    across an entire library regardless of size."""
-    _ffmpeg_run([
-        "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=2",
-        "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
-        str(tmp_path / "high_quality.mp4"), "-y",
+class TestCopiesAreFound:
+    @pytest.mark.parametrize("name,args", [
+        ("messenger.mp4", ["-vf", "scale=160:-2", "-c:v", "libx264", "-crf", "34",
+                           "-c:a", "aac", "-b:a", "32k", "-ac", "1"]),
+        ("converted.mkv", ["-c:v", "libx264", "-crf", "24", "-c:a", "libopus"]),
+        ("rewrapped.mov", ["-c", "copy"]),
+        ("hevc.mp4", ["-c:v", "libx265", "-crf", "30", "-c:a", "aac",
+                      "-x265-params", "log-level=error"]),
     ])
-    _ffmpeg_run([
-        "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=2",
-        "-c:v", "libx264", "-crf", "35", "-pix_fmt", "yuv420p",
-        str(tmp_path / "low_quality.mp4"), "-y",
-    ])
-    sizes = {p.stat().st_size for p in tmp_path.glob("*.mp4")}
-    assert len(sizes) == 2, "the two encodes must land on different sizes for this test to be meaningful"
+    @pytest.mark.parametrize("source", ["a", "b"])
+    def test_with_sound(self, folder, originals, source, name, args):
+        shutil.copy2(originals[source], folder / "original.mp4")
+        _ffmpeg("-i", originals[source], *args, folder / name)
+        (group,) = _scan(folder)
+        assert not group.is_ambiguous
+        assert set(_names(group)) == {"original.mp4", name}
 
-    records, groups = _scan(tmp_path)
+    def test_lower_frame_rate(self, folder, originals):
+        # 30 fps: this test picture zooms all the time, so at 10 fps the
+        # neighbouring frame would really be a different crop.
+        smooth = MOVING_A.replace("rate=10", "rate=30").replace("end_pts=80", "end_pts=600")
+        _make(folder / "original.mp4", smooth, SOUND_A)
+        _ffmpeg("-i", folder / "original.mp4", "-r", "15", "-c:a", "aac", folder / "slower.mp4")
+        (group,) = _scan(folder)
+        assert not group.is_ambiguous and group.originals[0].path.name == "original.mp4"
 
-    assert len(records) == 2
-    assert groups == []
+    def test_the_better_copy_is_kept(self, folder, originals):
+        _ffmpeg("-i", originals["a"], "-vf", "scale=160:-2", "-c:a", "aac", folder / "a_small.mp4")
+        shutil.copy2(originals["a"], folder / "z_original.mp4")
+        (group,) = _scan(folder)
+        assert group.originals[0].path.name == "z_original.mp4"
 
+    def test_keep_oldest_is_respected(self, folder, originals):
+        import os
+        _ffmpeg("-i", originals["a"], "-vf", "scale=160:-2", "-c:a", "aac", folder / "small.mp4")
+        os.utime(folder / "small.mp4", (1e9, 1e9))
+        shutil.copy2(originals["a"], folder / "original.mp4")
+        (group,) = _scan(folder, keep_strategy="oldest")
+        assert group.originals[0].path.name == "small.mp4"
 
-# ── 5. a broken file beside a genuine matching pair (transitivity fix) ─────
+    def test_silent_moving_clip(self, folder, originals):
+        shutil.copy2(originals["silent"], folder / "original.mp4")
+        _ffmpeg("-i", originals["silent"], "-vf", "scale=160:-2", "-crf", "32", folder / "small.mp4")
+        (group,) = _scan(folder)
+        assert not group.is_ambiguous
 
-class TestTransitivityFix:
-    """A and B are byte-identical copies of a real clip; C is padded to the
-    exact same size but contains no valid video data at all (extraction
-    fails for it).  C must not drag A/B into an ambiguous group, and must
-    not form a group of its own -- there is nothing for it to be ambiguous
-    WITH once A and B are already confirmed against each other."""
+    def test_identical_files_need_no_decoding(self, folder, originals):
+        shutil.copy2(originals["a"], folder / "a.mp4")
+        shutil.copy2(originals["a"], folder / "b.mp4")
+        records = collect_videos(folder, set(), _settings())
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(video_scan, "_run", lambda *a: pytest.fail("ffmpeg was started"))
+            (group,) = find_video_duplicates(records, _settings())
+        assert not group.is_ambiguous
 
-    def test_confirmed_pair_excludes_the_broken_file(self, tmp_path):
-        orig = _make_clip(tmp_path / "A.mp4", "testsrc", duration=2.0)
-        shutil.copy2(orig, tmp_path / "B.mp4")
-        (tmp_path / "C_broken.mp4").write_bytes(b"\x00" * orig.stat().st_size)
+    def test_two_families_stay_apart(self, folder, originals):
+        for k in "ab":
+            shutil.copy2(originals[k], folder / f"{k}.mp4")
+            _ffmpeg("-i", originals[k], "-vf", "scale=160:-2", "-c:a", "aac", folder / f"{k}_small.mp4")
+        groups = _scan(folder)
+        assert sorted(sorted(_names(g)) for g in groups) == [
+            ["a.mp4", "a_small.mp4"], ["b.mp4", "b_small.mp4"]]
+        assert len({g.group_id for g in groups}) == 2
 
-        records, groups = _scan(tmp_path)
-
-        assert len(records) == 3
-        assert len(groups) == 1
-        assert _names(groups[0].originals + groups[0].previews) == {"A.mp4", "B.mp4"}
-        assert groups[0].is_ambiguous is False
-
-
-# ── 6/7. format gating ───────────────────────────────────────────────────────
-
-class TestFormatGating:
-    """Same content, muxed into two different containers, forced to the same
-    byte count.  video_match_format defaults True, so these must not group
-    by default even though their content is identical -- matching the
-    user-facing scope: same type, same size."""
-
-    def _same_content_two_containers(self, tmp_path):
-        _ffmpeg_run([
-            "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10:duration=2",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(tmp_path / "clip.mp4"), "-y",
-        ])
-        _ffmpeg_run([
-            "-i", str(tmp_path / "clip.mp4"),
-            "-c:v", "copy", str(tmp_path / "clip.mkv"), "-y",
-        ])
-        mp4 = tmp_path / "clip.mp4"
-        mkv = tmp_path / "clip.mkv"
-        target = max(mp4.stat().st_size, mkv.stat().st_size)
-        _pad_to_size(mp4, target)
-        _pad_to_size(mkv, target)
-        return mp4, mkv
-
-    def test_default_format_match_keeps_containers_separate(self, tmp_path):
-        self._same_content_two_containers(tmp_path)
-
-        records, groups = _scan(tmp_path)  # video_match_format defaults True
-
-        assert len(records) == 2
-        assert groups == []
-
-    def test_format_match_off_allows_cross_container_match(self, tmp_path):
-        self._same_content_two_containers(tmp_path)
-
-        records, groups = _scan(tmp_path, video_match_format=False)
-
-        assert len(records) == 2
-        assert len(groups) == 1
-        assert groups[0].is_ambiguous is False
+    def test_names_in_ukrainian(self, folder, originals):
+        shutil.copy2(originals["a"], folder / "відео їжак.mp4")
+        _ffmpeg("-i", originals["a"], "-vf", "scale=160:-2", "-c:a", "aac", folder / "копія.mp4")
+        assert len(_scan(folder)) == 1
 
 
-# ── 8. cache correctness across a repeat scan ────────────────────────────────
+# ── different recordings are left alone ───────────────────────────────────────
 
-def test_repeat_scan_uses_the_cache_and_matches_the_first_result(tmp_path):
-    from library import Library
+class TestDifferentVideosAreNeverGrouped:
+    def test_same_size_and_length(self, folder, originals):
+        a, b = (Path(shutil.copy2(originals[k], folder)) for k in "ab")
+        _same_size(a, b)
+        assert _scan(folder) == []
 
-    orig = _make_clip(tmp_path / "orig.mp4", "testsrc", duration=2.0)
-    shutil.copy2(orig, tmp_path / "copy.mp4")
+    @pytest.mark.parametrize("content", [True, False])
+    def test_shared_intro(self, folder, content):
+        """The September 2026 false positive: identical black opening, then
+        something completely different, same byte count."""
+        out = []
+        for name, body in (("a.mp4", "testsrc"), ("b.mp4", "smptebars")):
+            _ffmpeg("-f", "lavfi", "-i", "color=c=black:size=320x240:rate=10:duration=1.5",
+                    "-f", "lavfi", "-i", f"{body}=size=320x240:rate=10:duration=4.5",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", folder / name)
+            out.append(folder / name)
+        _same_size(*out)
+        assert _scan(folder, video_match_content=content) == []
 
-    lib = Library(tmp_path / "_lib")
-    s = _settings()
+    def test_same_picture_other_soundtrack(self, folder):
+        _make(folder / "ukrainian.mp4", MOVING_A, SOUND_A)
+        _make(folder / "english.mp4", MOVING_A, SOUND_B)
+        assert _scan(folder) == []
 
-    first_records = collect_videos(tmp_path, set(), s, library=lib)
-    first_groups = find_video_duplicates(first_records, s)
+    def test_same_soundtrack_other_picture(self, folder):
+        _make(folder / "one.mp4", MOVING_A, SOUND_A)
+        _make(folder / "two.mp4", MOVING_C, SOUND_A)
+        assert _scan(folder) == []
 
-    with pytest.MonkeyPatch.context() as mp:
-        calls = []
-        mp.setattr(scanner, "_extract_video_multi_frame_hashes",
-                  lambda *a, **kw: calls.append(1) or [])
-        mp.setattr(scanner, "_extract_video_thumb",
-                  lambda *a, **kw: calls.append(1) or None)
-        second_records = collect_videos(tmp_path, set(), s, library=lib)
+    def test_shortened_copy(self, folder, originals):
+        shutil.copy2(originals["a"], folder / "full.mp4")
+        _ffmpeg("-i", originals["a"], "-t", "4", "-c:a", "aac", folder / "cut.mp4")
+        assert _scan(folder) == []
 
-    second_groups = find_video_duplicates(second_records, s)
+    def test_same_scene_filmed_twice_without_sound(self, folder):
+        """Tripod or security camera: the frames look alike, the recordings
+        are not the same.  A small object moves along different paths."""
+        for name, path in (("one.mp4", "x=20+30*t:y=40"), ("two.mp4", "x=280-40*t:y=180")):
+            _ffmpeg("-f", "lavfi", "-i", f"smptebars=size=320x240:rate=10:duration={SECONDS}",
+                    "-f", "lavfi", "-i", f"color=c=white:size=60x60:rate=10:duration={SECONDS}",
+                    "-filter_complex", f"[0][1]overlay={path}", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", folder / name)
+        assert _scan(folder) == []
 
-    assert not calls, "a fully cached second scan must not re-invoke extraction"
-    assert len(second_records) == len(first_records)
-    assert len(second_groups) == len(first_groups) == 1
-    assert _names(second_groups[0].originals + second_groups[0].previews) == \
-           _names(first_groups[0].originals + first_groups[0].previews)
+    def test_a_broken_file_of_the_same_size(self, folder, originals):
+        a = Path(shutil.copy2(originals["a"], folder / "a.mp4"))
+        shutil.copy2(a, folder / "b.mp4")
+        (folder / "broken.mp4").write_bytes(b"\0" * a.stat().st_size)
+        (group,) = _scan(folder)
+        assert sorted(_names(group)) == ["a.mp4", "b.mp4"] and not group.is_ambiguous
 
 
-def test_get_library_or_none_gives_real_caching_across_two_independent_scans(
-        tmp_path, monkeypatch):
-    """The production fix itself (Mantis #2748): main.py's three collect_videos
-    call sites now build their Library instance via
-    library.get_library_or_none() fresh on every scan, rather than never
-    passing one at all.  This drives that exact helper -- not a hand-built
-    Library kept alive across both calls, which the test above already
-    covers -- to prove two SEPARATE, independent scans (as two real
-    invocations of the app would be) still share a cache correctly through
-    disk, matching what a repeat scan in the GUI actually does.
-    """
+# ── doubtful pairs are shown, never confirmed ─────────────────────────────────
+
+class TestDoubtfulPairsNeedADecision:
+    @pytest.mark.parametrize("edit", [
+        "crop=iw*0.8:ih*0.8", "hue=s=0", "eq=brightness=0.08"],
+        ids=["cropped", "black and white", "brighter"])
+    def test_edited_picture(self, folder, originals, edit):
+        """Somebody's edited version is not a spare copy."""
+        shutil.copy2(originals["a"], folder / "original.mp4")
+        _ffmpeg("-i", originals["a"], "-vf", edit, "-c:a", "aac", folder / "edited.mp4")
+        (group,) = _scan(folder)
+        assert group.is_ambiguous and group.ambiguous_reason == vm.REASON_EDITED
+
+    def test_muted_copy(self, folder, originals):
+        shutil.copy2(originals["a"], folder / "original.mp4")
+        _ffmpeg("-i", originals["a"], "-an", "-c:v", "copy", folder / "muted.mp4")
+        (group,) = _scan(folder)
+        assert group.is_ambiguous and group.ambiguous_reason == vm.REASON_MUTED
+        assert group.originals[0].path.name == "original.mp4", "the one with sound is kept"
+
+    def test_copy_with_a_silent_sound_track(self, folder, originals):
+        _ffmpeg("-i", originals["a"], "-af", "volume=0", "-c:v", "libx264", "-crf", "10",
+                folder / "silent.mp4")                  # newer codec run, larger file
+        shutil.copy2(originals["a"], folder / "original.mp4")
+        (group,) = _scan(folder)
+        assert group.is_ambiguous and group.ambiguous_reason == vm.REASON_MUTED
+        assert group.originals[0].path.name == "original.mp4"
+
+    def test_same_soundtrack_but_the_second_half_is_other_footage(self, folder, originals):
+        half = SECONDS / 2
+        _ffmpeg("-i", originals["a"], "-i", originals["b"], "-filter_complex",
+                f"[1:v]setpts=PTS-STARTPTS[o];[0:v][o]overlay=enable='gte(t,{half + 0.6})'",
+                "-map", "0:a", "-c:a", "copy", "-c:v", "libx264", folder / "other_cut.mp4")
+        shutil.copy2(originals["a"], folder / "original.mp4")
+        assert all(g.is_ambiguous for g in _scan(folder))
+
+    @pytest.mark.parametrize("damage", ["cut", "zeros"])
+    @pytest.mark.parametrize("strategy", ["pixels", "oldest"])
+    def test_broken_download_never_replaces_the_whole_file(
+            self, folder, originals, damage, strategy):
+        """It announces the full length and matches as far as it goes."""
+        whole = folder / "whole.mp4"
+        _ffmpeg("-i", originals["a"], "-c", "copy", "-movflags", "+faststart", whole)
+        data = whole.read_bytes()
+        keep = len(data) * 6 // 10
+        part = folder / "part.mp4"
+        part.write_bytes(data[:keep] + (b"\0" * (len(data) - keep) if damage == "zeros" else b""))
+        os.utime(part, (1e9, 1e9))                      # the older one, too
+        for group in _scan(folder, keep_strategy=strategy):
+            assert group.is_ambiguous and group.originals[0].path.name == "whole.mp4"
+
+    def test_motionless_and_silent(self, folder):
+        for name, crf in (("one.mp4", "18"), ("two.mp4", "30")):
+            _make(folder / name, f"smptebars=size=320x240:rate=10:duration={SECONDS}", None,
+                  "-crf", crf)
+        (group,) = _scan(folder)
+        assert group.is_ambiguous and group.ambiguous_reason == vm.REASON_STILL
+
+    def test_muted_copy_is_not_hidden_by_a_confirmed_group(self, folder, originals):
+        """original + identical copy + muted copy: the muted one used to have
+        nobody left to be paired with."""
+        shutil.copy2(originals["a"], folder / "original.mp4")
+        shutil.copy2(originals["a"], folder / "copy.mp4")
+        _ffmpeg("-i", originals["a"], "-an", "-c:v", "copy", folder / "muted.mp4")
+        sure, unsure = sorted(_scan(folder), key=lambda g: g.is_ambiguous)
+        assert sorted(_names(sure)) == ["copy.mp4", "original.mp4"]
+        assert "muted.mp4" in _names(unsure) and unsure.is_ambiguous
+        assert unsure.originals[0].path == sure.originals[0].path, \
+            "the file kept in one group must be the one kept in the other"
+
+    def test_the_better_picture_leads_even_when_the_small_ones_have_copies(self, folder, originals):
+        # Two small cropped copies confirm each other.  The original must not
+        # be offered as the file to throw away.
+        small = ["-vf", "crop=iw*0.92:ih*0.92,scale=160:120", "-c:a", "aac"]
+        _ffmpeg("-i", originals["a"], *small, "-crf", "24", folder / "small1.mp4")
+        _ffmpeg("-i", originals["a"], *small, "-crf", "30", folder / "small2.mp4")
+        shutil.copy2(originals["a"], folder / "phone.mp4")
+        groups = _scan(folder)
+        unsure = [g for g in groups if g.is_ambiguous]
+        assert [g.originals[0].path.name for g in unsure] == ["phone.mp4"]
+        assert len(groups) == 2
+
+    def test_two_unreadable_files_of_equal_size(self, folder):
+        (folder / "a.mp4").write_bytes(b"\1" * 5000)
+        (folder / "b.mp4").write_bytes(b"\2" * 5000)
+        (group,) = _scan(folder)
+        assert group.is_ambiguous and group.ambiguous_reason == vm.REASON_UNREADABLE
+
+    def test_very_short_clips(self, folder):
+        for name, src in (("a.mp4", "testsrc"), ("b.mp4", "smptebars")):
+            _make(folder / name, f"{src}=size=320x240:rate=10:duration=0.3")
+        _same_size(folder / "a.mp4", folder / "b.mp4")
+        assert all(g.is_ambiguous for g in _scan(folder))
+
+
+# ── switches ──────────────────────────────────────────────────────────────────
+
+class TestStrictMode:
+    """"Find converted copies" switched off: the two older conditions decide
+    which files are compared at all."""
+
+    @pytest.fixture
+    def pair(self, folder, originals):
+        shutil.copy2(originals["a"], folder / "clip.mp4")
+        _ffmpeg("-i", originals["a"], "-c", "copy", folder / "clip.mkv")
+        return folder
+
+    def test_size_and_format(self, pair):
+        assert _scan(pair, video_match_content=False) == []
+        _same_size(pair / "clip.mp4", pair / "clip.mkv")
+        assert _scan(pair, video_match_content=False) == []
+
+    def test_size_only(self, pair):
+        _same_size(pair / "clip.mp4", pair / "clip.mkv")
+        (group,) = _scan(pair, video_match_content=False, video_match_format=False)
+        assert not group.is_ambiguous
+
+    def test_format_only(self, folder, originals):
+        shutil.copy2(originals["a"], folder / "a.mp4")
+        _ffmpeg("-i", originals["a"], "-vf", "scale=160:-2", "-c:a", "aac", folder / "small.mp4")
+        _ffmpeg("-i", originals["a"], "-c", "copy", folder / "a.mkv")
+        (group,) = _scan(folder, video_match_content=False, video_match_size=False)
+        assert sorted(_names(group)) == ["a.mp4", "small.mp4"]
+
+
+# ── cache, stop, broken decoding ──────────────────────────────────────────────
+
+def test_second_scan_starts_no_ffmpeg(folder, originals, tmp_path, monkeypatch):
+    """Through get_library_or_none(), as the app does it, with a new library
+    object each time (Mantis #2748)."""
     import library
-
-    lib_dir = tmp_path / "_library"
-    lib_dir.mkdir(parents=True, exist_ok=True)
+    lib_dir = tmp_path / "library"
+    lib_dir.mkdir()
     monkeypatch.setattr(library, "get_library_dir", lambda: lib_dir)
-
-    video_dir = tmp_path / "videos"
-    video_dir.mkdir()
-    orig = _make_clip(video_dir / "orig.mp4", "testsrc", duration=2.0)
-    shutil.copy2(orig, video_dir / "copy.mp4")
-    s = _settings()
-
-    first_lib = library.get_library_or_none()
-    assert first_lib is not None, "a healthy temp library dir must load cleanly"
-    first_records = collect_videos(video_dir, set(), s, library=first_lib)
-    assert len(first_records) == 2
-
-    with pytest.MonkeyPatch.context() as mp:
-        calls = []
-        mp.setattr(scanner, "_extract_video_multi_frame_hashes",
-                  lambda *a, **kw: calls.append(1) or [])
-        mp.setattr(scanner, "_extract_video_thumb",
-                  lambda *a, **kw: calls.append(1) or None)
-
-        second_lib = library.get_library_or_none()
-        assert second_lib is not None
-        second_records = collect_videos(video_dir, set(), s, library=second_lib)
-
-    assert not calls, (
-        "a second, independently-loaded Library instance must still hit the "
-        "cache written by the first -- this is the exact gap #2748 reported: "
-        "production never called get_library_or_none() at all, so every scan "
-        "re-extracted every video regardless of how many times it had "
-        "already been scanned"
-    )
-    assert len(second_records) == 2
+    shutil.copy2(originals["a"], folder / "a.mp4")
+    _ffmpeg("-i", originals["a"], "-vf", "scale=160:-2", "-c:a", "aac", folder / "small.mp4")
+    first = _scan(folder, library.get_library_or_none())
+    monkeypatch.setattr(video_scan, "_run", lambda *a: pytest.fail("ffmpeg was started"))
+    second = _scan(folder, library.get_library_or_none())
+    assert [_names(g) for g in second] == [_names(g) for g in first] and first
 
 
-def test_get_library_or_none_degrades_to_none_without_crashing(monkeypatch):
-    """A library failure must degrade to "no caching", never abort a scan --
-    matching load_scan_cache's identical contract for images."""
+def test_broken_library_means_no_cache_not_a_crash(monkeypatch):
     import library
 
-    def _broken_load(_dir=None):
+    def broken(_dir=None):
         raise OSError("disk not ready")
-
-    monkeypatch.setattr(library.Library, "load", staticmethod(_broken_load))
-
+    monkeypatch.setattr(library.Library, "load", staticmethod(broken))
     assert library.get_library_or_none() is None
 
 
-# ── 9. very short clips ──────────────────────────────────────────────────────
-
-def test_very_short_same_size_clips_do_not_crash(tmp_path):
-    """Sub-0.5s clips get empty frame_hashes (too little material to
-    fingerprint reliably) -- padded to the same size, they must still be
-    handled without crashing, falling to the ambiguous same-size fallback
-    rather than being silently confirmed or raising."""
-    a = _make_clip(tmp_path / "a.mp4", "testsrc", duration=0.3)
-    b = _make_clip(tmp_path / "b.mp4", "smptebars", duration=0.3)
-    target = max(a.stat().st_size, b.stat().st_size)
-    _pad_to_size(a, target)
-    _pad_to_size(b, target)
-
-    records, groups = _scan(tmp_path)
-
-    assert len(records) == 2
-    # Whatever the outcome, it must not crash, and it must not be a
-    # confident match (there is too little material to have confirmed one).
-    if groups:
-        assert groups[0].is_ambiguous is True
+def test_failed_decode_does_not_poison_the_cache(folder, originals, tmp_path, monkeypatch):
+    from library import Library
+    shutil.copy2(originals["a"], folder / "a.mp4")
+    _ffmpeg("-i", originals["a"], "-vf", "scale=160:-2", "-c:a", "aac", folder / "small.mp4")
+    lib = Library(tmp_path / "lib")
+    with monkeypatch.context() as m:
+        m.setattr(video_scan, "read_frame", lambda *a: None)
+        m.setattr(video_scan, "read_sound", lambda *a: False)
+        assert _scan(folder, lib) == []
+    assert len(_scan(folder, lib)) == 1
 
 
-# ── 10. transitivity through byte-identity (a second bug, found reviewing
-# the first fix) ─────────────────────────────────────────────────────────────
-
-class TestByteIdentityTransitivityFix:
-    """A subtler version of TestTransitivityFix's bug, found on a follow-up
-    review of the fix itself rather than the original report.
-
-    A and C are byte-identical copies of the same clip (so they union via
-    exact digest, independent of any perceptual extraction).  C's OWN
-    duration/frame-hash extraction is then made to fail (simulating a file
-    whose digest is fine but whose ffmpeg decode has some independent
-    problem).  D is unrelated content padded to the same size, with its own
-    extraction also failed.  Before this fix, the "both extraction failed"
-    fallback did not know C was already resolved via byte-identity, so it
-    unioned C with D anyway -- pulling an unrelated file into an otherwise
-    CERTAIN group and demoting that group from confirmed to merely
-    ambiguous in the process.
-    """
-
-    def test_byte_identical_member_does_not_bridge_an_unrelated_file(self, tmp_path):
-        a = _make_clip(tmp_path / "A.mp4", "testsrc", duration=2.0)
-        size = a.stat().st_size
-        shutil.copy2(a, tmp_path / "C.mp4")
-        (tmp_path / "D_unrelated.mp4").write_bytes(b"\x00" * size)
-
-        s = _settings()
-        records = collect_videos(tmp_path, set(), s)
-        by_name = {r.path.name: r for r in records}
-        # C is byte-identical to A, but simulate its OWN perceptual
-        # extraction having failed independently of that fact.
-        by_name["C.mp4"]._video_duration = None
-        by_name["C.mp4"]._video_frame_hashes = []
-
-        groups = find_video_duplicates(list(by_name.values()), s)
-
-        assert len(groups) == 1
-        assert _names(groups[0].originals + groups[0].previews) == {"A.mp4", "C.mp4"}
-        assert groups[0].is_ambiguous is False, (
-            "a byte-identical pair must stay confirmed even when one side's "
-            "own perceptual extraction failed, and must not be diluted into "
-            "an ambiguous group by an unrelated third file"
-        )
+@pytest.mark.parametrize("tail, expected", [
+    (b"", False), (b"\0" * 500, False), (b"\xff\xff\xff\xffsefd" + b"x" * 50, False)],
+    ids=["plain", "padding", "notes of the phone"])
+def test_whole_files_are_not_called_cut_off(tmp_path, originals, tail, expected):
+    p = tmp_path / "a.mp4"
+    p.write_bytes(originals["a"].read_bytes() + tail)
+    assert video_scan.looks_cut_off(p) == expected
 
 
-# ── 11. two independent buckets processed in the same call ─────────────────
+def test_stop_is_noticed_between_pairs(monkeypatch):
+    """Hundreds of clips of one length: comparing took minutes without a look
+    at the Stop button."""
+    rng = np.random.default_rng(1)
+    z = imagehash.ImageHash(np.zeros((8, 8), bool))
+    records = [ImageRecord(
+        path=Path(f"X:/none/{i}.mp4"), width=320, height=240, file_size=1000 + i, phash=z,
+        dhash=z, mtime=0.0, brightness=0.0, histogram=[], is_video=True, duration=60.0,
+        video=vm.VideoInfo(duration=60.0, has_audio=True, audio_done=True,
+                           audio=rng.integers(40, 120, (1199, 4), dtype=np.uint8)))
+        for i in range(120)]
+    calls, stop, real = [], [False], vm.audio_similarity
 
-def test_two_independent_confirmed_pairs_do_not_cross_contaminate(tmp_path):
-    """Two separate (extension, size) buckets, each holding a genuine
-    confirmed pair, processed in one find_video_duplicates call: group_ids
-    must be distinct and members must not leak across buckets."""
-    small_orig = _make_clip(tmp_path / "small_a.mp4", "testsrc", duration=1.0)
-    shutil.copy2(small_orig, tmp_path / "small_b.mp4")
-    big_orig = _make_clip(tmp_path / "big_a.mp4", "testsrc", duration=3.0)
-    shutil.copy2(big_orig, tmp_path / "big_b.mp4")
-    assert small_orig.stat().st_size != big_orig.stat().st_size, (
-        "the two pairs must land in different size buckets for this test "
-        "to be meaningful"
-    )
-
-    records, groups = _scan(tmp_path)
-
-    assert len(records) == 4
-    assert len(groups) == 2
-    assert len({g.group_id for g in groups}) == 2, "group_ids must not collide"
-    member_sets = [_names(g.originals + g.previews) for g in groups]
-    assert {"small_a.mp4", "small_b.mp4"} in member_sets
-    assert {"big_a.mp4", "big_b.mp4"} in member_sets
-    assert all(not g.is_ambiguous for g in groups)
+    def counted(*a):
+        calls.append(1)
+        stop[0] = len(calls) == 5
+        return real(*a)
+    monkeypatch.setattr(vm, "audio_similarity", counted)
+    assert find_video_duplicates(records, _settings(), stop_flag=stop) == []
+    assert len(calls) == 5
 
 
-# ── 12. the cosmetic thumbnail still works end to end ───────────────────────
+def test_stop_while_comparing(folder, originals):
+    shutil.copy2(originals["a"], folder / "a.mp4")
+    _ffmpeg("-i", originals["a"], "-vf", "scale=160:-2", "-c:a", "aac", folder / "small.mp4")
+    s, stop, seen = _settings(), [False], []
+    records = collect_videos(folder, set(), s)
 
-def test_video_use_thumb_produces_a_real_nonzero_hash(tmp_path):
-    """video_use_thumb is purely cosmetic now (see find_video_duplicates'
-    docstring) -- confirm it still actually works against a real decoded
-    frame, not just that it doesn't crash."""
-    _make_clip(tmp_path / "clip.mp4", "testsrc", duration=2.0)
-
-    records = collect_videos(tmp_path, set(), _settings(video_use_thumb=True))
-
-    assert len(records) == 1
-    zero = "0" * 16
-    assert str(records[0].phash) != zero, (
-        "a successful real ffmpeg decode must produce a non-zero cosmetic "
-        "thumbnail hash"
-    )
+    def progress(msg, *_):
+        seen.append(msg)
+        if "Comparing pictures" in msg:
+            stop[0] = True
+    assert find_video_duplicates(records, s, progress_cb=progress, stop_flag=stop) == []
+    assert not any("Checking likely copies" in m for m in seen)
 
 
-def test_video_use_thumb_off_skips_the_cosmetic_extraction(tmp_path):
-    _make_clip(tmp_path / "clip.mp4", "testsrc", duration=2.0)
+# ── thumbnails ────────────────────────────────────────────────────────────────
 
-    records = collect_videos(tmp_path, set(), _settings(video_use_thumb=False))
-
-    assert len(records) == 1
-    assert str(records[0].phash) == "0" * 16
+@pytest.mark.parametrize("seconds", [0.4, 3])
+def test_thumbnail(folder, seconds):
+    clip = _make(folder / "c.mp4", f"testsrc=size=640x480:rate=10:duration={seconds}")
+    img = video_scan.video_thumbnail(clip, 200)
+    assert img is not None and img.mode == "RGB" and img.size == (200, 150)

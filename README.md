@@ -155,8 +155,15 @@ If you get a `ModuleNotFoundError`, reinstall requirements:
 pip install --upgrade -r requirements.txt
 ```
 
-> **RAW files:** rawpy supports `.CR2`, `.NEF`, `.ARW`, `.DNG`, and 200+ other
-> RAW formats. Enable it in the **Settings → RAW Files** section after launch.
+> **RAW files:** 34 RAW file types are scanned through rawpy, among them `.CR2`,
+> `.CR3`, `.NEF`, `.ARW`, `.DNG`, `.RAF`, `.RW2` and `.ORF`. This is on by default
+> ("Scan RAW photos").
+>
+> **HEIC / HEIF:** read through Windows' own codec (the free "HEIF Image
+> Extensions" and "HEVC Video Extensions" from the Microsoft Store).
+>
+> **Videos:** compared by picture and sound with the bundled ffmpeg, so
+> converted, compressed and resized copies are found too.
 
 ---
 

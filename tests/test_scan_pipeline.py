@@ -169,10 +169,11 @@ class TestTrustAndResume:
 # ── compare-scan reclassification (the data-safety boundary) ──────────────────
 
 class _Rec:
-    """Minimal stand-in for an ImageRecord: only .path is consulted."""
+    """Minimal stand-in for an ImageRecord: path and size are consulted."""
 
-    def __init__(self, path):
+    def __init__(self, path, width=100, height=100):
         self.path = Path(path)
+        self.width, self.height = width, height
 
     def __repr__(self):
         return f"<{self.path.name}>"
@@ -182,6 +183,7 @@ class _Grp:
     def __init__(self, originals, previews):
         self.originals = list(originals)
         self.previews = list(previews)
+        self.is_ambiguous, self.ambiguous_reason = False, ""
 
 
 def _folders(tmp_path):
@@ -425,3 +427,129 @@ class TestComputeSoloOriginals:
     def test_empty_records(self):
         from scan_pipeline import compute_solo_originals
         assert compute_solo_originals([], []) == []
+
+
+class TestReclassifyKeepsWhatIsUnique:
+    """Check files that Main has no equivalent of are not offered for trash."""
+
+    @staticmethod
+    def _run(tmp_path, main_names, check_names, keep_all=False, sizes=None):
+        from scan_pipeline import reclassify_compare_groups
+        main, check = _folders(tmp_path)
+        sizes = sizes or {}
+        rec = lambda folder, n: _Rec(folder / n, *sizes.get(n, (100, 100)))
+        g = _Grp([rec(main, n) for n in main_names], [rec(check, n) for n in check_names])
+        cross, _ = reclassify_compare_groups([g], main, check, keep_all)
+        return cross
+
+    @pytest.mark.parametrize("keep_all", [True, False])
+    def test_raw_in_check_is_a_master_when_main_has_only_the_jpeg(self, tmp_path, keep_all):
+        assert self._run(tmp_path, ["a.jpg"], ["a.nef"], keep_all) == []
+
+    def test_only_the_jpeg_of_a_raw_pair_is_offered(self, tmp_path):
+        [g] = self._run(tmp_path, ["a.jpg"], ["b.nef", "b.jpg"])
+        assert [r.path.name for r in g.previews] == ["b.jpg"]
+        assert [r.path.name for r in g.originals] == ["a.jpg", "b.nef"]
+
+    def test_raw_is_offered_when_main_has_one(self, tmp_path):
+        [g] = self._run(tmp_path, ["a.nef"], ["b.nef"])
+        assert [r.path.name for r in g.previews] == ["b.nef"]
+
+    @pytest.mark.parametrize("keep_all, offered", [(True, 0), (False, 1)])
+    def test_jpeg_against_a_raw_in_main(self, tmp_path, keep_all, offered):
+        cross = self._run(tmp_path, ["a.nef"], ["a.jpg"], keep_all)
+        assert sum(len(g.previews) for g in cross) == offered
+
+    def test_another_raw_format_is_not_offered(self, tmp_path):
+        """Main has the CR2, Check the DNG made from it."""
+        assert self._run(tmp_path, ["a.cr2"], ["a.dng"]) == []
+
+    def test_better_copy_in_check_needs_a_decision(self, tmp_path):
+        [g] = self._run(tmp_path, ["a.jpg"], ["b.jpg"], sizes={"b.jpg": (200, 200)})
+        assert g.is_ambiguous and "higher resolution" in g.ambiguous_reason
+
+    def test_equal_copy_stays_confirmed(self, tmp_path):
+        [g] = self._run(tmp_path, ["a.jpg"], ["b.jpg"], sizes={"b.jpg": (104, 100)})
+        assert not g.is_ambiguous
+
+
+class TestFindVideoGroups:
+    """A failed video comparison must be visible, never look like "no duplicates"."""
+
+    @pytest.fixture
+    def fake(self, monkeypatch):
+        import video_scan
+
+        class _Fake:
+            unreadable: list = []
+            compared: list = []
+
+            def collect(self, folder, skip, settings, failed_paths_out=None, **_):
+                failed_paths_out.extend(p for p in self.unreadable if p.parent == folder)
+                return [_Rec(p) for p in sorted(folder.glob("*.mp4"))]
+
+            def compare(self, records, settings, **_):
+                self.compared = [r.path.name for r in records]
+                return ["group"]
+        fake = _Fake()
+        monkeypatch.setattr(video_scan, "collect_videos", fake.collect)
+        monkeypatch.setattr(video_scan, "find_video_duplicates", fake.compare)
+        monkeypatch.setattr(video_scan, "ffmpeg_works", lambda: True)
+        return fake
+
+    @staticmethod
+    def _clips(folder, *names):
+        folder.mkdir(exist_ok=True)
+        for n in names:
+            (folder / n).write_bytes(b"x")
+        return folder
+
+    def test_all_folders_are_compared_together(self, tmp_path, fake):
+        from scan_pipeline import find_video_groups
+        a = self._clips(tmp_path / "a", "1.mp4")
+        b = self._clips(tmp_path / "b", "2.mp4", "3.mp4")
+        got = find_video_groups([a, b], set(), _settings())
+        assert (got.groups, [len(r) for r in got.records], got.note) == (["group"], [1, 2], "")
+        assert fake.compared == ["1.mp4", "2.mp4", "3.mp4"]
+
+    def test_a_file_listed_twice_is_not_its_own_duplicate(self, tmp_path, fake):
+        from scan_pipeline import find_video_groups
+        a = self._clips(tmp_path / "a", "1.mp4")
+        find_video_groups([a, a], set(), _settings())
+        assert fake.compared == ["1.mp4"]
+
+    def test_unreadable_videos_are_reported(self, tmp_path, fake):
+        from scan_pipeline import find_video_groups
+        a = self._clips(tmp_path / "a", "1.mp4", "2.mp4")
+        fake.unreadable = [a / "1.mp4"]
+        assert find_video_groups([a], set(), _settings()).note.startswith(
+            "1 video could not be read")
+
+    def test_missing_ffmpeg_is_reported(self, tmp_path, fake, monkeypatch):
+        import video_scan
+        from scan_pipeline import find_video_groups
+        monkeypatch.setattr(video_scan, "ffmpeg_works", lambda: False)
+        a = self._clips(tmp_path / "a", "1.mp4")
+        fake.unreadable = [a / "1.mp4"]
+        assert "ffmpeg" in find_video_groups([a], set(), _settings()).note
+
+    def test_a_crash_does_not_lose_the_photo_result(self, tmp_path, fake, monkeypatch):
+        import video_scan
+        from scan_pipeline import find_video_groups
+
+        def _boom(*_a, **_k):
+            raise RuntimeError("disk gone")
+        monkeypatch.setattr(video_scan, "find_video_duplicates", _boom)
+        got = find_video_groups([self._clips(tmp_path / "a", "1.mp4")], set(), _settings())
+        assert got.groups == [] and "disk gone" in got.note
+
+    def test_pause_ends_the_step_like_stop(self, tmp_path, fake):
+        from scan_pipeline import find_video_groups
+        a = self._clips(tmp_path / "a", "1.mp4")
+        assert find_video_groups([a], set(), _settings(), stop_flag=[False],
+                                 pause_flag=[True]).groups == []
+
+    def test_stop(self, tmp_path, fake):
+        from scan_pipeline import find_video_groups
+        a = self._clips(tmp_path / "a", "1.mp4")
+        assert find_video_groups([a], set(), _settings(), stop_flag=[True]).groups == []

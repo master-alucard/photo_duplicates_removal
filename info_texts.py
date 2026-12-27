@@ -129,21 +129,21 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Recommended: 40-80."
     ),
     "use_rawpy": (
-        "RAW File Support (rawpy)",
-        "Enable full perceptual hashing for RAW camera files using the rawpy library.\n\n"
-        "Supported formats: CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF, SRW, X3F, 3FR\n\n"
-        "When DISABLED (default): RAW files are paired with their JPEG/TIFF companions "
-        "by matching filename stems (e.g., IMG_1234.CR2 + IMG_1234.jpg).\n\n"
-        "When ENABLED: rawpy decodes the RAW file and computes an actual perceptual hash, "
-        "allowing cross-format duplicate detection even when RAW and JPEG filenames differ. "
-        "The scanner automatically relaxes its similarity thresholds for RAW vs JPEG pairs "
-        "because rawpy demosaicing produces slightly different colour rendering than the "
-        "camera's own JPEG engine.\n\n"
-        "Cross-format behaviour:\n"
-        "  • Keep All Formats ON  → RAW + JPEG both appear as originals side by side.\n"
-        "  • Keep All Formats OFF → RAW is kept as the original; JPEG is trashed.\n\n"
-        "Note: rawpy must be installed separately. Adds ~30% processing time.\n\n"
-        "Recommended: ON when your library has RAW + JPEG pairs from the same shots."
+        "RAW Photos",
+        "Reads RAW camera files and compares them like any other photo.\n\n"
+        "Formats: CR2, CR3, CRW, NEF, NRW, ARW, SR2, SRF, DNG, RAF, ORF, RW2, "
+        "PEF, SRW, X3F, 3FR, IIQ, ERF, MRW, KDC, DCR, MEF, MOS, GPR and more.\n\n"
+        "ON (default): RAW files are compared with each other and with your JPEG, "
+        "HEIC and TIFF photos by what they show, even when the file names differ.  "
+        "The picture the camera stored inside the RAW file is used when there is "
+        "one, which is fast and matches the camera's own JPEG.\n\n"
+        "OFF: a RAW file is only paired with a photo of the same name "
+        "(IMG_1234.CR2 + IMG_1234.jpg).  All other RAW files are left alone.\n\n"
+        "What happens with a RAW + JPEG pair:\n"
+        "  \u2022 Keep All Formats ON: both are kept.\n"
+        "  \u2022 Keep All Formats OFF: the RAW is kept, the JPEG is a duplicate.\n\n"
+        "RAW support (rawpy) is built into the installed app.\n\n"
+        "Recommended: ON."
     ),
     "keep_strategy": (
         "Keep Strategy",
@@ -167,6 +167,9 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Smaller versions in alternative formats are still treated as previews "
         "and moved to trash regardless of this setting.\n\n"
         "Useful when you intentionally keep a PNG for editing and a JPEG for sharing.\n\n"
+        "A RAW file and its JPEG are recognised as the same photo, but with this "
+        "option ON both stay and no group is shown for them; the result says how "
+        "many there were.  Turn it OFF to see them as duplicates (the RAW is kept).\n\n"
         "Recommended: ON (default)."
     ),
     "exact_duplicate_prepass": (
@@ -460,51 +463,52 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
     ),
     "include_videos": (
         "Find Video Duplicates",
-        "When enabled, the scan also looks for duplicate video files in the "
-        "source folder.\n\n"
-        "Videos are grouped by exact file size (and, by default, matching "
-        "format) first, then confirmed as duplicates either by exact byte "
-        "content or by comparing several frames spread across each video "
-        "alongside its duration.  Turning off \"Match Exact File Size\" "
-        "below lifts the size requirement, so same-format videos of "
-        "different sizes can also be confirmed by content alone.\n\n"
+        "When enabled, the scan also looks for duplicate videos in the source "
+        "folder.\n\n"
+        "Identical files are always found.  How other videos are compared "
+        "depends on the options below.\n\n"
         "Supported formats: MP4, MOV, AVI, MKV, WMV, M4V, WebM, FLV, 3GP, "
         "TS/MTS/M2TS, MPG/MPEG, and more.\n\n"
-        "Tip: frame comparison requires the bundled ffmpeg (or OpenCV if "
-        "installed).  Without either, files can still be confirmed when "
-        "byte-identical, but a same-size, non-identical pair is flagged for "
-        "manual review instead of being confirmed automatically."
+        "The first scan of a folder reads the videos once.  On an SSD that takes "
+        "up to about half a second per clip, on a hard disk longer.  The results "
+        "are remembered, so the next scans are much faster."
+    ),
+    "video_match_content": (
+        "Compare Picture and Sound",
+        "Compares what the videos show and how they sound.  This finds copies "
+        "that were converted to another format, compressed (WhatsApp, Telegram), "
+        "or made smaller, even though their size and file type differ.\n\n"
+        "ON (default): every pair of videos of similar length is compared.\n\n"
+        "OFF: only videos that share the format and / or the exact file size are "
+        "compared, as chosen below.\n\n"
+        "Some pairs are never marked as duplicates on their own.  They are shown "
+        "for you to decide:\n"
+        "  \u2022 one copy has no sound,\n"
+        "  \u2022 one copy was cropped or has different colours,\n"
+        "  \u2022 the picture hardly moves, or is too dark to compare.\n\n"
+        "Videos of clearly different length (a trimmed clip) or with a different "
+        "soundtrack count as different videos."
     ),
     "video_match_format": (
-        "Match Same Video Format",
-        "Two videos must share the same file extension (e.g. both .mp4) to be "
-        "flagged as duplicates.\n\n"
-        "Disabling this allows cross-format matches (e.g. an .mp4 and an .mov of "
-        "the same byte length) but is rarely useful in personal libraries — videos "
-        "in different containers almost always differ in encoded byte count.\n\n"
-        "Default: ON.  At least one of \"Match format\" or \"Match file size\" must "
-        "be enabled."
+        "Same Video Format",
+        "Only compares videos that have the same file extension (for example, both "
+        ".mp4).\n\n"
+        "Used only when \"Compare picture and sound\" is OFF.  At least one of "
+        "\"Same format\" and \"Same file size\" is on in that case."
     ),
     "video_match_size": (
-        "Match Exact File Size",
-        "Two videos must have an identical byte count to be flagged as duplicates.\n\n"
-        "This is the strongest signal of duplication for video files in a personal "
-        "library — re-encoding a video almost always changes its size, so two clips "
-        "with the same byte count are nearly always the same file.\n\n"
-        "Default: ON.  At least one of \"Match format\" or \"Match file size\" must "
-        "be enabled."
+        "Same File Size",
+        "Only compares videos that have exactly the same size in bytes.  This is "
+        "fast, but converted or compressed copies are missed, because their size "
+        "is always different.\n\n"
+        "Used only when \"Compare picture and sound\" is OFF.  At least one of "
+        "\"Same format\" and \"Same file size\" is on in that case."
     ),
     "video_use_thumb": (
         "Show Video Thumbnails",
-        "Generates the preview image shown for each video in the review "
-        "screen.\n\n"
-        "This is cosmetic only -- it does not affect which videos are flagged "
-        "as duplicates.  Duplicate confirmation always compares several "
-        "frames spread across each video's duration (plus its exact byte "
-        "content), independent of this setting.\n\n"
-        "Disable this only to skip the extra frame grab if thumbnails are "
-        "slow to generate on your machine; detection results are unchanged "
-        "either way."
+        "Shows a picture from each video in the review screen.\n\n"
+        "This does not change which videos are found.  Turn it off to skip "
+        "creating the pictures if that is slow on your computer."
     ),
     "merge_keep_subfolder": (
         "Keep Subfolder Structure (Merge tab)",

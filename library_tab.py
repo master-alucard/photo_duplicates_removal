@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Optional
 if TYPE_CHECKING:
     from main import App   # type-check only — avoids circular import at runtime
 
+import ui_icons
 from library import (
     Library,
     FolderEntry,
@@ -147,6 +148,7 @@ def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw) -> tk.B
 
     btn.bind("<Enter>", _enter)
     btn.bind("<Leave>", _leave)
+    ui_icons.decorate(btn, font_size)
     return btn
 
 
@@ -491,7 +493,7 @@ class _LibraryTabController:
         self._tree.column("updated", width=150, minwidth=120, stretch=False)
 
         # Row tags for status colours
-        self._tree.tag_configure("ok",      foreground=_SUCCESS)
+        self._tree.tag_configure("ok",      foreground=_TEXT1)
         self._tree.tag_configure("moved",   foreground=_WARNING)
         self._tree.tag_configure("missing", foreground=_ERROR)
         self._tree.tag_configure("unknown", foreground=_TEXT3)
@@ -736,15 +738,17 @@ class _LibraryTabController:
 
         Returns (total_images, new_images, time_str).
         """
-        from scanner import IMAGE_EXTENSIONS
+        from scanner import IMAGE_EXTENSIONS, RAW_EXTENSIONS
+        wanted = IMAGE_EXTENSIONS | (
+            RAW_EXTENSIONS if getattr(self._app.settings, "use_rawpy", False) else set())
         recursive = getattr(self._app.settings, "recursive", True)
         try:
             if recursive:
                 all_files = [p for p in folder.rglob("*")
-                             if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
+                             if p.is_file() and p.suffix.lower() in wanted]
             else:
                 all_files = [p for p in folder.iterdir()
-                             if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
+                             if p.is_file() and p.suffix.lower() in wanted]
         except (PermissionError, OSError):
             all_files = []
 
