@@ -57,6 +57,8 @@ and sound".
 - Merging no longer skips a file that is only similar to one already there.
 
 ### Fixed
+- The installed app now remembers your settings and the scan history. It tried to
+  save them in the program folder, where Windows does not let it write.
 - Portrait photos were shown lying on their side in the review.
 - Groups that need a decision are no longer counted as duplicates or as space
   to free.

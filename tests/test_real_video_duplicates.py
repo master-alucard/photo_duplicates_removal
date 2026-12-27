@@ -308,6 +308,18 @@ class TestDoubtfulPairsNeedADecision:
         assert unsure.originals[0].path == sure.originals[0].path, \
             "the file kept in one group must be the one kept in the other"
 
+    def test_the_better_picture_leads_even_when_the_small_ones_have_copies(self, folder, originals):
+        # Two small cropped copies confirm each other.  The original must not
+        # be offered as the file to throw away.
+        small = ["-vf", "crop=iw*0.92:ih*0.92,scale=160:120", "-c:a", "aac"]
+        _ffmpeg("-i", originals["a"], *small, "-crf", "24", folder / "small1.mp4")
+        _ffmpeg("-i", originals["a"], *small, "-crf", "30", folder / "small2.mp4")
+        shutil.copy2(originals["a"], folder / "phone.mp4")
+        groups = _scan(folder)
+        unsure = [g for g in groups if g.is_ambiguous]
+        assert [g.originals[0].path.name for g in unsure] == ["phone.mp4"]
+        assert len(groups) == 2
+
     def test_two_unreadable_files_of_equal_size(self, folder):
         (folder / "a.mp4").write_bytes(b"\1" * 5000)
         (folder / "b.mp4").write_bytes(b"\2" * 5000)

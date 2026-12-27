@@ -687,8 +687,15 @@ def find_video_duplicates(
                             settings)
             rest = _ranked([ranked[u][0] for u in unit_indices if len(ranked[u]) == 1],
                            settings)
-            # Except a damaged or silent one: never suggest keeping that.
-            files = first + rest
+            # Except when a file without confirmed copies has the better
+            # picture: the phone's own 4K clip is never "the copy" of what a
+            # messenger made of it.
+            if (first and rest and getattr(settings, "keep_strategy", "pixels") != "oldest"
+                    and rest[0].width * rest[0].height > first[0].width * first[0].height):
+                files = _ranked(first + rest, settings)
+            else:
+                files = first + rest
+            # Nor is keeping a damaged or silent one ever suggested.
             sound = any(r.video.usable_audio for r in files)
             files.sort(key=lambda r: (_suspect(r), sound and not r.video.usable_audio))
             review.append((files, reason))

@@ -54,7 +54,7 @@ try:
 except ImportError:
     _RAWPY_AVAILABLE = False
 
-from config import Settings, DEFAULTS, load_settings, save_settings
+from config import Settings, DEFAULTS, load_settings, save_settings, user_data_path
 from info_texts import INFO_TEXTS
 import theme as _theme_mod
 import ui_icons
@@ -79,8 +79,8 @@ import error_handler
 
 # ── constants ────────────────────────────────────────────────────────────────
 
-SETTINGS_PATH = Path(__file__).parent / "settings.json"
-HISTORY_PATH  = Path(__file__).parent / "scan_history.json"
+SETTINGS_PATH = user_data_path("settings.json")
+HISTORY_PATH  = user_data_path("scan_history.json")
 PHASE_NAMES   = ["Discovery", "Hashing", "Comparing", "Metadata", "Moving", "Report"]
 _CUSTOM_PHASES = ["Main folder", "Check folder", "Comparing", "Report"]
 

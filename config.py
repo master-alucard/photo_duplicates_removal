@@ -4,6 +4,9 @@ config.py — Settings dataclass with JSON persistence.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -17,6 +20,7 @@ from pathlib import Path
 #         cross_format_threshold_factor had no stable default (was tuned by calib runs)
 #   1  — raw_use_embedded_thumb default changed to True (commit 925431d);
 #         cross_format_threshold_factor locked to 6.0 (commit 3233345/5f63627)
+#   2  — use_rawpy (RAW comparison) is on by default
 _SETTINGS_VERSION = 2
 
 
@@ -230,8 +234,31 @@ def _migrate(s: Settings, raw_data: dict) -> None:
         s.settings_version = _SETTINGS_VERSION
 
 
+def user_data_path(name: str) -> Path:
+    """Where *name* (settings, scan history) is stored.
+
+    From source: next to the code.  The installed app sits in Program Files,
+    where a normal user may not write; there everything goes to
+    %APPDATA%\\ImageDeduper, the folder the uninstaller asks about.  Older
+    versions wrote next to the program, so such a file is copied over once.
+    """
+    beside_code = Path(__file__).parent / name
+    if not getattr(sys, "frozen", False):
+        return beside_code
+    base = os.environ.get("APPDATA")
+    folder = (Path(base) if base else Path.home() / "AppData" / "Roaming") / "ImageDeduper"
+    target = folder / name
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        if not target.exists() and beside_code.is_file():
+            shutil.copyfile(beside_code, target)
+    except OSError:
+        pass
+    return target
+
+
 def save_settings(settings: Settings, path: Path) -> None:
-    """Serialize settings to a JSON file next to main.py."""
+    """Serialize settings to a JSON file (see user_data_path)."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(

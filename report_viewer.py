@@ -1224,7 +1224,9 @@ class ReportViewer(tk.Frame):
             key = (idx, "orig", img_idx)
             v = self._image_vars[key]  # pre-created by _init_vars
             tile = self._build_image_tile(orig_grid, rec, v, img_idx % 3, img_idx // 3,
-                                          bg=_M_SUCCESS_TINT, show_checkbox=False, group_idx=idx)
+                                          bg=_M_SUCCESS_TINT, show_checkbox=False, group_idx=idx,
+                                   # kept here, but moved through another group
+                                   trashed=rec.path in self._trashed_paths)
 
         _tkframe(body, bg=_M_DIVIDER, width=1).grid(row=0, column=1, sticky="ns")
 
@@ -2933,9 +2935,8 @@ class ReportViewer(tk.Frame):
                     if self._settings:
                         self._settings.threshold = suggested
                         try:
-                            from pathlib import Path as _P
-                            from config import save_settings
-                            save_settings(self._settings, _P(__file__).parent / "settings.json")
+                            from config import save_settings, user_data_path
+                            save_settings(self._settings, user_data_path("settings.json"))
                         except Exception:
                             pass
                     self._fp_calib_groups.clear()
@@ -3728,10 +3729,8 @@ class ReportViewer(tk.Frame):
         if self._settings and hasattr(self._settings, "report_page_size"):
             self._settings.report_page_size = new_size
             try:
-                from pathlib import Path as _P
-                from config import save_settings
-                _sp = _P(__file__).parent / "settings.json"
-                save_settings(self._settings, _sp)
+                from config import save_settings, user_data_path
+                save_settings(self._settings, user_data_path("settings.json"))
             except Exception:
                 pass
 
