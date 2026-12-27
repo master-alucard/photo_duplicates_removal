@@ -315,7 +315,7 @@ class TestVideoFrameCacheLRU(unittest.TestCase):
         viewer, _ = _make_viewer(self.root, out_folder=r"C:\out")
         try:
             with patch.object(report_viewer, "_VIDEO_FRAME_CACHE_MAX", 2), \
-                 patch("scanner._extract_video_thumb", return_value=None):
+                 patch("video_scan.video_thumbnail", return_value=None):
                 label = tk.Label(self.root)
                 for i in range(4):
                     path = Path(f"/fake/thumbload_{i}.mp4")

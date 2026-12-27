@@ -17,7 +17,7 @@ from pathlib import Path
 #         cross_format_threshold_factor had no stable default (was tuned by calib runs)
 #   1  — raw_use_embedded_thumb default changed to True (commit 925431d);
 #         cross_format_threshold_factor locked to 6.0 (commit 3233345/5f63627)
-_SETTINGS_VERSION = 1
+_SETTINGS_VERSION = 2
 
 
 @dataclass
@@ -40,7 +40,7 @@ class Settings:
     use_histogram: bool = True
     hist_min_similarity: float = 0.70
     brightness_max_diff: float = 60.0
-    use_rawpy: bool = False
+    use_rawpy: bool = True                 # compare RAW photos too (off = RAW files are ignored)
     keep_strategy: str = "pixels"          # "pixels" or "oldest"
     keep_all_formats: bool = True
     prefer_rich_metadata: bool = True
@@ -95,17 +95,15 @@ class Settings:
     custom_check_folder: str = ""           # Custom Scan: folder to search for duplicates
     custom_out_folder: str = ""             # Custom Scan: output/trash folder
     # ── Video duplicate detection ──────────────────────────────────────────────
-    # Default ON so videos are no longer silently skipped (issue #300).  Out-of-the-box
-    # behaviour: bucket video files by (extension, file size), then confirm each
-    # same-size pair via exact byte content or a multi-frame content check --
-    # sufficient to detect the common case of the same clip copied twice in a
-    # personal library, without the false-positive risk of matching across
-    # different sizes/formats purely on visual similarity (see
-    # scanner.find_video_duplicates's docstring for why that path was removed).
+    # Default ON so videos are no longer silently skipped (issue #300).
+    # Identical files are always found.  With video_match_content on, converted,
+    # compressed and resized copies are found too, by comparing sound and
+    # picture (rules and measurements: video_match.py).
     include_videos: bool = True             # Also scan for video duplicates
-    video_use_thumb: bool = True            # Cosmetic-only: generate a review-screen thumbnail
-    # Compare Conditions for videos (issue #300).  At least one of these must be ON
-    # for video grouping to produce any results.  Both default ON.
+    video_use_thumb: bool = True            # Show a picture of each video in the review screen
+    video_match_content: bool = True        # Compare sound + picture: finds converted / resized copies
+    # Conditions used when video_match_content is OFF (issue #300).  At least one
+    # must be on then, or nothing would be compared.
     video_match_format: bool = True         # Two videos must share the same file extension
     video_match_size: bool = True           # Two videos must have an identical byte count
     # ── Merge tab ─────────────────────────────────────────────────────────────
@@ -217,7 +215,18 @@ def _migrate(s: Settings, raw_data: dict) -> None:
         # pairs where rawpy postprocess gives up to 6-bit pHash drift.
         if s.cross_format_threshold_factor < 4.0:
             s.cross_format_threshold_factor = defaults.cross_format_threshold_factor  # 6.0
-        # Stamp the migrated version so the next save writes v1
+
+    if file_version < 2:
+        # v1 -> v2: RAW comparison is on by default now.  It used to be an
+        # Advanced-only switch that was off, so RAW files were skipped without
+        # a word.  Files saved by older versions hold that old default.
+        # Turned on only where it cannot put a camera JPEG in the trash: with
+        # "keep all formats" off, a RAW + JPEG pair keeps just the RAW, and
+        # that has to stay the user's own decision.
+        if not s.use_rawpy and s.keep_all_formats:
+            s.use_rawpy = True
+
+    if file_version < _SETTINGS_VERSION:
         s.settings_version = _SETTINGS_VERSION
 
 

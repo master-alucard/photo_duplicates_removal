@@ -113,7 +113,9 @@ class TestConfig(unittest.TestCase):
                 s.raw_use_embedded_thumb,
                 "load_settings must migrate v0 raw_use_embedded_thumb=False to True"
             )
-            self.assertEqual(s.settings_version, 1, "migrated file must be stamped v1")
+            from config import _SETTINGS_VERSION
+            self.assertEqual(s.settings_version, _SETTINGS_VERSION,
+                             "migrated file must be stamped with the current version")
         finally:
             tmp.unlink(missing_ok=True)
 

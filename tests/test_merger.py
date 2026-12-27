@@ -1223,3 +1223,23 @@ class TestExecutorLibraryIntegration:
 if __name__ == "__main__":
     import pytest as _pytest
     _pytest.main([__file__, "-v"])
+
+
+def test_groups_that_need_a_decision_are_merged_like_unique_files(tmp_path):
+    """Two files that only *may* be copies: neither may be left behind or
+    trashed by a merge."""
+    from types import SimpleNamespace as NS
+    from merger import build_merge_plan
+    main, src = tmp_path / "main", tmp_path / "src"
+    main.mkdir()
+    src.mkdir()
+    recs = [NS(path=src / n, file_size=10, width=10, height=10, mtime=1.0)
+            for n in ("a.mp4", "a_cropped.mp4")]
+    group = NS(originals=recs[:1], previews=recs[1:], is_ambiguous=True, group_id="v1")
+    for mode in ("destructive", "nondestructive"):
+        plan = build_merge_plan(
+            records=recs, groups=[group], main_folder=main, source_folders=[src],
+            mode=mode, keep_subfolder=False, keep_strategy="pixels")
+        assert [(op.src.name, op.role) for op in plan.ops] == [
+            ("a.mp4", "unique"), ("a_cropped.mp4", "unique")]
+        assert not any(plan.source_trash.values())

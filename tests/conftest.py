@@ -57,6 +57,15 @@ def _publish_master_root(root: tk.Tk) -> None:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _own_settings_file(tmp_path_factory):
+    """Keep the tests away from the developer's real settings and history."""
+    import main
+    folder = tmp_path_factory.mktemp("app_state")
+    main.SETTINGS_PATH = folder / "settings.json"
+    main.HISTORY_PATH = folder / "scan_history.json"
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _silent_tk_windows():
     """Ensure no Tk window is ever visible while tests run."""
     global _MASTER_ROOT

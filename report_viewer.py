@@ -28,6 +28,7 @@ except ImportError:
 
 import false_positives
 import selection_rules
+from media_decode import open_for_display
 from scanner import DuplicateGroup, ImageRecord
 import error_handler
 
@@ -40,6 +41,24 @@ class _TrueStub:
         return True
 
 _TRUE_STUB = _TrueStub()
+
+
+def _spare_last_copies(groups: list, paths: "list[Path]") -> "list[Path]":
+    """Drop repeats from *paths* and make sure no group loses every file.
+
+    One video can be listed twice: as the copy kept in a confirmed group, and
+    next to an edited version in a group that needs a decision.  Combined with
+    a bulk rule that swaps keep and trash, both groups together could put all
+    copies on the list; the kept file is spared then.
+    """
+    chosen = set(paths)
+    for grp in groups:
+        if not any(r.path in chosen for r in grp.previews):
+            continue
+        kept = [r.path for r in grp.originals]
+        if kept and all(p in chosen for p in kept):
+            chosen.discard(kept[0])
+    return [p for p in dict.fromkeys(paths) if p in chosen]
 
 
 def _make_checkbox_pair(
@@ -1280,9 +1299,16 @@ class ReportViewer(tk.Frame):
                 else:
                     _cb_kw = dict(selectcolor=_M_SUCCESS)
 
-                def _on_image_cb(gi=group_idx):
-                    if gi >= 0:
-                        self._populate_calib_area(gi)
+                def _on_image_cb(gi=group_idx, ticked=var):
+                    if gi < 0:
+                        return
+                    # Ticking one file in an un-ticked group means "trash this
+                    # one".  Files of un-ticked groups are never moved, so
+                    # without this the tick had no effect at all.
+                    g_var = self._group_vars.get(gi)
+                    if ticked.get() and g_var is not None:
+                        g_var.set(True)
+                    self._populate_calib_area(gi)
 
                 cb = tk.Checkbutton(
                     cb_frame, variable=var,
@@ -1471,6 +1497,8 @@ class ReportViewer(tk.Frame):
             if batch_id != self._thumb_batch_id:
                 return
 
+            if is_video and not getattr(self._settings, "video_use_thumb", True):
+                return          # "Show video thumbnails" is off: keep the placeholder
             if is_video:
                 # ── Fast path: cache hit — skip the semaphore entirely ────────
                 # Cache holds the raw extracted frame (or None if extraction failed).
@@ -1492,8 +1520,8 @@ class ReportViewer(tk.Frame):
                         self._touch_video_frame_cache(path)
                     else:
                         try:
-                            from scanner import _extract_video_thumb
-                            frame = _extract_video_thumb(path)
+                            from video_scan import video_thumbnail
+                            frame = video_thumbnail(path, _VIDEO_CACHE_THUMB_PX)
                         except Exception:
                             frame = None
                         if frame is not None:
@@ -1515,13 +1543,11 @@ class ReportViewer(tk.Frame):
                         return
                     img_copy = None
                     try:
-                        with PILImage.open(path) as img:
-                            img.thumbnail((max_px, max_px), PILImage.LANCZOS)
-                            if grayscale:
-                                img = img.convert("L").convert("RGB")
-                            elif img.mode not in ("RGB", "RGBA"):
-                                img = img.convert("RGB")
-                            img_copy = img.copy()
+                        # Handles RAW and HEIC, and turns portrait photos
+                        # upright (they used to be shown lying on their side).
+                        img_copy = open_for_display(path, max_px)
+                        if grayscale:
+                            img_copy = img_copy.convert("L").convert("RGB")
                     except Exception:
                         pass
                     _dispatch_img(img_copy)
@@ -1660,17 +1686,26 @@ class ReportViewer(tk.Frame):
         The old vars are keyed by position, so reusing them after a re-split
         would apply the previous run's un-ticks to unrelated files.  Everything
         the rule put on the trash side starts checked, which is what the user
-        just asked for.
+        just asked for -- except in groups the scan was not sure about, which
+        still have to be ticked one by one.
         """
         for key in [k for k in self._image_vars if k[0] == idx]:
             del self._image_vars[key]
         grp = self._groups[idx]
-        self._group_vars[idx] = tk.BooleanVar(value=True)
+        sure = not getattr(grp, "is_ambiguous", False)
+        self._group_vars[idx] = tk.BooleanVar(value=sure)
         self._group_status[idx] = ""
         for img_idx in range(len(grp.originals)):
             self._image_vars[(idx, "orig", img_idx)] = tk.BooleanVar(value=True)
         for img_idx in range(len(grp.previews)):
-            self._image_vars[(idx, "prev", img_idx)] = tk.BooleanVar(value=True)
+            self._image_vars[(idx, "prev", img_idx)] = tk.BooleanVar(value=sure)
+
+    def _is_undecided(self, idx: int) -> bool:
+        """True for a group the scan was unsure about and the user has not
+        ticked.  It starts un-ticked, so that is no statement either way."""
+        return (idx < len(self._groups)
+                and getattr(self._groups[idx], "is_ambiguous", False)
+                and not self._group_vars[idx].get())
 
     def _group_is_locked(self, grp: DuplicateGroup) -> bool:
         """True when a group holds files that were already moved to trash.
@@ -1998,20 +2033,21 @@ class ReportViewer(tk.Frame):
     def _on_apply(self) -> None:
         """Collect checked-preview paths and move them to trash. Originals stay."""
         # Collect only previews from checked groups whose per-image checkbox is also checked.
-        # Groups the user never viewed still have default state (all checked).
+        # Groups the user never viewed get their default state first: ticked,
+        # or un-ticked when the scan was not sure about them.
         paths_to_trash: list[Path] = []
         for idx, grp in enumerate(self._groups):
+            self._ensure_group_vars(idx)
             g_var = self._group_vars.get(idx)
-            # Uninitialized group → default is checked (include all previews)
             if g_var is not None and not g_var.get():
                 continue
             for img_idx, rec in enumerate(grp.previews):
                 key = (idx, "prev", img_idx)
                 v = self._image_vars.get(key)
-                # Uninitialized image var → default is checked
                 if v is not None and not v.get():
                     continue
                 paths_to_trash.append(rec.path)
+        paths_to_trash = _spare_last_copies(self._groups, paths_to_trash)
 
         if not paths_to_trash:
             self._show_results_panel(0, 0, [],
@@ -2338,7 +2374,9 @@ class ReportViewer(tk.Frame):
     def _show_calibration_info(self) -> None:
         """Build calibration data and show the calibration panel inline."""
         has_checked   = any(v.get() for v in self._group_vars.values())
-        has_unchecked = any(not v.get() for v in self._group_vars.values())
+        has_unchecked = any(
+            not v.get() and not self._is_undecided(i)
+            for i, v in self._group_vars.items())
         has_manual    = any(v.get() for v in self._manual_group_vars.values())
         has_solo      = any(v.get() for v in self._solo_vars.values())
         if not has_checked and not has_unchecked and not has_manual and not has_solo:
@@ -2377,6 +2415,12 @@ class ReportViewer(tk.Frame):
                 continue
             grp = self._groups[idx]
             all_recs = grp.originals + grp.previews
+            # Calibration only looks at photos; linking (or copying) videos
+            # into the temp folder would only fill the disk.
+            if any(getattr(r, "is_video", False) for r in all_recs):
+                continue
+            if self._is_undecided(idx):
+                continue
 
             if g_var.get():
                 confirmed_paths: list[Path] = []
@@ -3165,17 +3209,20 @@ class ReportViewer(tk.Frame):
         grp_cached = sc.get("groups", {})
         img_cached = sc.get("images", {})
         grp = self._groups[idx]
-        # Default to True when no cache present
-        g_default = grp_cached.get(idx, True) if grp_cached else True
+        # Ticked unless the scan itself was not sure.  "UNCONFIRMED -- verify"
+        # groups used to come ticked like all others, so Move Duplicates would
+        # have trashed files nobody had verified.
+        sure = not getattr(grp, "is_ambiguous", False)
+        g_default = grp_cached.get(idx, sure)
         self._group_vars[idx] = tk.BooleanVar(value=g_default)
         self._group_status[idx] = ""
         for img_idx in range(len(grp.originals)):
             key = (idx, "orig", img_idx)
-            default = img_cached.get(str(key), True) if img_cached else True
+            default = img_cached.get(str(key), True)
             self._image_vars[key] = tk.BooleanVar(value=default)
         for img_idx in range(len(grp.previews)):
             key = (idx, "prev", img_idx)
-            default = img_cached.get(str(key), True) if img_cached else True
+            default = img_cached.get(str(key), sure)
             self._image_vars[key] = tk.BooleanVar(value=default)
 
     def export_selection_cache(self) -> dict:

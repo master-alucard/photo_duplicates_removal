@@ -13,13 +13,14 @@ Storage layout (never inside the app install dir — survives reinstalls):
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
 import shutil
 import string
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
@@ -86,9 +87,10 @@ class FileRecord:
     phash_r180:     str = ""
     phash_r270:     str = ""
     exif_date:      str = ""   # ISO-8601 DateTimeOriginal string, or "" if unavailable
-    # "" = standard full decode (raw_use_embedded_thumb=False, the default)
-    # "embedded" = rawpy.extract_thumb() fast path (raw_use_embedded_thumb=True)
-    # Entries whose hash_mode doesn't match the current setting are re-hashed.
+    # RAW files: which picture was hashed (media_decode.RAW_*).  "" for every
+    # other format.  Entries whose mode is not valid under the current RAW
+    # setting -- or was written before previews were turned upright -- are
+    # hashed again; see media_decode.accepted_raw_modes().
     hash_mode:      str = ""
 
     # ── Construction helpers ───────────────────────────────────────────────
@@ -114,7 +116,8 @@ class FileRecord:
         )
 
     @classmethod
-    def from_image_record(cls, rec, st_mtime: Optional[float] = None, hash_mode: str = "") -> "FileRecord":
+    def from_image_record(cls, rec, st_mtime: Optional[float] = None,
+                          hash_mode: Optional[str] = None) -> "FileRecord":
         """Convert a scanner.ImageRecord to a serialisable FileRecord.
 
         Args:
@@ -124,10 +127,14 @@ class FileRecord:
                        time for cache-invalidation rather than the scanner's
                        ``min(st_mtime, st_ctime)`` formula, which on Windows
                        returns the creation time and never changes on overwrite.
-            hash_mode: ``""`` for standard full decode; ``"embedded"`` when
-                       rawpy.extract_thumb() was used (raw_use_embedded_thumb).
-                       Mismatches cause re-hashing on the next scan.
+            hash_mode: Leave out to take it from the record itself
+                       (``rec.hash_source``).  Callers used to have to work it
+                       out from the settings; two of them did not, so RAW
+                       files were written without a mode and hashed again on
+                       every single scan.
         """
+        if hash_mode is None:
+            hash_mode = getattr(rec, "hash_source", "") or ""
         _exif_date = getattr(rec, "exif_date", None)
         return cls(
             path           = str(rec.path),
@@ -184,6 +191,7 @@ class FileRecord:
             phash_r270 = _ih.hex_to_hash(self.phash_r270) if self.phash_r270 else None,
             is_video   = False,  # library only caches image records
             exif_date  = _exif_date,
+            hash_source = getattr(self, "hash_mode", "") or "",
         )
 
     # ── Staleness check ────────────────────────────────────────────────────
@@ -204,45 +212,83 @@ class FileRecord:
 
 # ── VideoRecord ───────────────────────────────────────────────────────────────
 
-_VIDEO_CACHE_VERSION = 2  # bumped: added duration + frame_hashes fields
+_VIDEO_CACHE_VERSION = 3
 
 
 @dataclass
 class VideoRecord:
-    """Serialisable per-file cache record for a video file.
+    """What the cache keeps about one video file.
 
-    Stores the thumbnail pHash and (v2) multi-frame fingerprint so repeated
-    scans of a folder skip re-extracting frames with ffmpeg/OpenCV for unchanged
-    files (same mtime + size).
+    Holds everything video_scan.py read from it, so a repeated scan of an
+    unchanged file starts no ffmpeg process.  Sound and frames are filled in
+    only for videos that had a possible partner.
 
     Cache version history:
-      v1 — path, mtime, size, phash (single-frame thumb hash)
-      v2 — adds duration (float, seconds) and frame_hashes (list of hex strings,
-            one per sampled position).  Old v1 cache entries are read back with
-            duration=None and frame_hashes=[], which triggers re-extraction on
-            next scan so the new fields are populated.
+      v1 -- path, mtime, size, phash of one thumbnail
+      v2 -- duration and five frame hashes; also stored *failed* reads, which
+            then counted as valid for good and kept that video from ever
+            matching anything
+      v3 -- probe data, loudness curve and small frames; successes only.
+            Older entries are read again once.
     """
-    path:         str
-    mtime:        float          # stat.st_mtime
-    size:         int            # st_size in bytes
-    phash:        str            # imagehash hex string; "" means extraction failed
-    duration:     "float | None" = None   # video duration in seconds; None = unknown
-    frame_hashes: "list[str]"    = None   # type: ignore[assignment]  # multi-frame pHash hex strings
-
-    def __post_init__(self) -> None:
-        if self.frame_hashes is None:
-            self.frame_hashes = []
+    path:        str
+    mtime:       float               # stat.st_mtime
+    size:        int                 # st_size in bytes
+    duration:    "float | None" = None
+    width:       int = 0
+    height:      int = 0
+    fps:         float = 0.0
+    codec:       str = ""
+    has_audio:   bool = False
+    created:     str = ""
+    audio:       str = ""            # base64 of a uint8 (T, 4) loudness curve
+    audio_start: float = 0.0
+    audio_done:  bool = False
+    frames:      "dict[str, str]" = field(default_factory=dict)  # "1.5" -> base64
+    schema:      int = 0             # 0 = written before v3
 
     @classmethod
     def from_dict(cls, d: dict) -> "VideoRecord":
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+    @classmethod
+    def from_info(cls, path: "Path | str", mtime: float, size: int, info) -> "VideoRecord":
+        """Build a cache entry from a :class:`video_match.VideoInfo`."""
+        def b64(a) -> str:
+            return base64.b64encode(a.tobytes()).decode("ascii")
         return cls(
-            path         = d["path"],
-            mtime        = d["mtime"],
-            size         = d["size"],
-            phash        = d.get("phash", ""),
-            duration     = d.get("duration"),        # None for v1 entries
-            frame_hashes = d.get("frame_hashes", []),
+            path=str(path), mtime=mtime, size=size,
+            duration=info.duration, width=info.width, height=info.height,
+            fps=info.fps, codec=info.codec, has_audio=info.has_audio,
+            created=info.created,
+            audio=b64(info.audio) if info.audio is not None else "",
+            audio_start=info.audio_start, audio_done=info.audio_done,
+            frames={repr(t): b64(f) for t, f in sorted(info.frames.items())},
+            schema=_VIDEO_CACHE_VERSION,
         )
+
+    def to_info(self):
+        """The :class:`video_match.VideoInfo`, or None when the entry is from
+        an older version or damaged and the file has to be read again."""
+        import numpy as np
+        from video_match import FRAME_ROWS, FRAME_SIDE, VideoInfo
+        if self.schema != _VIDEO_CACHE_VERSION or not self.duration:
+            return None
+        try:
+            def raw(text: str):
+                return np.frombuffer(base64.b64decode(text), np.uint8)
+            return VideoInfo(
+                duration=self.duration, width=self.width, height=self.height,
+                fps=self.fps, codec=self.codec, has_audio=self.has_audio,
+                created=self.created,
+                audio=raw(self.audio).reshape(-1, 4) if self.audio else None,
+                audio_start=self.audio_start, audio_done=self.audio_done,
+                frames={float(t): raw(f).reshape(FRAME_ROWS, FRAME_SIDE)
+                        for t, f in self.frames.items()},
+            )
+        except Exception:
+            return None
 
     def is_stale(self, path: Path) -> bool:
         """Return True if the file has changed since it was cached."""
@@ -251,10 +297,6 @@ class VideoRecord:
             return st.st_mtime != self.mtime or st.st_size != self.size
         except (FileNotFoundError, OSError):
             return True
-
-    def needs_content_fields(self) -> bool:
-        """Return True if duration or frame_hashes are missing (v1 cache entry)."""
-        return self.duration is None or len(self.frame_hashes) == 0
 
 
 # ── Cache I/O helpers ──────────────────────────────────────────────────────────
@@ -821,6 +863,9 @@ def update_folder(
 
     # Collect candidate image files (JPEG/PNG/… always; RAW only if enabled)
     want_raw = getattr(settings, "use_rawpy", False)
+    from media_decode import accepted_raw_modes
+    raw_modes = accepted_raw_modes(
+        getattr(settings, "raw_use_embedded_thumb", True))
     exts_wanted = IMAGE_EXTENSIONS | (RAW_EXTENSIONS if want_raw else set())
 
     try:
@@ -850,7 +895,10 @@ def update_folder(
             continue
 
         existing = cache.get(file_key)
-        if existing is not None and existing.mtime == st_mtime and existing.size == size:
+        if (existing is not None and existing.mtime == st_mtime
+                and existing.size == size
+                and (file_path.suffix.lower() not in RAW_EXTENSIONS
+                     or existing.hash_mode in raw_modes)):
             new_cache[file_key] = existing
             continue
         to_hash.append((i, file_path, st_mtime))

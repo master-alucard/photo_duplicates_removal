@@ -14,6 +14,7 @@ as arguments and touch no Tk, so they are unit-testable without a GUI.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -22,6 +23,7 @@ from library import (
     load_scan_cache,
     writeback_scan_results,
 )
+from media_formats import is_raw
 from scanner import collect_images
 
 
@@ -65,8 +67,32 @@ def inner_folder_of(a: Path, b: Path) -> "Optional[Path]":
     return None
 
 
+_BETTER_COPY = ("The copy in the Check folder has a higher resolution than the "
+                "one in Main. Look before you trash it.")
+
+
+def _keep_unique_formats(main: list, check: list, keep_all_formats: bool,
+                         ) -> "tuple[list, list]":
+    """Split Check files into (offered for trash, kept).
+
+    A RAW file is a master: when Main only has the JPEG of that shot, the RAW
+    in Check is not a duplicate of it.  With "keep all formats" on the same
+    holds the other way round.
+    """
+    main_has_raw = any(is_raw(r.path) for r in main)
+    main_has_photo = any(not is_raw(r.path) for r in main)
+    offered, kept = [], []
+    for r in check:
+        unique = (not main_has_raw if is_raw(r.path)
+                  else keep_all_formats and not main_has_photo)
+        (kept if unique else offered).append(r)
+    return offered, kept
+
+
 def reclassify_compare_groups(groups: list, main_folder: Path,
-                              check_folder: Path) -> "tuple[list, list]":
+                              check_folder: Path,
+                              keep_all_formats: bool = False,
+                              ) -> "tuple[list, list]":
     """Re-split Compare Scan groups into (cross_folder, within_check).
 
     THIS IS THE COMPARE SCAN DATA-SAFETY BOUNDARY. Group members are relabeled
@@ -125,18 +151,82 @@ def reclassify_compare_groups(groups: list, main_folder: Path,
 
         if from_main and from_check:
             # Cross-folder match: Main copies are the keepers.
-            g.originals = from_main
-            g.previews = from_check
+            offered, kept = _keep_unique_formats(
+                from_main, from_check, keep_all_formats)
+            if not offered:
+                continue            # nothing here is safe to trash
+            g.originals = from_main + kept
+            g.previews = offered
+            best_main = max(r.width * r.height for r in g.originals)
+            if best_main and not g.is_ambiguous and any(
+                    r.width * r.height > best_main * 1.1 for r in offered):
+                g.is_ambiguous = True
+                g.ambiguous_reason = _BETTER_COPY
             cross_groups.append(g)
         elif not from_main and len(from_check) > 1:
             # Duplicates that exist only inside Check: keep the first, offer
             # the rest for trashing.
-            g.originals = from_check[:1]
-            g.previews = from_check[1:]
+            # Files the scan itself wanted to keep (the RAW and its JPEG) stay
+            # kept; only a group without any candidate falls back to "keep the
+            # first".
+            if not g.previews:
+                g.originals = from_check[:1]
+                g.previews = from_check[1:]
             within_check_groups.append(g)
         # else: Main-only (or a lone Check file) -- not a Compare Scan result.
 
     return cross_groups, within_check_groups
+
+
+@dataclass
+class VideoResult:
+    """Outcome of the video part of a scan."""
+    groups: list = field(default_factory=list)
+    records: "list[list]" = field(default_factory=list)     # one list per folder
+    note: str = ""      # what the user has to know; "" when all went well
+
+
+def find_video_groups(folders: "list[Path]", skip_paths: "set[Path]", settings: Any,
+                      progress_cb: Optional[Callable] = None,
+                      stop_flag: Optional[list] = None) -> VideoResult:
+    """Collect and compare the videos of all *folders* together.
+
+    Never raises: photos were scanned already and their result must survive.
+    What went wrong ends up in ``note``.  Both scan workers used to swallow
+    every error here, so a scan in which no video was compared looked exactly
+    like one without video duplicates.
+    """
+    import video_scan
+    from library import get_library_or_none
+    result = VideoResult(records=[[] for _ in folders])
+    unreadable: "list[Path]" = []
+    try:
+        library = get_library_or_none()
+        for i, folder in enumerate(folders):
+            if stop_flag and stop_flag[0]:
+                return result
+            if progress_cb:
+                progress_cb("Collecting videos…", 0, 1, "Videos")
+            result.records[i] = video_scan.collect_videos(
+                folder, skip_paths, settings, progress_cb=progress_cb,
+                stop_flag=stop_flag, library=library, failed_paths_out=unreadable)
+        # Nested folders (Compare Scan) list some files twice.
+        every = {Path(r.path).resolve(): r for part in result.records for r in part}
+        result.groups = video_scan.find_video_duplicates(
+            list(every.values()), settings, progress_cb=progress_cb,
+            stop_flag=stop_flag, library=library)
+    except Exception as exc:
+        result.note = f"Videos could not be compared: {exc}"
+        return result
+    if unreadable and not (stop_flag and stop_flag[0]):
+        n = len(set(unreadable))
+        if n == len(every) and not video_scan.ffmpeg_works():
+            result.note = ("Videos were only checked for identical files: the video "
+                           "reader (ffmpeg) could not be started.")
+        else:
+            result.note = (f"{n} video{'s' if n != 1 else ''} could not be read and "
+                           f"{'were' if n != 1 else 'was'} only checked for identical files.")
+    return result
 
 
 def compute_solo_originals(records: list, groups: list) -> list:

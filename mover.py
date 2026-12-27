@@ -243,19 +243,11 @@ def move_groups(
 # Sidecar extensions that travel with their image (RAW edits, iPhone .aae, etc.)
 SIDECAR_EXTENSIONS = {".xmp", ".aae"}
 
-# RAW formats the organize tab can include alongside images.  Mirrors the set
-# in scanner.RAW_EXTENSIONS so the two stay in sync without a hard import.
-ORGANIZE_RAW_EXTENSIONS = {
-    ".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf",
-    ".rw2", ".pef", ".srw", ".x3f", ".3fr",
-}
-
-# Image extensions copied from scanner.IMAGE_EXTENSIONS to avoid a circular
-# import — these are the formats Pillow can open natively.
-ORGANIZE_IMAGE_EXTENSIONS = {
-    ".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tiff", ".tif",
-    ".gif", ".heic", ".heif",
-}
+# The formats the organize tab handles are the ones the scanner handles.
+from media_formats import (  # noqa: E402
+    IMAGE_EXTENSIONS as ORGANIZE_IMAGE_EXTENSIONS,
+    RAW_EXTENSIONS as ORGANIZE_RAW_EXTENSIONS,
+)
 
 
 def _resolve_date(

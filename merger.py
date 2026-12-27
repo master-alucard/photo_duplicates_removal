@@ -152,11 +152,7 @@ def build_merge_plan(
     No filesystem I/O is performed.  Collision avoidance uses an in-memory
     set of claimed destination paths.
     """
-    try:
-        from scanner import RAW_EXTENSIONS
-    except ImportError:
-        RAW_EXTENSIONS = {".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf",
-                          ".rw2", ".pef", ".srw", ".x3f", ".3fr"}
+    from media_formats import RAW_EXTENSIONS
 
     plan = MergePlan(mode=mode, main_folder=main_folder, source_folders=list(source_folders))
 
@@ -225,6 +221,11 @@ def build_merge_plan(
                 claimed.add(norm2)
                 return new_cand, True
             counter += 1
+
+    # A group that still needs a decision is not a set of duplicates: all of
+    # its files are merged like unique ones.  Treating it like the others left
+    # all but one file behind, or put them in the source's trash.
+    groups = [g for g in groups if not getattr(g, "is_ambiguous", False)]
 
     # Paths that belong to at least one duplicate group
     grouped_paths: set[str] = set()

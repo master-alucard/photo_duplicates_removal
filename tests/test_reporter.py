@@ -283,7 +283,7 @@ class TestThumbB64:
         p = tmp_path / "test.png"
         Image.new("RGB", (10, 10), (100, 150, 200)).save(p, format="PNG")
         result = _thumb_b64(p)
-        assert result.startswith("data:image/png;base64,")
+        assert result.startswith("data:image/jpeg;base64,")
 
     def test_respects_max_px(self, tmp_path):
         import base64, io
@@ -372,7 +372,7 @@ class TestVideoThumbnails:
         mp4 = tmp_path / "bad.mp4"
         mp4.write_bytes(b"not a video")
 
-        with patch("scanner._extract_video_thumb", return_value=None):
+        with patch("video_scan.video_thumbnail", return_value=None):
             result = _video_thumb_b64(mp4, 160)
 
         assert result == ""
@@ -387,7 +387,7 @@ class TestVideoThumbnails:
         mp4.write_bytes(b"not a video")
         fake_frame = PILImage.new("RGB", (32, 32), (100, 200, 50))
 
-        with patch("scanner._extract_video_thumb", return_value=fake_frame):
+        with patch("video_scan.video_thumbnail", return_value=fake_frame):
             result = _video_thumb_b64(mp4, 160)
 
         assert result.startswith("data:image/jpeg;base64,")

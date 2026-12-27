@@ -354,6 +354,9 @@ def test_clone_record_handles_exactly_the_known_imagerecord_fields():
         "path", "width", "height", "file_size", "phash", "dhash", "mtime",
         "brightness", "histogram", "companions", "metadata_count",
         "phash_r90", "phash_r180", "phash_r270", "is_video", "exif_date",
+        # str and float; "video" is None for photos, and videos are never
+        # cloned (video_scan keeps one record per file).
+        "hash_source", "duration", "video",
     }
     actual_fields = {f.name for f in dataclasses.fields(ImageRecord)}
 
