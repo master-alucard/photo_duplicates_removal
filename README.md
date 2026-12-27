@@ -23,7 +23,7 @@ Built with Python + Tkinter — runs entirely offline on your PC.
 
 1. Go to the [Releases page](https://github.com/master-alucard/photo_duplicates_removal/releases).
 2. Download the latest **`ImageDeduper-Setup-x.x.x.exe`**.
-3. Run the installer — **no admin rights required** (installs per-user).
+3. Run the installer. Windows asks for administrator permission, because the app installs into Program Files.
 4. Launch *Image Deduper* from the Start menu or the desktop shortcut.
 
 > **Auto-update:** the app checks GitHub for new releases on startup.

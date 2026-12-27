@@ -47,7 +47,7 @@ def installation_footer(version: str) -> str:
         "---\n\n"
         "## Installation\n"
         f"Download **ImageDeduper-Setup-{version}.exe** below and run it. "
-        "No admin rights required.\n\n"
+        "Windows asks for administrator permission during installation.\n\n"
         "**Includes:** Python runtime and all dependencies (Pillow, imagehash, "
         "rawpy + LibRaw, piexif, PyWavelets, NumPy, SciPy, ttkbootstrap, "
         "send2trash, FFmpeg via imageio-ffmpeg). No separate Python installation "

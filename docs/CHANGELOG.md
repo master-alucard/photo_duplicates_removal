@@ -7,8 +7,10 @@ version, newest first, and write the section before tagging.
 
 ## v1.4.0 (2026-12-27)
 
-Includes everything listed under 1.3.0, which was prepared but not published
-on its own.
+Also includes everything from 1.3.0, which was not published on its own:
+remembered "not a duplicate" decisions, one-click keep rules, faster scans of
+exact copies, optional Recycle Bin and JSON export. Details are in the
+[changelog](https://github.com/master-alucard/photo_duplicates_removal/blob/develop/docs/CHANGELOG.md).
 
 ### Finds converted and compressed videos
 Videos are now compared by what they show and how they sound. A clip sent
