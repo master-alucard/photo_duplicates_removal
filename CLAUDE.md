@@ -15,6 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 python -m venv .venv && .venv\Scripts\activate
 pip install -r requirements.txt
+pip install --no-deps -r requirements-pillow.txt
 python main.py
 ```
 

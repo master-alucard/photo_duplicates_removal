@@ -57,6 +57,7 @@ except ImportError:
 from config import Settings, DEFAULTS, load_settings, save_settings, user_data_path
 from info_texts import INFO_TEXTS
 import theme as _theme_mod
+from theme import on_colour
 import ui_icons
 import ui_animations as _anim
 from progress_tracker import PhaseTracker
@@ -388,6 +389,7 @@ def _segment_btn(parent, text: str, variable: tk.Variable, value: str,
         fg = "#FFFFFF" if on else _M_TEXT1
         btn.configure(
             fg=fg, activeforeground=fg,
+            disabledforeground="#FFFFFF" if on else _M_HINT,
             activebackground=_darken_color(_BTN_PRIMARY) if on else _M3_SURFACE3)
 
     trace = variable.trace_add("write", _sync)
@@ -1236,7 +1238,7 @@ class App:
                 fg = _ACCENT
             else:
                 spd_text = f"~{guard_x:.2g}×  —  accuracy {acc}"
-                fg = _M_AMBER
+                fg = _M_WARNING
             self._quick_spd_info.configure(text=spd_text, foreground=fg)
             # Dev-mode detail label (immediate, lightweight)
             if self.developer_mode_var.get():
@@ -1382,7 +1384,7 @@ class App:
         self.stop_btn.pack(side=tk.LEFT, padx=(8, 4))
 
         self.pause_btn = _mat_btn(self._scan_active_frame, "⏸  Pause",
-                                  self._pause_scan, _M_AMBER)
+                                  self._pause_scan, _M_AMBER, fg=on_colour(_M_AMBER))
         self.pause_btn.pack(side=tk.LEFT, padx=4)
 
         self._apply_mode()
@@ -2770,7 +2772,7 @@ class App:
 
         self._custom_pause_btn = _mat_btn(
             self._custom_active_frame, "⏸  Pause",
-            self._pause_custom_scan, _M_AMBER)
+            self._pause_custom_scan, _M_AMBER, fg=on_colour(_M_AMBER))
         self._custom_pause_btn.pack(side=tk.LEFT, padx=4)
 
         # Inline results frame — shown after compare scan completes, replaces the form

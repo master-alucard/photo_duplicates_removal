@@ -3335,8 +3335,12 @@ class ReportViewer(tk.Frame):
                 revert_operations(self._ops_log_path, paths=[trash_path],
                                   restored_out=restored)
             if not restored:
+                from mover import _unique_path
                 original.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(trash_path), str(original))
+                now = _unique_path(original)        # never over a newer file
+                shutil.move(str(trash_path), str(now))
+                if now != original:
+                    restored.append((original, trash_path, now))
             self._note_restored(restored)
             if item in self._manual_trashed_items:
                 self._manual_trashed_items.remove(item)
@@ -3640,7 +3644,7 @@ class ReportViewer(tk.Frame):
             on_unique = self._on_unique_page
             if on_unique:
                 _ubg = _M_SOLO_BORDER
-                _ufg = "#FFFFFF"
+                _ufg = on_colour(_ubg)
                 self._unique_btn.configure(text="◀  Groups")
             else:
                 _ubg = _M_SURFACE

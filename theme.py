@@ -16,12 +16,12 @@ LIGHT = {
     "CARD_BG":       "#FFFFFF",
     "SUCCESS":       "#2E7D32",
     "ERROR":         "#C62828",
-    "WARNING":       "#E65100",
+    "WARNING":       "#BF360C",
     "AMBER":         "#F57F17",
     "DIVIDER":       "#DDE1E6",
     "TEXT1":         "#1B1B1F",
     "TEXT2":         "#49454F",
-    "TEXT3":         "#79747E",
+    "TEXT3":         "#666666",
     "DISABLED":      "#C4C7C5",
     "SURFACE1":      "#F5F5F5",
     "SURFACE2":      "#EEEEEE",
@@ -31,12 +31,12 @@ LIGHT = {
     "BTN_PRIMARY":   "#1565C0",
     "BTN_SUCCESS":   "#2E7D32",
     "BTN_ERROR":     "#C62828",
-    "BTN_WARNING":   "#E65100",
+    "BTN_WARNING":   "#BF360C",
     "BTN_SECONDARY": "#546E7A",
     # semantic aliases used by sub-modules
     "PRIMARY_TINT":  "#E8EFF9",
-    "SUCCESS_TINT":  "#DCEDC8",
-    "ERROR_TINT":    "#FFCDD2",
+    "SUCCESS_TINT":  "#E8F5E9",
+    "ERROR_TINT":    "#FFE4E6",
     "WARNING_TINT":  "#FFE0B2",
     "UNSURE_TINT":   "#FFF3E0",   # groups the scan leaves to the user
     "UNSURE_FG":     "#BF360C",
@@ -48,7 +48,7 @@ LIGHT = {
     "HINT5":         "#737378",
     # header
     "HEADER_BG":       "#1565C0",
-    "HEADER_SUBTITLE": "#B3D4F0",
+    "HEADER_SUBTITLE": "#D6E9FB",
     # banner colours
     "INFO_BG":       "#E8F5E9",
     "INFO_FG":       "#1B5E20",
@@ -56,7 +56,7 @@ LIGHT = {
     # developer card
     "DEV_BG":        "#FFF8E1",
     "DEV_BORDER":    "#FFD54F",
-    "DEV_TITLE_FG":  "#E65100",
+    "DEV_TITLE_FG":  "#BF360C",
     "DEV_BODY_FG":   "#795548",
     # misc
     "DETAIL_BG":     "#F5F5F5",
@@ -72,8 +72,8 @@ LIGHT = {
     # about hero card
     "HERO_BG":         "#1565C0",   # identity card background
     "HERO_NAME_FG":    "#FFFFFF",   # app name
-    "HERO_VERSION_FG": "#BBDEFB",   # version text
-    "HERO_SUBTLE_FG":  "#90CAF9",   # copyright / email
+    "HERO_VERSION_FG": "#D6E9FB",   # version text
+    "HERO_SUBTLE_FG":  "#D6E9FB",   # copyright / email
     "HERO_BTN_BG":     "#0D47A1",   # hero action buttons
     "PRIVACY_BG":      "#F4F4F5",   # privacy policy text widget
     # report viewer
@@ -81,7 +81,7 @@ LIGHT = {
     "RV_CALIB_BG":     "#5C6BC0",   # calibrate button
     "RV_SELECT_BG":    "#FFFFFF",   # select all/none bg
     "RV_SELECT_FG":    "#1565C0",   # select all/none fg
-    "RV_HEADER_STATS": "#BBDEFB",   # header stats text
+    "RV_HEADER_STATS": "#D6E9FB",   # header stats text
 }
 
 DARK = {
@@ -105,9 +105,9 @@ DARK = {
     "ON_PRIMARY":    "#FFFFFF",
     # button backgrounds (saturated, always works with white text)
     "BTN_PRIMARY":   "#1976D2",
-    "BTN_SUCCESS":   "#388E3C",
+    "BTN_SUCCESS":   "#2E7D32",
     "BTN_ERROR":     "#D32F2F",
-    "BTN_WARNING":   "#F57C00",
+    "BTN_WARNING":   "#BF360C",
     "BTN_SECONDARY": "#607D8B",
     # semantic aliases
     "PRIMARY_TINT":  "#1A2733",
@@ -153,8 +153,8 @@ DARK = {
     "HERO_BTN_BG":     "#1976D2",   # hero action buttons
     "PRIVACY_BG":      "#161618",   # privacy policy text widget
     # report viewer
-    "RV_REVERT_BG":    "#607D8B",   # revert buttons
-    "RV_CALIB_BG":     "#7986CB",   # calibrate button
+    "RV_REVERT_BG":    "#546E7A",   # revert buttons
+    "RV_CALIB_BG":     "#5C6BC0",   # calibrate button
     "RV_SELECT_BG":    "#222226",   # select all/none bg
     "RV_SELECT_FG":    "#90CAF9",   # select all/none fg
     "RV_HEADER_STATS": "#7BAAD4",   # header stats text
