@@ -185,3 +185,31 @@ def test_files_that_only_lack_a_decoder_are_never_moved(run, tmp_path, monkeypat
     assert (src / "new.CR3").exists() and (src / "a.jpg").exists()
     assert not (src / "broken.jpg").exists()
     assert list((tmp_path / "out").rglob("broken.jpg"))
+
+
+def test_raw_and_jpeg_kept_together_are_reported(run, app, tmp_path, monkeypatch):
+    """No group is right here, but silence looked like "RAW not recognised"."""
+    shot = picture(1, (900, 600))
+    src = _folder(tmp_path / "src", a__jpg=jpeg_bytes(shot), b__NEF=b"raw",
+                  other__jpg=jpeg_bytes(picture(5, (900, 600))))
+    install(monkeypatch, {"b.NEF": {"preview": shot, "size": (900, 600)}})
+    text = run({"keep_all_formats": True}, src=src)
+    note = "1 photo in several formats (like RAW + JPEG), all kept"
+    assert "0 groups" in text and note in text
+    assert any(note in t for t in _texts(app._results_info_card))
+    assert note not in run({"keep_all_formats": False}, src=src)
+
+
+def test_unsure_videos_are_not_counted_as_duplicates(run, app, tmp_path, monkeypatch):
+    import video_scan
+    from scanner import DuplicateGroup
+
+    def _unsure(records, *_a, **_k):
+        a, b = sorted(records, key=lambda r: r.path.name)
+        return [DuplicateGroup(originals=[a], previews=[b], is_ambiguous=True,
+                               group_id="v1", ambiguous_reason="why")]
+    monkeypatch.setattr(video_scan, "find_video_duplicates", _unsure)
+    main = _folder(tmp_path / "main", a__mp4=b"one" * 9)
+    check = _folder(tmp_path / "check", b__mp4=b"two" * 9)
+    text = run({}, main_folder=main, check_folder=check)
+    assert "(0 dups from check folder)" in text and "1 to check by hand" in text

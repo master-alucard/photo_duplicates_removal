@@ -541,6 +541,18 @@ def _configure_material_style(style: ttk.Style) -> None:
 
 # ── app icon ─────────────────────────────────────────────────────────────────
 
+def _count_duplicates(groups: list) -> int:
+    """Files that go to the trash on Accept & Move; unsure groups never do."""
+    return sum(len(g.previews) for g in groups if not g.is_ambiguous)
+
+
+def _kept_formats_text(n: int) -> str:
+    """Why a RAW file and its JPEG are not listed as duplicates."""
+    if n == 1:
+        return "1 photo in several formats (like RAW + JPEG), all kept"
+    return f"{n:,} photos in several formats (like RAW + JPEG), all kept"
+
+
 def _cover_label_strip(event: tk.Event) -> None:
     """Let the page show above a card.
 
@@ -1597,6 +1609,8 @@ class App:
             parts.append(f"✓  {n_solo:,} safe originals")
         if n_ambig:
             parts.append(f"⚠  {n_ambig} need review")
+        if i.get("n_formats"):
+            parts.append(_kept_formats_text(i["n_formats"]))
         if n_groups == 0:
             parts.append("No duplicates found — your collection looks clean!")
         if parts:
@@ -3309,8 +3323,8 @@ class App:
                 all_groups, main_path, check_path, settings.keep_all_formats)
 
             combined_groups = cross_groups + within_check_groups
-            n_cross = sum(len(g.previews) for g in cross_groups)
-            n_inner = sum(len(g.previews) for g in within_check_groups)
+            n_cross = _count_duplicates(cross_groups)
+            n_inner = _count_duplicates(within_check_groups)
             n_total = n_cross + n_inner
 
             # ── Video duplicate detection (Compare Scan) ─────────────────
@@ -3328,8 +3342,8 @@ class App:
                     _video_cross, _video_within_check = reclassify_compare_groups(
                         _video_groups_raw, main_path, check_path)
                     combined_groups = combined_groups + _video_cross + _video_within_check
-                    _vn_cross = sum(len(g.previews) for g in _video_cross)
-                    _vn_inner = sum(len(g.previews) for g in _video_within_check)
+                    _vn_cross = _count_duplicates(_video_cross)
+                    _vn_inner = _count_duplicates(_video_within_check)
                     n_cross += _vn_cross
                     n_inner += _vn_inner
                     n_total += _vn_cross + _vn_inner
@@ -3371,11 +3385,13 @@ class App:
             )
 
             dry = settings.dry_run
+            n_unsure = sum(1 for g in combined_groups if g.is_ambiguous)
             msg = (
                 f"Done. {len(main_records)} main + {len(check_records)} check files scanned "
                 f"({n_photos:,} photos, {n_videos:,} videos).  "
                 f"{len(cross_groups)} cross-folder matches ({n_cross} dups from check folder)"
                 + (f",  {len(within_check_groups)} within-check groups ({n_inner} dups)" if n_inner else "")
+                + (f", {n_unsure} to check by hand" if n_unsure else "")
                 + "." + (f"  {video_note}" if video_note else "")
             )
             self.root.after(0, lambda: self._on_custom_done(
@@ -5611,10 +5627,11 @@ class App:
             pass
 
         n_groups    = len(self.scan_groups)
-        n_prev      = sum(len(g.previews) for g in self.scan_groups)
+        n_prev      = _count_duplicates(self.scan_groups)
         n_ambiguous = sum(1 for g in self.scan_groups if getattr(g, "is_ambiguous", False))
         n_solo      = len(self._solo_originals)
-        space_saved = sum(r.file_size for g in self.scan_groups for r in g.previews)
+        space_saved = sum(r.file_size for g in self.scan_groups
+                          if not g.is_ambiguous for r in g.previews)
 
         _mat_enable(self.browser_report_btn)
         _mat_enable(self.inapp_report_btn)
@@ -5655,7 +5672,7 @@ class App:
         self._custom_broken = result["broken_files"]
 
         n_groups = len(self._custom_groups)
-        n_dups   = sum(len(g.previews) for g in self._custom_groups)
+        n_dups   = _count_duplicates(self._custom_groups)
         n_main   = result.get("total_main", 0)
         n_check  = result.get("total_check", 0)
         dry_run  = result.get("dry_run", True)
@@ -6068,6 +6085,7 @@ class App:
                 stop_flag=self._stop_flag,
                 pause_flag=self._pause_flag,
                 resume_state=resume_state,
+                kept_formats_out=(kept_formats := []),
             )
 
             # Merge video groups with image groups
@@ -6166,6 +6184,7 @@ class App:
                 f"Done. {scanned} scanned — "
                 f"{len(sure)} groups, {n_orig} kept, {n_prev} duplicates"
                 + (f", {n_ambiguous} to check by hand." if n_ambiguous else ".")
+                + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
                 + (f"  {video_note}" if video_note else "")
             )
             self.root.after(0, lambda: self._on_done(
@@ -6173,6 +6192,7 @@ class App:
                 total_scanned=len(records) + len(_video_recs), n_groups=len(groups),
                 n_prev=n_prev, src_folder=str(src),
                 n_solo=n_solo, n_ambiguous=n_ambiguous, space_saved=space_saved,
+                n_formats=len(kept_formats),
             ))
 
         except Exception as exc:
@@ -6309,6 +6329,7 @@ class App:
         total_scanned: int = 0, n_groups: int = 0,
         n_prev: int = 0, src_folder: str = "",
         n_solo: int = 0, n_ambiguous: int = 0, space_saved: int = 0,
+        n_formats: int = 0,
     ) -> None:
         _set_sleep_prevention(False)
         self._progress_bar.stop()
@@ -6383,6 +6404,7 @@ class App:
             self._update_results_tab_ui({
                 "n_solo":      n_solo,
                 "n_ambiguous": n_ambiguous,
+                "n_formats":   n_formats,
                 "space_saved": space_saved,
                 "duration_s":  _elapsed_s,
             })
@@ -6416,8 +6438,7 @@ class App:
             error_handler.show_warning(self.root, "Nothing to Move",
                 "No duplicate groups found. Run a scan first.")
             return
-        n_dups = sum(len(g.previews) for g in self.scan_groups
-                     if not getattr(g, "is_ambiguous", False))
+        n_dups = _count_duplicates(self.scan_groups)
         if n_dups == 0:
             error_handler.show_info(self.root, "Nothing to Move",
                 "All groups are flagged for manual review (ambiguous).\n"

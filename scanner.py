@@ -1458,12 +1458,18 @@ def find_groups(
     stop_flag: Optional[list[bool]] = None,
     pause_flag: Optional[list[bool]] = None,
     resume_state=None,   # ScanState instance if resuming
+    kept_formats_out: "Optional[list]" = None,
 ) -> tuple[list[DuplicateGroup], Optional[object]]:
     """
     Group visually similar images, apply series detection, and classify originals vs previews.
 
     Returns (groups, partial_state_or_none).
     partial_state_or_none is a ScanState if paused mid-comparison, else None.
+
+    A photo that exists as RAW and JPEG with "Keep all formats" on is matched
+    but is no group, because nothing goes to the trash.  Each such set of files
+    is added to *kept_formats_out*, so that the caller can say so instead of
+    looking as if the RAW file had not been recognised.
     """
     n = len(records)
 
@@ -1643,6 +1649,9 @@ def find_groups(
             if result_group is not None:
                 groups.append(result_group)
                 grouped_indices.update(sub)
+            elif kept_formats_out is not None and settings.keep_all_formats and len(
+                    {r.path.suffix.lower().replace("jpeg", "jpg") for r in members}) > 1:
+                kept_formats_out.append(members)
 
     # ── Ambiguous detection ───────────────────────────────────────────────
     # Find image pairs whose pHash distance is within (threshold, threshold*factor].

@@ -167,6 +167,9 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Smaller versions in alternative formats are still treated as previews "
         "and moved to trash regardless of this setting.\n\n"
         "Useful when you intentionally keep a PNG for editing and a JPEG for sharing.\n\n"
+        "A RAW file and its JPEG are recognised as the same photo, but with this "
+        "option ON both stay and no group is shown for them; the result says how "
+        "many there were.  Turn it OFF to see them as duplicates (the RAW is kept).\n\n"
         "Recommended: ON (default)."
     ),
     "exact_duplicate_prepass": (
@@ -466,9 +469,9 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "depends on the options below.\n\n"
         "Supported formats: MP4, MOV, AVI, MKV, WMV, M4V, WebM, FLV, 3GP, "
         "TS/MTS/M2TS, MPG/MPEG, and more.\n\n"
-        "The first scan of a folder reads every video once, which takes about "
-        "0.1 to 0.2 seconds per clip.  The results are remembered, so the next "
-        "scans are much faster."
+        "The first scan of a folder reads the videos once.  On an SSD that takes "
+        "up to about half a second per clip, on a hard disk longer.  The results "
+        "are remembered, so the next scans are much faster."
     ),
     "video_match_content": (
         "Compare Picture and Sound",
