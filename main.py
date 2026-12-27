@@ -55,14 +55,14 @@ except ImportError:
     _RAWPY_AVAILABLE = False
 
 from config import Settings, DEFAULTS, load_settings, save_settings, user_data_path
-from info_texts import INFO_TEXTS, count_of
+from info_texts import HEIC_HINT, INFO_TEXTS, count_of, unread_notes
 import theme as _theme_mod
 from theme import on_colour
 import ui_icons
 import ui_animations as _anim
 from progress_tracker import PhaseTracker
 from media_decode import is_confirmed_damaged
-from media_formats import count_media, describe_counts, is_raw
+from media_formats import count_media, describe_counts, is_heif, is_raw
 from scanner import collect_images, find_groups, scan_skip_paths
 from scan_request import ScanRequest
 from scan_pipeline import (collect_folder_records, compute_solo_originals,
@@ -254,6 +254,15 @@ _QUALITY_TIERS: list[tuple[bool, bool, bool, float, str]] = [
     (False, False, False, 1.50, "~99%"),   # 9 — all guards off
     (False, False, False, 1.50, "~98%"),   # 10 — Max speed
 ]
+
+def _nothing_found_text(files: int, unread: "list[str]") -> str:
+    """The line for a scan without duplicates.  "Clean" only when it is true."""
+    if unread:
+        return "No duplicates among the files that could be read"
+    if not files:
+        return "No photos or videos found in this folder"
+    return "No duplicates found — your collection looks clean!"
+
 
 # How many problems a message names before "…and N more".
 _MAX_LISTED_PROBLEMS = 12
@@ -827,6 +836,9 @@ class App:
         self._custom_paused_state = None
         self._custom_is_paused: bool = False
         self._custom_groups:     list = []
+        self._custom_lost:       list = []
+        self._custom_total:      int = 0
+        self._lost_folders:      list = []
         self._custom_broken:     list = []
         self._custom_report_path: Path | None = None
         self._scanning = False   # prevents concurrent scans
@@ -1634,14 +1646,16 @@ class App:
             parts.append(f"⚠  {n_ambig} need review")
         if i.get("n_formats"):
             parts.append(_kept_formats_text(i["n_formats"]))
+        unread = i.get("unread") or []
         if n_groups == 0:
-            parts.append("No duplicates found — your collection looks clean!")
+            parts.append(_nothing_found_text(files, unread))
         if parts:
             tk.Label(self._results_info_card,
                      text="   ·   ".join(parts),
                      font=("Segoe UI", 9), bg=_CARD_BG,
                      fg=_M_HINT5, anchor=tk.W).pack(
                          fill=tk.X, padx=16, pady=(0, 14))
+        self._add_unread_notes(self._results_info_card, unread, i.get("unread_heic"))
 
         # Show card and buttons (hide placeholder)
         self._results_placeholder.pack_forget()
@@ -1654,6 +1668,17 @@ class App:
             _anim.SlideDownReveal(self._results_info_card, duration_ms=350).play()
         except Exception:
             pass
+
+    @staticmethod
+    def _add_unread_notes(card: tk.Frame, unread: "list[str]", heic: bool) -> None:
+        """Lines at the end of a result card: what the scan could not look at."""
+        lines = [f"⚠  {note}." for note in unread]
+        if heic:
+            lines.append(HEIC_HINT)
+        for n, line in enumerate(lines):
+            tk.Label(card, text=line, font=("Segoe UI", 9), bg=_CARD_BG,
+                     fg=_M_HINT5, anchor=tk.W, justify=tk.LEFT, wraplength=900).pack(
+                         fill=tk.X, padx=16, pady=(0, 14 if n == len(lines) - 1 else 4))
 
     # ── Organize by Date tab ──────────────────────────────────────────────
 
@@ -2908,11 +2933,20 @@ class App:
         if duration_s:
             _stat_cell(stats_row, _fmt_duration(duration_s), "scan time")
 
+        unread = unread_notes(self._custom_broken, self._custom_lost)
         if n_cross == 0:
+            inside = len(self._custom_groups)
+            text = ("No matches between the two folders"
+                    + (f"   ·   {count_of(inside, 'group')} of similar files inside "
+                       "the check folder" if inside
+                       else "" if unread or not (n_main + n_check)
+                       else " — folders look clean!"))
             tk.Label(self._custom_results_info_card,
-                     text="No cross-folder duplicates found — folders look clean!",
+                     text=text,
                      font=("Segoe UI", 9), bg=_CARD_BG,
                      fg=_M_HINT5, anchor=tk.W).pack(fill=tk.X, padx=16, pady=(0, 14))
+        self._add_unread_notes(self._custom_results_info_card, unread,
+                               any(is_heif(p) for p in self._custom_broken))
 
         # Show card, buttons, divider, new-scan button; hide empty-state
         try:
@@ -2964,6 +2998,7 @@ class App:
             return
         self._custom_groups      = []
         self._custom_broken      = []
+        self._custom_lost        = []
         self._custom_report_path = None
         self._custom_selection_cache = None   # clear selection cache on new scan
         _mat_disable(self._cr_accept_btn)
@@ -3081,6 +3116,7 @@ class App:
         self._custom_is_paused     = False
         self._custom_groups        = []
         self._custom_broken        = []
+        self._custom_lost          = []
         self._custom_report_path   = None
         self._custom_selection_cache = None
         self._lock_settings()
@@ -3221,6 +3257,7 @@ class App:
             main_records = []
             check_records = []
             main_failed: list = []
+            lost: list = []
             check_failed: list = []
             _compare_resume = None     # ScanState for resuming mid-compare
 
@@ -3255,7 +3292,7 @@ class App:
                         progress_cb=cb,
                         stop_flag=self._custom_stop_flag,
                         pause_flag=self._custom_pause_flag,
-                        failed_paths=main_failed,
+                        failed_paths=main_failed, lost_folders=lost,
                         resume_records=_partial_main,
                     )
                     _skip_main = True   # already done
@@ -3268,7 +3305,7 @@ class App:
                         progress_cb=cb,
                         stop_flag=self._custom_stop_flag,
                         pause_flag=self._custom_pause_flag,
-                        failed_paths=check_failed,
+                        failed_paths=check_failed, lost_folders=lost,
                         resume_records=_partial_check,
                     )
                     _skip_check = True
@@ -3281,7 +3318,7 @@ class App:
                     progress_cb=cb,
                     stop_flag=self._custom_stop_flag,
                     pause_flag=self._custom_pause_flag,
-                    failed_paths=main_failed,
+                    failed_paths=main_failed, lost_folders=lost,
                     trust=request.primary_library.effective_trust,
                 )
 
@@ -3302,7 +3339,7 @@ class App:
                     progress_cb=cb,
                     stop_flag=self._custom_stop_flag,
                     pause_flag=self._custom_pause_flag,
-                    failed_paths=check_failed,
+                    failed_paths=check_failed, lost_folders=lost,
                     trust=request.check_library.effective_trust,
                 )
 
@@ -3317,6 +3354,7 @@ class App:
 
             all_records = one_record_per_file(main_records + check_records)
             self._custom_broken = main_failed + check_failed
+            self._custom_lost = lost
 
             # ── Phase 3 — find groups across both folders ─────────────────
             cb("Comparing images…", 0, 1, "Comparing")
@@ -3395,9 +3433,10 @@ class App:
             # Phase 4 — report
             cb("Generating report…", 0, 1, "Report")
             report = generate_report(
-                combined_groups, out_path, main_path, len(all_records), settings,
+                combined_groups, out_path, main_path, len(all_records) + n_videos, settings,
                 progress_cb=cb)
             self._custom_groups      = combined_groups
+            self._custom_total       = len(all_records) + n_videos
             self._custom_report_path = report
 
             # Clean up any paused state file on successful completion
@@ -3427,6 +3466,7 @@ class App:
                 + (f", {n_unsure} to check by hand" if n_unsure else "")
                 + "."
                 + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
+                + "".join(f"  {n}." for n in unread_notes(self._custom_broken, lost))
                 + (f"  {video_note}" if video_note else "")
             )
             self.root.after(0, lambda: self._on_custom_done(
@@ -3589,7 +3629,7 @@ class App:
             if hasattr(self, "_library_ctrl"):
                 self._library_ctrl.reload()
 
-        if success and self._custom_groups:
+        if success:
             _elapsed_s = time.perf_counter() - getattr(self, "_custom_scan_start_time",
                                                         time.perf_counter())
             # Log to scan history (with note that it's a custom scan)
@@ -3638,8 +3678,8 @@ class App:
     # ── custom scan post-scan actions ──────────────────────────────────────
 
     def _custom_open_inapp_report(self) -> None:
-        if not self._custom_groups:
-            messagebox.showinfo("Review", "No custom scan results to review.", parent=self.root)
+        if not self._custom_groups and not self._custom_broken:
+            messagebox.showinfo("Review", "No duplicates to review.", parent=self.root)
             return
         out = (getattr(self, "_custom_last_scan_out", None)
                or self._custom_out_var.get().strip())
@@ -3741,7 +3781,7 @@ class App:
                 report = generate_report(
                     self._custom_groups, Path(out),
                     Path(self._custom_main_var.get()),
-                    0, self.settings,
+                    self._custom_total, self.settings,
                 )
                 self._custom_report_path = report
                 err_note = f"  ({count_of(err_count, 'error')})" if err_count else ""
@@ -5719,6 +5759,8 @@ class App:
             "applied":     False,
             "n_solo":      n_solo,
             "n_ambiguous": n_ambiguous,
+            "unread":      unread_notes(self._broken_files, []),
+            "unread_heic": any(is_heif(p) for p in self._broken_files),
             "space_saved": space_saved,
         }
         self._show_results_tab()
@@ -5742,6 +5784,7 @@ class App:
         if result.get("main_folder") and result.get("check_folder"):
             self._custom_scan_folders = (result["main_folder"], result["check_folder"])
         self._custom_broken = result["broken_files"]
+        self._custom_total = result.get("total_main", 0) + result.get("total_check", 0)
 
         n_groups = len(self._custom_groups)
         n_dups   = _count_duplicates(self._custom_groups)
@@ -5810,6 +5853,7 @@ class App:
         self.scan_records    = []
         self._scan_selection_cache = None
         self._broken_files   = []
+        self._lost_folders   = []
         self._solo_originals = []
 
         # Switch to Scan tab so user sees progress
@@ -5924,6 +5968,7 @@ class App:
         self.scan_groups     = []
         self.scan_records    = []
         self._broken_files   = []
+        self._lost_folders   = []
         self._solo_originals = []
         self.report_path     = None
         self._last_scan_info = {}
@@ -6083,6 +6128,7 @@ class App:
                 _already = [deserialize_record(r) for r in resume_state.records]
                 cb(f"Resuming — {len(_already)} files already hashed.", 0, 0, "Hashing")
                 failed: list = []
+                lost: list = []
 
                 # Build a merged cache: library + already-hashed records.
                 # The saved records are injected so they are not re-hashed;
@@ -6095,15 +6141,17 @@ class App:
                     stop_flag=self._stop_flag,
                     pause_flag=self._pause_flag,
                     failed_paths=failed,
+                    lost_folders=lost,
                     resume_records=_already,
                     # NOTE: the compare-scan resume paths DO write back here.
                     # Preserved as-is rather than normalized so Stage 4a stays
                     # behavior-preserving; asymmetry recorded in the commit.
                     writeback=False,
                 )
-                self._broken_files = failed
+                self._broken_files, self._lost_folders = failed, lost
             else:
                 cb("Discovering images…", 0, 1, "Discovery")
+                lost: list = []
                 failed: list = []
 
                 # ── Library cache injection ───────────────────────────────
@@ -6120,9 +6168,10 @@ class App:
                     stop_flag=self._stop_flag,
                     pause_flag=self._pause_flag,
                     failed_paths=failed,
+                    lost_folders=lost,
                     trust=_effective_trust,
                 )
-                self._broken_files = failed
+                self._broken_files, self._lost_folders = failed, lost
 
             if self._stop_flag[0]:
                 self.root.after(0, lambda: self._on_done("Stopped by user.", success=False))
@@ -6259,6 +6308,7 @@ class App:
                 f"{count_of(len(sure), 'group')}, {n_orig} kept, {count_of(n_prev, 'duplicate')}"
                 + (f", {n_ambiguous} to check by hand." if n_ambiguous else ".")
                 + (f"  {_kept_formats_text(len(kept_formats))}." if kept_formats else "")
+                + "".join(f"  {n}." for n in unread_notes(self._broken_files, self._lost_folders))
                 + (f"  {video_note}" if video_note else "")
             )
             self.root.after(0, lambda: self._on_done(
@@ -6479,6 +6529,8 @@ class App:
                 "n_solo":      n_solo,
                 "n_ambiguous": n_ambiguous,
                 "n_formats":   n_formats,
+                "unread":      unread_notes(self._broken_files, self._lost_folders),
+                "unread_heic": any(is_heif(p) for p in self._broken_files),
                 "space_saved": space_saved,
                 "duration_s":  _elapsed_s,
             })
@@ -6608,7 +6660,7 @@ class App:
             webbrowser.open(self.report_path.as_uri())
 
     def _open_inapp_report(self) -> None:
-        if not self.scan_groups and not self.scan_records:
+        if not self.scan_groups and not self.scan_records and not self._broken_files:
             error_handler.show_info(self.root, "No Results",
                 "No scan results yet. Run a scan first, then come back to review.")
             return

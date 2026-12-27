@@ -48,9 +48,11 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Iterable
 
 import false_positives
 from config import Settings, load_settings, user_data_path
+from media_formats import VIDEO_EXTENSIONS, walk_files
 from mover import move_groups, ops_log_path, start_new_run
 from scanner import DuplicateGroup, collect_images, find_groups, scan_skip_paths
 
@@ -148,7 +150,9 @@ def _print_groups(groups: list[DuplicateGroup], stream=None) -> tuple[int, int, 
 
 
 def _groups_to_dict(groups: "list[DuplicateGroup]", scan_folder: Path,
-                    out_folder: Path, settings, records_scanned: int) -> dict:
+                    out_folder: Path, settings, records_scanned: int,
+                    unread: "Iterable[Path]" = (), lost: "Iterable[Path]" = (),
+                    videos_skipped: int = 0) -> dict:
     """Build the JSON-serialisable result document.
 
     Deliberately records the settings that produced the result: a grouping is
@@ -198,7 +202,10 @@ def _groups_to_dict(groups: "list[DuplicateGroup]", scan_folder: Path,
             "movable_files": movable,
             "reclaimable_bytes": reclaimable,
             "ambiguous_groups": sum(1 for g in out_groups if g["is_ambiguous"]),
+            "videos_not_compared": videos_skipped,
         },
+        "unreadable_files": [str(p) for p in unread],
+        "unreadable_folders": [str(p) for p in lost],
         "groups": out_groups,
     }
 
@@ -317,7 +324,12 @@ def main(argv: "list[str] | None" = None) -> int:
             progress_cb=progress_cb,
             library_cache=lib_cache,
             trust_library=False,
+            failed_paths=(unread := []),
+            lost_folders=(lost := []),
         )
+        videos_skipped = len(walk_files(
+            scan_folder, VIDEO_EXTENSIONS, settings.recursive, skip_paths,
+            {s.strip() for s in settings.skip_names.split(",") if s.strip()}))
         groups, _ = find_groups(records, settings, progress_cb=progress_cb)
     except Exception as exc:
         print(f"ERROR: scan failed: {exc}", file=sys.stderr)
@@ -342,7 +354,7 @@ def main(argv: "list[str] | None" = None) -> int:
     # stderr while stdout stays pure JSON.
     if args.json:
         doc = _groups_to_dict(groups, scan_folder, out_folder, settings,
-                              len(records))
+                              len(records), unread, lost, videos_skipped)
         payload = json.dumps(doc, indent=2, ensure_ascii=False)
         if args.json == "-":
             print(payload)
@@ -361,9 +373,18 @@ def main(argv: "list[str] | None" = None) -> int:
         _report = sys.stdout
 
     print(f"\nScanned images    : {len(records):,}", file=_report)
+    for path in unread:
+        print(f"Could not read    : {path}", file=_report)
+    for path in lost:
+        print(f"Could not open    : {path} (folder)", file=_report)
+    if videos_skipped:
+        print(f"Videos            : {videos_skipped:,} not compared "
+              "(only the app compares videos)", file=_report)
     if not groups:
         print("Duplicate groups  : 0", file=_report)
-        print("\nNo duplicates found.", file=_report)
+        print("\nNo duplicates found"
+              + (" among the files that could be read." if unread or lost else "."),
+              file=_report)
         return 0
 
     movable_files, movable_bytes, ambiguous = _print_groups(groups, _report)

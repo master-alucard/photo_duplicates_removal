@@ -29,7 +29,7 @@ except ImportError:
 import false_positives
 import selection_rules
 import ui_icons
-from info_texts import count_of
+from info_texts import count_of, HEIC_HINT
 from theme import on_colour
 from media_decode import open_for_display
 from media_formats import is_heif
@@ -1387,9 +1387,7 @@ class ReportViewer(tk.Frame):
         if any(is_heif(p) for p in self._broken_files):
             _tklabel(
                 lst, bg=_M_BROKEN_TINT, fg=_M_TEXT2, justify=tk.LEFT, wraplength=820,
-                text="HEIC photos are usually fine. Windows needs two extensions from "
-                     "the Microsoft Store to show them: \"HEIF Image Extensions\" and "
-                     "\"HEVC Video Extensions\". Install both and scan again.",
+                text=HEIC_HINT,
                 font=("Segoe UI", 8), anchor=tk.W,
             ).pack(fill=tk.X, pady=(6, 0))
 

@@ -9,6 +9,24 @@ def count_of(n: int, word: str) -> str:
     return f"{n:,} {word}{'' if n == 1 else 's'}"
 
 
+HEIC_HINT = (
+    "HEIC photos are usually fine. Windows needs two extensions from the "
+    "Microsoft Store to show them: \"HEIF Image Extensions\" and \"HEVC Video "
+    "Extensions\". Install both and scan again.")
+
+
+def unread_notes(files, folders) -> "list[str]":
+    """What a scan could not look at, one sentence for each kind."""
+    notes = []
+    if files:
+        notes.append(f"{count_of(len(files), 'photo')} could not be read")
+    if folders:
+        shown = ", ".join(str(f) for f in list(folders)[:3])
+        more = f" and {len(folders) - 3:,} more" if len(folders) > 3 else ""
+        notes.append(f"{count_of(len(folders), 'folder')} could not be opened: {shown}{more}")
+    return notes
+
+
 # Each entry: key -> (title, detailed_explanation)
 INFO_TEXTS: dict[str, tuple[str, str]] = {
     "threshold": (
