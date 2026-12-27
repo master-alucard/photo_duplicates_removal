@@ -9,15 +9,15 @@ library cache, writes operations_log.json, and honours drive-disconnect pause.
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Callable, List, Optional
+
+from mover import _unique_path
 
 
 # ---------------------------------------------------------------------------
@@ -430,6 +430,12 @@ class MergeExecutor:
             if not self._dry_run:
                 try:
                     op.dst.parent.mkdir(parents=True, exist_ok=True)
+                    # The plan only knows files that were scanned.  A damaged,
+                    # small or newer file in main may hold the name, and both
+                    # shutil.move and copy2 would replace it without a word.
+                    free = _unique_path(op.dst)
+                    if free != op.dst:
+                        op.dst, op.renamed = free, True
                     if op.action == "move":
                         shutil.move(str(op.src), str(op.dst))
                         if self._library:
@@ -493,7 +499,6 @@ class MergeExecutor:
                 if not self._dry_run:
                     try:
                         trash_dir.mkdir(parents=True, exist_ok=True)
-                        from mover import _unique_path
                         dest = _unique_path(trash_dir / src.name)
                         shutil.move(str(src), str(dest))
                         trashed += 1
@@ -530,7 +535,6 @@ class MergeExecutor:
                     if not self._dry_run:
                         try:
                             trash_dir.mkdir(parents=True, exist_ok=True)
-                            from mover import _unique_path
                             dest = _unique_path(trash_dir / src.name)
                             shutil.move(str(src), str(dest))
                             trashed += 1
@@ -592,7 +596,8 @@ class MergeExecutor:
             for try_ext in (ext, ext.upper()):
                 sib = op.src.with_suffix(try_ext)
                 if sib.exists():
-                    sib_dst = _unique_sidecar_path(op.dst.parent / sib.name)
+                    # Same name as the photo, which may have been renamed.
+                    sib_dst = _unique_path(op.dst.with_suffix(sib.suffix))
                     try:
                         if op.action == "move":
                             shutil.move(str(sib), str(sib_dst))
@@ -633,15 +638,3 @@ class MergeExecutor:
                 f"[merger] failed to write operations log in {dest_root}: {_exc}",
                 file=sys.stderr,
             )
-
-
-def _unique_sidecar_path(path: Path) -> Path:
-    if not path.exists():
-        return path
-    stem, suffix, parent = path.stem, path.suffix, path.parent
-    counter = 1
-    while True:
-        candidate = parent / f"{stem}_{counter}{suffix}"
-        if not candidate.exists():
-            return candidate
-        counter += 1

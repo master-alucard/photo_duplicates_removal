@@ -432,7 +432,8 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "date subfolder:\n\n"
         "  • Rename — append _1, _2, … to the new file's stem (default, safe).\n"
         "  • Skip — leave the existing file in place; the source file is NOT moved.\n"
-        "  • Overwrite — delete the existing file and replace it.\n\n"
+        "  • Overwrite — replace a file that was there before. Photos of the same run "
+        "are never replaced; the second one gets _1.\n\n"
         "Recommended: Rename for safety. Use Overwrite only when re-running on "
         "the same source folder where you trust the source is authoritative."
     ),

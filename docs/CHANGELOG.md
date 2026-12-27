@@ -5,6 +5,33 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
+## v1.4.1 (2026-12-27)
+
+A safety update. Please install it if you use Merge or Organize by Date.
+
+### Fixed: photos could be lost
+- **Merge** never replaces a file in the main folder. When a file that the scan
+  did not record (damaged, very small, or added later) has the same name, the
+  merged photo now gets a number, like `IMG_1_1.jpg`. Before, it silently
+  replaced that file.
+- **Organize by Date** with "Overwrite" keeps both photos when two of them have
+  the same name and go to the same date folder. Before, only the last one stayed.
+- The preview of Organize by Date no longer deletes anything. Before, with
+  "Overwrite" selected, it removed the existing files.
+- "Overwrite" deletes the old file only after the new one is in place.
+- An edit file (XMP, AAE) keeps the same name as its photo after a merge.
+
+### Security
+- The library that reads photos (Pillow) is updated to version 13. It fixes
+  memory errors that a specially made JPEG or TIFF file could trigger.
+
+### Easier to read
+- Stronger text contrast on buttons, headers and the review screen, in light and
+  dark mode. The chosen scan mode stays readable while a scan runs.
+- The calibration window follows dark mode.
+- Help for "Protection Strength" was missing; the help for the similarity
+  threshold now matches the default.
+
 ## v1.4.0 (2026-12-27)
 
 Also includes everything from 1.3.0, which was not published on its own:

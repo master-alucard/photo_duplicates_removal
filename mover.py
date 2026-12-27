@@ -277,13 +277,17 @@ def _resolve_date(
     return None
 
 
-def _resolve_conflict(dest: Path, policy: str) -> "Path | None":
+def _resolve_conflict(dest: Path, policy: str, own: "set[str]") -> "Path | None":
     """
-    Apply the conflict policy when *dest* already exists.
+    Apply the conflict policy when *dest* already exists.  Changes no file.
+
+    *own* holds the photos of this run (see :func:`_real`): the ones being
+    sorted and the ones already placed.  "overwrite" is meant for older files
+    in the target, so it never replaces one of those.
 
     Returns:
       * a Path to write to ("rename" appends _1, _2, …; "overwrite" returns
-        ``dest`` unchanged after deleting the existing file)
+        ``dest`` unchanged, see :func:`_transfer`)
       * None when policy is "skip" and the destination already exists
         (caller should record as skipped and move on).
     """
@@ -291,14 +295,34 @@ def _resolve_conflict(dest: Path, policy: str) -> "Path | None":
         return dest
     if policy == "skip":
         return None
-    if policy == "overwrite":
-        try:
-            dest.unlink()
-        except Exception:
-            pass
+    if policy == "overwrite" and dest.is_file() and _real(dest) not in own:
         return dest
     # default → rename
     return _unique_path(dest)
+
+
+def _transfer(src: Path, dest: Path, operation: str) -> None:
+    """Move or copy *src* to *dest*.  A file already there is deleted only
+    after the new one is in place, and comes back if that fails."""
+    old = None
+    if dest.exists():
+        old = _unique_path(dest.with_name(dest.name + ".replaced"))
+        dest.rename(old)
+    try:
+        if operation == "copy":
+            shutil.copy2(str(src), str(dest))
+        else:
+            shutil.move(str(src), str(dest))
+    except Exception:
+        if old is not None and src.exists():
+            dest.unlink(missing_ok=True)            # a cut-off copy
+            old.rename(dest)
+        raise
+    if old is not None:
+        try:
+            old.unlink()
+        except OSError:
+            pass            # locked: an extra *.replaced file stays behind
 
 
 def organize_by_date_standalone(
@@ -387,6 +411,8 @@ def organize_by_date_standalone(
     operations: list[dict] = [] if log is None else log.operations
     moved = copied = skipped = errors = no_date = 0
     sidecar_count = 0
+    real_src = src_folder.resolve()
+    own = {_norm(real_src / p.relative_to(src_folder)) for p in files}
 
     for i, src_path in enumerate(files):
         if stop_flag and stop_flag[0]:
@@ -418,7 +444,7 @@ def organize_by_date_standalone(
             })
             continue
 
-        resolved = _resolve_conflict(dest, conflict_policy)
+        resolved = _resolve_conflict(dest, conflict_policy, own)
         if resolved is None:
             skipped += 1
             operations.append({
@@ -428,6 +454,7 @@ def organize_by_date_standalone(
             })
             continue
         dest = resolved
+        own.add(_real(dest))
 
         op = {
             "type": "organize", "op": operation,
@@ -445,11 +472,10 @@ def organize_by_date_standalone(
             number = log.begin(op)
             try:
                 dest_dir.mkdir(parents=True, exist_ok=True)
+                _transfer(src_path, dest, operation)
                 if operation == "copy":
-                    shutil.copy2(str(src_path), str(dest))
                     copied += 1
                 else:
-                    shutil.move(str(src_path), str(dest))
                     moved += 1
                 op["status"] = "moved" if operation == "move" else "copied"
                 log.note(number)
@@ -509,6 +535,11 @@ def organize_by_date_standalone(
 
 def _norm(path) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _real(path: Path) -> str:
+    """Like _norm, with junctions and mapped drives in the folder resolved."""
+    return _norm(path.parent.resolve() / path.name)
 
 
 def revert_operations(

@@ -1,0 +1,4 @@
+# Install after requirements.txt:  pip install --no-deps -r requirements-pillow.txt
+# ttkbootstrap 1.x asks for Pillow below 13, but works with 13, which fixes
+# memory errors in reading damaged or hostile JPEG and TIFF files.
+Pillow>=13.0.0,<14

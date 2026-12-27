@@ -67,6 +67,7 @@ source .venv/bin/activate
 
 ```bash
 pip install -r requirements.txt
+pip install --no-deps -r requirements-pillow.txt
 ```
 
 ### 5. Launch the app
@@ -117,10 +118,10 @@ python deduper.py --scan "D:\Photos" --json - | jq '.summary'
 
 ## Requirements
 
-All required packages are listed in `requirements.txt`:
+All required packages are listed in `requirements.txt`. Pillow 13, which has
+important security fixes, is installed after them from `requirements-pillow.txt`:
 
 ```
-Pillow>=10.0.0
 imagehash>=4.3.1
 piexif>=1.1.3
 PyWavelets
@@ -136,6 +137,7 @@ Install everything at once:
 
 ```bash
 pip install -r requirements.txt
+pip install --no-deps -r requirements-pillow.txt
 ```
 
 ### Verify the installation
@@ -153,6 +155,7 @@ If you get a `ModuleNotFoundError`, reinstall requirements:
 
 ```bash
 pip install --upgrade -r requirements.txt
+pip install --upgrade --no-deps -r requirements-pillow.txt
 ```
 
 > **RAW files:** 34 RAW file types are scanned through rawpy, among them `.CR2`,
