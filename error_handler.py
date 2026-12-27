@@ -313,6 +313,10 @@ def show_note(
     win._buttons = made                     # type: ignore[attr-defined]  (tests)
 
     win.bind("<Escape>", lambda _: win.destroy())
+    if [text for text, _value in buttons] == ["Yes", "No"]:     # as in Windows' own
+        for text, value in buttons:
+            for key in (text[0].lower(), text[0]):
+                win.bind(f"<KeyPress-{key}>", lambda _e, v=value: _close(v))
 
     # Centre over parent
     win.update_idletasks()
@@ -400,13 +404,14 @@ def _classify_exception(exc: BaseException) -> str:
     if isinstance(exc, (FileNotFoundError, OSError)):
         import re as _re
         _drive_m = _re.search(r"'([A-Za-z]:\\)'", _raw_msg)
-        if _drive_m or "cannot find the path" in msg or "winerror 3" in msg:
-            _drive_label = _drive_m.group(1) if _drive_m else "the drive"
+        if (_drive_m or "cannot find the path" in msg or "winerror 3" in msg
+                or "no longer available" in msg):
+            _what = f"Drive {_drive_m.group(1)}" if _drive_m else "The drive or folder"
             return (
-                f"Drive {_drive_label} is not available.\n"
+                f"{_what} is not available.\n"
                 "Reconnect the drive and try again.\n\n"
                 "If the folder has moved to a different drive letter, update the\n"
-                "Source / Output folder paths in Settings."
+                "Source / Output folder on the Scan tab."
             )
     if isinstance(exc, FileNotFoundError) or "no such file" in msg:
         return (
@@ -433,10 +438,8 @@ def _classify_exception(exc: BaseException) -> str:
             "This usually happens with a very large folder of near-identical "
             "images (e.g. thousands of blank screenshots or document scans).\n\n"
             "Try one of the following:\n"
-            "  • Lower the 'Max group size' setting (Settings → Advanced) to "
-            "something between 20 and 50 so runaway groups are split sooner.\n"
-            "  • Raise the pHash threshold so trivial 1-bit matches are not "
-            "chained into one mega-group.\n"
+            "  • Lower the Similarity Threshold, so that fewer photos are "
+            "chained into one group.\n"
             "  • Scan a sub-folder at a time."
         )
     if "rawpy" in msg or "libraw" in msg.lower():

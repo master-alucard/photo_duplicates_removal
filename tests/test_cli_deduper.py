@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import pytest
 from PIL import Image, ImageDraw
 
 import deduper
@@ -387,3 +388,24 @@ class TestJsonExport(_CliTestBase):
                                    "--json", str(self.tmp / "photo_a.jpg" / "x.json"))
         self.assertEqual(code, 1)
         self.assertIn("could not write JSON", err.getvalue())
+
+
+@pytest.mark.parametrize("target", ["-", "x.json"])
+def test_file_names_the_console_cannot_show(tmp_path, target):
+    """A pipe on Windows uses the old code page; Cyrillic stopped the run."""
+    import json
+    import os
+    import subprocess
+    from test_scan_characterization import _make_photo
+    (tmp_path / "in").mkdir()
+    for name in ("a.jpg", "Фото.jpg"):
+        _make_photo(tmp_path / "in" / name, 3)
+    root = Path(__file__).parent.parent
+    run = subprocess.run(
+        [sys.executable, str(root / "deduper.py"), "--scan", "in", "--json", target],
+        cwd=tmp_path, capture_output=True, timeout=120,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert run.returncode == 0, run.stderr.decode("cp1252")
+    text = run.stdout.decode() if target == "-" else (
+        tmp_path / target).read_text(encoding="utf-8")
+    assert "Фото.jpg" in json.dumps(json.loads(text), ensure_ascii=False)

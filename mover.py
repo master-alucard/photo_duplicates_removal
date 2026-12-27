@@ -11,10 +11,11 @@ import os
 import shutil
 import stat
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Any, Callable, Iterable, List, Optional
 
 
 OPS_LOG_VERSION = 1
@@ -84,6 +85,52 @@ def os_trash_available() -> bool:
         return False
 
 
+def uses_recycle_bin(settings) -> bool:
+    """True when removed files go to the Recycle Bin and not to trash/."""
+    return bool(getattr(settings, "use_os_trash", False)) and os_trash_available()
+
+
+def has_recycle_bin(path: Path) -> bool:
+    """True when Windows keeps *path* in the Recycle Bin after deleting it.
+
+    There is none on network drives and USB sticks, it can be switched off for
+    a drive, and a file larger than it is deleted at once.  All of that happens
+    without a word, so those files have to go to the trash folder instead.
+    """
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    import winreg
+    try:
+        real = path.parent.resolve()
+        root = real.anchor
+        if not root or ctypes.windll.kernel32.GetDriveTypeW(root) != 3:     # DRIVE_FIXED
+            return False
+        name = ctypes.create_unicode_buffer(64)
+        if not ctypes.windll.kernel32.GetVolumeNameForVolumeMountPointW(root, name, 64):
+            return False
+        guid = name.value[name.value.index("{"):name.value.index("}") + 1]
+        size = path.stat().st_size
+    except (OSError, ValueError):
+        return False
+
+    def value(hive, key: str, entry: str) -> int:
+        try:
+            with winreg.OpenKey(hive, key) as opened:
+                return int(winreg.QueryValueEx(opened, entry)[0])
+        except (OSError, TypeError, ValueError):
+            return 0
+    policy = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+    volume = (r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume"
+              + "\\" + guid)
+    if (value(winreg.HKEY_CURRENT_USER, policy, "NoRecycleFiles")
+            or value(winreg.HKEY_LOCAL_MACHINE, policy, "NoRecycleFiles")
+            or value(winreg.HKEY_CURRENT_USER, volume, "NukeOnDelete")):
+        return False
+    room = value(winreg.HKEY_CURRENT_USER, volume, "MaxCapacity")       # in MB
+    return not room or size < room * 1024 * 1024
+
+
 def _send_to_os_trash(path: Path) -> None:
     """Send one file to the OS Recycle Bin / Trash. Raises on failure."""
     import send2trash
@@ -144,17 +191,99 @@ def belongs_to_raw(sidecar: Path, photo: Path) -> bool:
             and any(_safe_exists(photo.with_suffix(ext)) for ext in ORGANIZE_RAW_EXTENSIONS))
 
 
-def _transfer_sidecar(sib: Path, photo_dest: Path, operation: str) -> "Path | None":
+def _transfer_sidecar(sib: Path, photo_dest: Path, operation: str,
+                      log: "OpsLog", entry: dict) -> "Path | None":
     """Bring an edit file next to its photo, under the name the photo has there.
 
-    Returns where it went; None when a RAW and its JPEG share the file and the
-    other one already brought a copy."""
+    *entry* goes into *log* before that.  Returns where the file went; None
+    when a RAW and its JPEG share it and the other one already brought a copy.
+    """
     dest = photo_dest.with_suffix(sib.suffix)
     if operation == "copy" and dest.exists() and filecmp.cmp(sib, dest, shallow=False):
         return None
     dest = _unique_path(dest)
-    _transfer(sib, dest, operation)
+    log.run({**entry, "from": str(sib), "to": str(dest)},
+            lambda: _transfer(sib, dest, operation), operation)
     return dest
+
+
+# ── is the photo to keep still there? ────────────────────────────────────────
+
+def _unchanged(path: Path, size: "Optional[int]", written: float) -> bool:
+    """True when *path* still is the file that was scanned.  0 is "unknown"."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    # Some drives round the time to two seconds.
+    return ((not size or st.st_size == size)
+            and (not written or abs(st.st_mtime - written) <= 2))
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        first, second = os.stat(a), os.stat(b)
+    except OSError:
+        return False
+    # Two hard links are two names of their own: one of them may go.
+    return bool(first.st_ino) and first.st_nlink < 2 and (
+        (first.st_dev, first.st_ino, first.st_size, first.st_mtime_ns)
+        == (second.st_dev, second.st_ino, second.st_size, second.st_mtime_ns))
+
+
+def pixels(rec) -> int:
+    """0 when unknown."""
+    return (getattr(rec, "width", 0) or 0) * (getattr(rec, "height", 0) or 0)
+
+
+def least_pixels(own: int, kept: "Iterable[int]") -> float:
+    """How large a kept copy has to be to stand in for a duplicate with *own*
+    pixels: about as large, or as the largest one the scan kept.  A thumbnail
+    that is still there does not replace the photo."""
+    return 0.9 * min(own, max(kept, default=0))
+
+
+def _why_not(rec, group, chosen: "set[Path]") -> str:
+    """Why the duplicate *rec* has to stay, or ""."""
+    if not _unchanged(rec.path, getattr(rec, "file_size", 0), getattr(rec, "written", 0.0)):
+        return "was changed after it was scanned. " + (
+            "Scan again." if getattr(rec, "written", 0.0) else
+            "Scan again, with \"Skip file change check\" turned off.")
+    if not group.originals:
+        return ""
+    least = least_pixels(pixels(rec), [pixels(r) for r in group.originals])
+    kept = [r for r in group.originals if r.path not in chosen]
+    itself = None
+    for r in kept:                          # the first good one is enough
+        if (not pixels(r) or pixels(r) >= least) and _unchanged(
+                r.path, getattr(r, "file_size", 0), getattr(r, "written", 0.0)):
+            if not _same_file(r.path, rec.path):
+                return ""
+            itself = r.path
+    if itself:
+        return f"stays, because it is the file to keep itself: {itself}"
+    names = ", ".join(r.path.name for r in (kept or group.originals)[:3])
+    return f"stays, because the file to keep is gone or was changed: {names}. Scan again."
+
+
+def safe_to_remove(groups: Iterable, paths: "Iterable[Path]") -> "tuple[list[Path], list[str]]":
+    """Split *paths* into (duplicates that may go, reasons for the others).
+
+    Between the scan and the move a photo can be deleted, replaced or edited by
+    another program.  A duplicate may only go while the file it is a copy of is
+    there and still the one that was compared.
+    """
+    paths = list(dict.fromkeys(paths))
+    chosen = set(paths)
+    reasons: "dict[Path, str]" = {}
+    for group in groups:
+        for rec in group.previews or []:
+            if (rec.path in chosen and rec.path not in reasons
+                    and _safe_exists(rec.path)):        # the move names missing ones
+                why = _why_not(rec, group, chosen)
+                if why:
+                    reasons[rec.path] = f"{rec.path.name}: {why}"
+    return [p for p in paths if p not in reasons], list(reasons.values())
 
 
 def trash_files(
@@ -180,8 +309,17 @@ def trash_files(
             deliberately NOT revertable by revert_operations -- the app cannot
             know where the OS put the file. Recovery is through the Recycle Bin.
             Falls back to the trash_dir behaviour when send2trash is missing, so
-            a missing optional dependency can never silently skip the move.
+            a missing optional dependency can never silently skip the move, and
+            for files Windows would delete for good (see has_recycle_bin).
+
+    Raises UndoLogBusy when the undo log cannot be opened or written and nothing
+    was moved yet; later on the rest stays and *error_list* says why.
     """
+    with undo_lock(log_folder or trash_dir.parent):
+        return _trash_files(paths, trash_dir, dry_run, use_os_trash, moved_out, log_folder)
+
+
+def _trash_files(paths, trash_dir, dry_run, use_os_trash, moved_out, log_folder):
     if use_os_trash and not os_trash_available():
         use_os_trash = False   # degrade to the folder move rather than failing
 
@@ -202,30 +340,30 @@ def trash_files(
     errors: list[str] = []
     log = None if dry_run else OpsLog(log_folder or trash_dir.parent)
 
-    for p in paths:
+    for i, p in enumerate(paths):
         if not _safe_exists(p):
             errors.append(f"{p.name}: file not found")
             continue
 
-        dest = None if use_os_trash else _unique_path(trash_dir / p.name)
+        dest = (None if use_os_trash and has_recycle_bin(p)
+                else _unique_path(trash_dir / p.name))
         if log is not None:
             op = {"type": "trash", "from": str(p),
-                  "to": "<os-trash>" if dest is None else str(dest),
-                  "status": "moving"}
+                  "to": "<os-trash>" if dest is None else str(dest)}
             if dest is None:
                 op["os_trash"] = True
-            number = log.begin(op)
             try:
-                if dest is None:
-                    _send_to_os_trash(p)
-                else:
-                    _transfer(p, dest)
-                op["status"] = "moved"
+                if dest is not None and use_os_trash:
+                    _ensure_trash_dir(trash_dir)
+                log.run(op, lambda: (_send_to_os_trash(p) if dest is None
+                                     else _transfer(p, dest)))
+            except UndoLogBusy as exc:
+                if not moved:
+                    raise
+                errors += [str(exc), *(f"{q.name}: not moved" for q in paths[i + 1:])]
+                break
             except Exception as exc:
                 errors.append(f"{p.name}: {exc}")
-                op["status"] = f"error: {exc}"
-            log.note(number)
-            if op["status"] != "moved":
                 continue
         moved += 1
         if moved_out is not None:
@@ -239,9 +377,11 @@ def trash_files(
 
 def recycled_count(ops_log_path: Path) -> int:
     """How many files of this log are in the Windows Recycle Bin, where
-    "Revert" cannot get them."""
-    return sum(1 for op in OpsLog(ops_log_path.parent, append=True).operations
-               if op.get("os_trash") and op.get("status") == "moved")
+    "Revert" cannot get them.  Those restored by hand do not count."""
+    with undo_lock(ops_log_path.parent):
+        operations = OpsLog(ops_log_path.parent, append=True).operations
+    return sum(1 for op in operations if op.get("os_trash") and op.get("status") == "moved"
+               and not _safe_exists(Path(op["from"])))
 
 
 def move_groups(
@@ -249,73 +389,97 @@ def move_groups(
     output_folder: Path,
     dry_run: bool = False,
     use_os_trash: bool = False,
+    moved_out: Optional[list] = None,
+    problems: Optional[list] = None,
 ) -> tuple[int, int]:
     """
     Move duplicate previews to trash/ only, or to the Recycle Bin with
-    *use_os_trash* (see trash_files). Originals are never touched.
+    *use_os_trash* (see trash_files). Originals are never touched, and a
+    duplicate stays when its original is gone (see safe_to_remove).
     Returns (moved_count, error_count).
     Writes operations_log.json in output_folder.
+
+    *moved_out* receives ``(from, to)`` as in trash_files, *problems* a line for
+    every file that stayed.  Raises UndoLogBusy like trash_files.
     """
+    with undo_lock(output_folder):
+        return _move_groups(groups, output_folder, dry_run, use_os_trash,
+                            [] if moved_out is None else moved_out,
+                            [] if problems is None else problems)
+
+
+def _move_groups(groups, output_folder, dry_run, use_os_trash, moved_out, problems):
     trash_dir = output_folder / "trash"
     use_os_trash = use_os_trash and os_trash_available()
 
     if not dry_run:
-        if use_os_trash:
-            output_folder.mkdir(parents=True, exist_ok=True)     # for the log
+        if use_os_trash:                    # the log needs a folder, trash/ comes later
+            output_folder.mkdir(parents=True, exist_ok=True)
         else:
             _ensure_trash_dir(trash_dir)
 
     moved_previews = 0
     error_count = 0
     log = None if dry_run else OpsLog(output_folder)
+    # Ambiguous groups are flagged for manual review — never move their files
+    jobs = [(group, preview) for group in groups
+            if not getattr(group, "is_ambiguous", False) for preview in group.previews]
+    chosen = {preview.path for _group, preview in jobs}
 
-    for group in groups:
-        # Ambiguous groups are flagged for manual review — never move their files
-        if getattr(group, "is_ambiguous", False):
+    for i, (group, preview) in enumerate(jobs):
+        op = {
+            "group_id": getattr(group, "group_id", "unknown"),
+            "type": "preview",
+            "from": str(preview.path),
+            "to": "",
+        }
+        there = _safe_exists(preview.path)
+        why = _why_not(preview, group, chosen) if there else "file not found"
+        if why:
+            op["status"] = f"skipped: {why}"
+            if log is not None:
+                log.add(op)
+            problems.append(f"{preview.path.name}: {why}")
+            error_count += 1
+            continue
+        if log is None:
+            moved_previews += 1
             continue
 
-        group_id = getattr(group, "group_id", "unknown")
-
-        for preview in group.previews:
-            op = {
-                "group_id": group_id,
-                "type": "preview",
-                "from": str(preview.path),
-                "to": "",
-            }
-            if not _safe_exists(preview.path):
-                op["status"] = "skipped: file not found"
-                if log is not None:
-                    log.add(op)
-                error_count += 1
-                continue
-            if log is None:
-                moved_previews += 1
-                continue
-
-            if use_os_trash:
-                op.update(to="<os-trash>", os_trash=True, status="moving")
-            else:
-                dest = _unique_path(trash_dir / preview.path.name)
-                op.update(to=str(dest), status="moving")
-            number = log.begin(op)
-            try:
-                if use_os_trash:
-                    _send_to_os_trash(preview.path)
-                else:
-                    _transfer(preview.path, dest)
-                    preview.path = dest
-                moved_previews += 1
-                op["status"] = "moved"
-            except Exception as exc:
-                op["status"] = f"error: {exc}"
-                error_count += 1
-            log.note(number)
+        source, dest = preview.path, None
+        if use_os_trash and has_recycle_bin(source):
+            op.update(to="<os-trash>", os_trash=True)
+        else:
+            dest = _unique_path(trash_dir / source.name)
+            op.update(to=str(dest))
+        try:
+            if dest is not None and use_os_trash:
+                _ensure_trash_dir(trash_dir)
+            log.run(op, lambda: (_send_to_os_trash(source) if dest is None
+                                 else _transfer(source, dest)))
+        except UndoLogBusy as exc:
+            if not moved_previews:
+                raise
+            problems.append(f"{count_left(len(jobs) - i)} not moved. {exc}")
+            error_count += len(jobs) - i
+            break
+        except Exception as exc:
+            problems.append(f"{source.name}: {exc}")
+            error_count += 1
+            continue
+        moved_previews += 1
+        moved_out.append((source, dest))
+        if dest is not None:
+            preview.path = dest
 
     if log is not None:
         log.save()
 
     return moved_previews, error_count
+
+
+def count_left(n: int) -> str:
+    return f"{n:,} file was" if n == 1 else f"{n:,} files were"
 
 
 # ── Standalone "Organize by Date" engine ─────────────────────────────────────
@@ -330,6 +494,7 @@ SIDECAR_EXTENSIONS = {".xmp", ".aae"}
 from media_formats import (  # noqa: E402
     IMAGE_EXTENSIONS as ORGANIZE_IMAGE_EXTENSIONS,
     RAW_EXTENSIONS as ORGANIZE_RAW_EXTENSIONS,
+    walk_files,
 )
 
 
@@ -415,8 +580,19 @@ def organize_by_date_standalone(
 
     Returns a result dict with counters and an operations list.  Writes
     ``operations_log.json`` next to the chosen destination root so the
-    standard :func:`revert_operations` continues to work.
+    standard :func:`revert_operations` continues to work.  ``problem`` in the
+    result says why a run ended early, ``lost_folders`` what could not be read.
     """
+    with undo_lock(src_folder if in_place or out_folder is None else out_folder):
+        return _organize(
+            src_folder, out_folder, in_place, operation, date_format, use_exif,
+            use_filename, use_mtime, unknown_folder, conflict_policy, recursive,
+            include_raw, move_sidecars, dry_run, progress_cb, stop_flag)
+
+
+def _organize(src_folder, out_folder, in_place, operation, date_format, use_exif,
+              use_filename, use_mtime, unknown_folder, conflict_policy, recursive,
+              include_raw, move_sidecars, dry_run, progress_cb, stop_flag) -> dict:
     src_folder = Path(src_folder)
     if not src_folder.exists() or not src_folder.is_dir():
         raise FileNotFoundError(f"Source folder not found: {src_folder}")
@@ -440,25 +616,10 @@ def organize_by_date_standalone(
     if progress_cb:
         progress_cb("Scanning source folder…", 0, 0, "Scanning")
 
-    files: list[Path] = []
-    if recursive:
-        iterator = src_folder.rglob("*")
-    else:
-        iterator = src_folder.iterdir()
-
-    # Skip date-target subfolders that we'd create ourselves so re-running
-    # the operation in-place doesn't churn already-organized files.
-    for p in iterator:
-        if stop_flag and stop_flag[0]:
-            break
-        try:
-            if not p.is_file():
-                continue
-            if p.suffix.lower() not in exts:
-                continue
-            files.append(p)
-        except Exception:
-            continue
+    # The walk of the scan: photos in a Recycle Bin or in the app's own trash
+    # folder were removed, they are not sorted back in.
+    lost: list[Path] = []
+    files = [path for _folder, path in walk_files(src_folder, exts, recursive, lost=lost)]
 
     total = len(files)
     if total == 0:
@@ -467,7 +628,8 @@ def organize_by_date_standalone(
         return {
             "scanned": 0, "moved": 0, "copied": 0, "skipped": 0,
             "errors": 0, "no_date": 0, "operations": [], "dry_run": dry_run,
-            "dest_root": str(dest_root),
+            "dest_root": str(dest_root), "problem": "",
+            "lost_folders": [str(p) for p in lost],
         }
 
     # ── Phase 2: organize ────────────────────────────────────────────────
@@ -477,6 +639,8 @@ def organize_by_date_standalone(
     moved = copied = skipped = errors = no_date = 0
     sidecar_count = 0
     left_overs: list[str] = []          # replaced files that could not be deleted
+    sidecar_errors: list[str] = []
+    problem = ""
     real_folder = {d: d.resolve() for d in {p.parent for p in files}}
     own = {_norm(real_folder[p.parent] / p.name) for p in files}
 
@@ -533,20 +697,17 @@ def organize_by_date_standalone(
                 copied += 1
             operations.append(op)
         else:
-            op["status"] = "moving" if operation == "move" else "copying"
-            number = log.begin(op)
             try:
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 own.add(_real(dest))        # only now: Windows may shorten a new folder's name
-                left_over = _transfer(src_path, dest, operation)
+                left_over = log.run(
+                    op, lambda: _transfer(src_path, dest, operation), operation)
                 if left_over is not None:
                     left_overs.append(str(left_over))
                 if operation == "copy":
                     copied += 1
                 else:
                     moved += 1
-                op["status"] = "moved" if operation == "move" else "copied"
-                log.note(number)
 
                 # Co-locate sidecars (xmp / aae)
                 if move_sidecars:
@@ -560,25 +721,22 @@ def organize_by_date_standalone(
                                 or belongs_to_raw(sib, src_path)):
                             continue
                         try:
-                            sib_dest = _transfer_sidecar(sib, dest, operation)
-                            if sib_dest is None:
-                                continue
-                            sidecar_count += 1
-                            log.add({
-                                "type": "organize_sidecar", "op": operation,
-                                "from": str(sib), "to": str(sib_dest),
-                                "status": "moved" if operation == "move" else "copied",
-                            })
+                            if _transfer_sidecar(
+                                    sib, dest, operation, log,
+                                    {"type": "organize_sidecar", "op": operation}):
+                                sidecar_count += 1
+                        except UndoLogBusy as exc:
+                            sidecar_errors.append(str(sib))
+                            raise
                         except Exception as exc:
-                            log.add({
-                                "type": "organize_sidecar", "op": operation,
-                                "from": str(sib), "to": str(dest.with_suffix(sib.suffix)),
-                                "status": f"error: {exc}",
-                            })
-            except Exception as exc:
-                op["status"] = f"error: {exc}"
-                errors += 1
-                log.note(number)
+                            sidecar_errors.append(f"{sib}: {exc}")
+            except UndoLogBusy as exc:
+                if not moved + copied:
+                    raise
+                problem = str(exc)
+                break
+            except Exception:
+                errors += 1                 # the log has the reason
 
     if log is not None and operations:
         log.save()
@@ -595,9 +753,12 @@ def organize_by_date_standalone(
         "no_date": no_date,
         "sidecars": sidecar_count,
         "left_overs": left_overs,
+        "sidecar_errors": sidecar_errors,
         "operations": operations,
         "dry_run": dry_run,
         "dest_root": str(dest_root),
+        "problem": problem,
+        "lost_folders": [str(p) for p in lost],
     }
 
 
@@ -624,7 +785,12 @@ def revert_operations(
     Returns (reverted_count, error_count).  *restored_out* receives
     ``(old location, location in the trash, where it is now)`` per file.
     """
-    log = OpsLog(ops_log_path.parent, append=True)
+    with undo_lock(ops_log_path.parent):
+        return _revert(OpsLog(ops_log_path.parent, append=True),
+                       group_ids, paths, restored_out)
+
+
+def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None) -> "tuple[int, int]":
     wanted = None if paths is None else {_norm(p) for p in paths}
     reverted = 0
     errors = 0
@@ -679,10 +845,36 @@ def ops_log_path(output_folder: Path) -> Path:
 class UndoLogBusy(OSError):
     """The undo log cannot be read or replaced, so nothing may be moved."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, reason: str = "") -> None:
         super().__init__(
+            f"The undo list cannot be written:\n{path}\n{reason}\n"
+            "Free some disk space or choose another output folder. "
+            "Files are only moved when they can be brought back." if reason else
             f"The undo list is in use by another program or cannot be opened:\n{path}\n"
             "Close that program and try again. Nothing was moved.")
+
+
+_folder_locks: "dict[str, threading.RLock]" = {}
+_folder_locks_guard = threading.Lock()
+
+
+def undo_lock(folder: "Path | str") -> "threading.RLock":
+    """Held while files are moved or brought back, one per undo log.
+
+    Two threads with a log each in memory overwrite what the other has noted:
+    files moved during a "Revert All" could never be brought back.
+    """
+    with _folder_locks_guard:
+        return _folder_locks.setdefault(_norm(folder), threading.RLock())
+
+
+def undo_log_in_use(folder: "Path | str") -> bool:
+    """For the window's own thread, which must not wait for a long move."""
+    lock = undo_lock(folder)
+    if lock.acquire(blocking=False):
+        lock.release()
+        return False
+    return True
 
 
 # How often and how long to wait for a program that holds the log, for example
@@ -703,6 +895,11 @@ def _retry(call):
             time.sleep(_LOG_WAIT)
 
 
+# Status in the undo log before and after a transfer.  Revert undoes moves
+# only; copies stay.
+_STATUS = {"move": ("moving", "moved"), "copy": ("copying", "copied")}
+
+
 class OpsLog:
     """operations_log.json: what was moved where since the last scan.
 
@@ -714,9 +911,10 @@ class OpsLog:
       forgotten when the program or the PC goes down half way.
     """
 
-    def __init__(self, folder: Path, new_run: bool = False, append: bool = False) -> None:
-        self.path = ops_log_path(folder)
-        self._journal_path = self.path.with_name("operations_log.journal")
+    def __init__(self, folder: Path, new_run: bool = False, append: bool = False,
+                 name: str = "operations_log.json") -> None:
+        self.path = folder / name
+        self._journal_path = self.path.with_suffix(".journal")
         self._journal = None
         data, self._damaged = self._read()
         self.operations: list[dict] = data.get("operations", [])
@@ -742,7 +940,9 @@ class OpsLog:
         except ValueError:
             damaged = True
         try:
-            lines = self._journal_path.read_text(encoding="utf-8").splitlines()
+            # Cut off inside a letter: only that line is lost.
+            lines = self._journal_path.read_text(
+                encoding="utf-8", errors="replace").splitlines()
         except OSError:
             lines = []
         known = data.setdefault("operations", [])
@@ -762,50 +962,83 @@ class OpsLog:
             self.save()                     # fold in what only the journal knows
         try:
             stamp = datetime.fromtimestamp(self.path.stat().st_mtime)
-            _retry(lambda: os.replace(self.path, _unique_path(self.path.with_name(
-                f"operations_log_{stamp:%Y-%m-%d_%H%M%S}.json"))))
+            aside = self.path.with_name(f"operations_log_{stamp:%Y-%m-%d_%H%M%S}.json")
+            _retry(lambda: os.replace(self.path, _unique_path(aside)))
+            if self._damaged and self.operations:
+                # The journal still knows these moves; they get a log of their own.
+                self._write(_unique_path(aside))
+                self._journal_path.unlink()
         except OSError as exc:              # a new log would overwrite this one
             raise UndoLogBusy(self.path) from exc
 
-    def begin(self, op: dict) -> int:
-        """Note a move that is about to happen; returns its number."""
+    def run(self, op: dict, action: Callable, kind: str = "move") -> Any:
+        """Do *action*, which moves or copies the file *op* describes.
+
+        Written down before it starts.  When that is not possible, on a full
+        disk for example, UndoLogBusy is raised and nothing is moved.
+        """
+        before, after = _STATUS[kind]
+        op["status"] = before
         self.operations.append(op)
         number = len(self.operations) - 1
-        if self._journal is None:
-            self.save()                     # so that the log exists from now on
-            try:
+        try:
+            if self._journal is None:
+                if not self.path.exists():
+                    self._write()           # so that the log exists from now on
                 self._journal = open(self._journal_path, "a", encoding="utf-8")
-            except OSError as exc:
-                print(f"[mover] no journal: {exc}", file=sys.stderr)
-        self.note(number)
-        return number
+            self._put(number)
+        except (OSError, ValueError) as exc:
+            self.operations.pop()
+            self._close_journal()
+            raise UndoLogBusy(self.path, getattr(exc, "strerror", "") or str(exc)) from exc
+        try:
+            result = action()
+            op["status"] = after
+            return result
+        except Exception as exc:
+            op["status"] = f"error: {exc}"
+            raise
+        finally:
+            self._note(number)
 
     def add(self, op: dict) -> None:
         """Record something that needs no undo, or has already happened."""
         self.operations.append(op)
-        self.note(len(self.operations) - 1)
+        self._note(len(self.operations) - 1)
 
-    def note(self, number: int) -> None:
-        """Write the present state of one move."""
+    def _put(self, number: int) -> None:
+        # Plain ASCII: Windows allows file names that UTF-8 cannot hold.
+        self._journal.write(json.dumps([number, self.operations[number]]) + "\n")
+        self._journal.flush()
+
+    def _note(self, number: int) -> None:
+        """Write the present state of one move.  Without it the entry stays at
+        "moving", which is enough to bring the file back."""
         if self._journal is None:
             return
         try:
-            self._journal.write(json.dumps([number, self.operations[number]],
-                                           ensure_ascii=False) + "\n")
-            self._journal.flush()
+            self._put(number)
         except (OSError, ValueError):
             pass
 
-    def _write(self) -> None:
+    def _close_journal(self) -> None:
+        journal, self._journal = self._journal, None
+        if journal is not None:
+            try:
+                journal.close()
+            except OSError:                 # a full disk, once more
+                pass
+
+    def _write(self, place: Optional[Path] = None) -> None:
         """Replace the file in one step: a half-written log is worth nothing."""
-        temp = self.path.with_name("operations_log.tmp")
+        temp = self.path.with_suffix(".tmp")
         temp.write_text(json.dumps({
             "version": OPS_LOG_VERSION,
             "timestamp": datetime.now().isoformat(),
             "finished": self.finished,
             "operations": self.operations,
-        }, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(temp, self.path)
+        }, indent=2), encoding="utf-8")
+        os.replace(temp, place or self.path)
 
     def save(self) -> None:
         try:
@@ -813,9 +1046,7 @@ class OpsLog:
         except OSError as exc:              # the journal still has everything
             print(f"[mover] could not write {self.path}: {exc}", file=sys.stderr)
             return
-        if self._journal is not None:
-            self._journal.close()
-            self._journal = None
+        self._close_journal()
         try:
             self._journal_path.unlink(missing_ok=True)
         except OSError:
@@ -827,14 +1058,112 @@ def start_new_run(output_folder: Path) -> None:
     the files of the previous scan can still be reverted."""
     if not _safe_exists(ops_log_path(output_folder)):
         return
-    try:
-        log = OpsLog(output_folder, append=True)
-    except UndoLogBusy as exc:              # the next move adds to the old log
-        print(f"[mover] {exc}", file=sys.stderr)
-        return
-    if not log._damaged:
-        log.finished = True
-        log.save()
+    with undo_lock(output_folder):
+        try:
+            log = OpsLog(output_folder, append=True)
+        except UndoLogBusy as exc:          # the next move adds to the old log
+            print(f"[mover] {exc}", file=sys.stderr)
+            return
+        if not log._damaged:
+            log.finished = True
+            log.save()
+
+
+class MovedFiles:
+    """What was moved for one scan result, wherever it went.
+
+    "Revert All" brings back exactly these.  The undo logs alone do not know
+    that: one log can hold the files of another scan, a new scan puts it aside,
+    and "Change Folder" in the review starts one somewhere else.
+    """
+
+    def __init__(self) -> None:
+        self._went: "dict[Path, tuple[Optional[Path], Path]]" = {}
+        self._guard = threading.Lock()      # filled by workers, read by the window
+
+    def add(self, went: "Iterable[tuple[Path, Optional[Path]]]", log_folder: Path) -> None:
+        """*went* is what trash_files() and move_groups() hand out."""
+        with self._guard:
+            self._went.update({src: (dest, Path(log_folder)) for src, dest in went})
+
+    def clear(self) -> None:
+        with self._guard:
+            self._went.clear()
+
+    def in_trash(self) -> "dict[Path, Path]":
+        """Old place -> place in the trash, for files the app can bring back."""
+        with self._guard:
+            return {src: dest for src, (dest, _f) in self._went.items() if dest is not None}
+
+    def everything(self) -> "dict[Path, Optional[Path]]":
+        """The same with the files in the Recycle Bin, which have None."""
+        with self._guard:
+            return {src: dest for src, (dest, _f) in self._went.items()}
+
+    def now(self, path: Path) -> Path:
+        """Where the file from *path* is, to show a picture of it."""
+        with self._guard:
+            return self._went.get(path, (None, None))[0] or path
+
+    def in_bin(self) -> int:
+        """How many files wait in the Windows Recycle Bin."""
+        with self._guard:
+            gone = [src for src, (dest, _f) in self._went.items() if dest is None]
+        return sum(1 for src in gone if not _safe_exists(src))
+
+    def forget(self, old: "Iterable[Path]") -> None:
+        with self._guard:
+            for src in old:
+                self._went.pop(src, None)
+
+    def revert(self, paths: "Optional[Iterable[Path]]" = None,
+               restored_out: Optional[list] = None) -> "tuple[int, int, str]":
+        """Bring files back, all of them or *paths* (old or present place).
+
+        Returns (brought back, failed, what went wrong).  Those that failed
+        stay on the list for another try.
+        """
+        wanted = None if paths is None else {_norm(p) for p in paths}
+        with self._guard:
+            by_folder: "dict[Path, list[Path]]" = {}
+            for src, (dest, folder) in self._went.items():
+                if dest is not None and (
+                        wanted is None or {_norm(src), _norm(dest)} & wanted):
+                    by_folder.setdefault(folder, []).append(dest)
+        back: list = []
+        failed, problem = 0, ""
+        for folder, places in by_folder.items():
+            try:
+                done, lost = _revert_from_any_log(folder, places, back)
+            except OSError as exc:
+                failed, problem = failed + len(places), str(exc)
+                continue
+            failed += lost
+        self.forget(old for old, _trash, _now in back)
+        if restored_out is not None:
+            restored_out += back
+        return len(back), failed, problem
+
+
+def _revert_from_any_log(folder: Path, places: "list[Path]", back: list) -> "tuple[int, int]":
+    """Bring back the files at *places* in the trash, also when a newer scan
+    has put the log with them aside.  Returns (brought back, failed)."""
+    with undo_lock(folder):
+        left = {_norm(p): p for p in places}
+        before = len(back)
+        names = ["operations_log.json", *sorted(
+            (p.name for p in folder.glob("operations_log_*.json")), reverse=True)]
+        for name in names:
+            if not left:
+                break
+            log = OpsLog(folder, append=True, name=name)
+            if log._damaged:
+                continue
+            start = len(back)
+            _revert(log, paths=left.values(), restored_out=back)
+            for _old, trash, _now in back[start:]:
+                left.pop(_norm(trash), None)
+        return len(back) - before, len(left)
 
 
 def _unique_path(path: Path) -> Path:

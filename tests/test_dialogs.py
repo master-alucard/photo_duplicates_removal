@@ -93,3 +93,10 @@ def test_no_window_uses_the_white_boxes():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom) and node.module == "tkinter":
                 assert "messagebox" not in [a.name for a in node.names], path.name
+
+
+@pytest.mark.parametrize("key, answer", [("y", True), ("Y", True), ("n", False), ("N", False)])
+def test_letters_answer_yes_and_no(root, key, answer):
+    """The boxes of Windows did this."""
+    assert _answer(root, lambda: dialogs.askyesno("T", "Move 3 files?", parent=root),
+                   lambda win: fire(win, f"KeyPress-{key}"))[0] is answer

@@ -5,6 +5,75 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
+## v1.4.4 (2026-12-27)
+
+This version fixes cases in which a photo could be lost. Please update.
+
+### Fixed: photos taken for copies
+- Photos in the Recycle Bin of a drive or a network storage counted as copies, so
+  the real photo could be offered for the trash. They are left out now, in every
+  scan, in Merge and in Organize by Date.
+- The same goes for trash folders this app has filled. A folder of your own that
+  is called "trash" is still scanned.
+- **Compare Scan** with one folder under two names, such as a drive letter and its
+  network path, listed every photo as a duplicate of itself.
+- A link to a photo counted as a second copy of it.
+
+### Fixed: moves that could not be undone
+- A file is moved only after the undo record for it is written. Before, files
+  were moved without one when the disk was full.
+- A duplicate stays where it is when the photo it is a copy of was deleted or
+  changed after the scan. The result names these files.
+- **Send to Recycle Bin**: Windows deletes files for good on network folders, USB
+  sticks, and when a file is too large for the bin. Those files go to the trash
+  folder instead, and the result says so.
+- A scan resumed after a pause checks whether files were changed in between.
+- A setting from version 1.0 without a switch in the app could make a scan move
+  files at once, without a question. It is turned off once with this update. You
+  still move files with **Move Duplicates**.
+
+### Undo
+- **Revert All** brings back every file of the result on screen, also when
+  another scan used the same output folder, when you left the review during the
+  move, or when you chose several folders. Files that could not be brought back
+  stay on its list, so you can try again.
+- Moving and reverting at the same time no longer loses the undo record.
+- After a failed move, **Move Duplicates** can be pressed again.
+- An undo list that was damaged by a power cut no longer blocks new scans and
+  **Revert**.
+
+### Results and history
+- The HTML report counts and marks the files that were really moved.
+- A paused and resumed scan still names the files that could not be read.
+- **Compare Scan** results no longer come back after their files were moved, and
+  restored ones show their own date and numbers.
+- History marks the right scan as "Applied".
+- The result of a scan is kept when a damaged file cannot be moved.
+- One file name with characters Windows allows but other programs cannot store
+  (half an emoji) made the whole scan fail.
+- A scan says so when a paused merge uses the same folder, instead of waiting
+  without a word.
+
+### Smaller improvements
+- Comparing thousands of video clips of similar length needs far less memory.
+- Folder paths stay readable while a scan runs.
+- The estimate before a scan no longer counts files in the output folder.
+- One name per action on all tabs: **View Report**, **HTML Report** and
+  **Move Duplicates**. The buttons "Review In-App", "Browser Report" and "Accept
+  & Move" have these names now; nothing else about them changed. "Delete" on the
+  Library tab is **Remove**, because it only takes the folder off the list.
+- After a move or **Revert All**, the results screen says what happened.
+- Sliders in Settings can be moved with the arrow keys, and the Y and N keys
+  answer Yes/No questions again.
+- **Clear History** is visible at every window size.
+- The review tells sure duplicates and possible copies apart in its counts.
+- When only some files could be moved, the title of the result says so.
+- Merge names every photo that could not be read, and Organize by Date every edit
+  file (XMP, AAE) that could not be moved.
+- Clearer messages for an unplugged drive and for folders with nothing to compare,
+  and corrected help texts for "Keep all formats" and the date options.
+- Boxes, buttons and headings are easier to see in light and dark mode.
+
 ## v1.4.3 (2026-12-27)
 
 Also includes everything from 1.4.2, which was not published on its own: "Keep

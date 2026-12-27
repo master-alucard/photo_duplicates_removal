@@ -116,9 +116,9 @@ python deduper.py --scan "D:\Photos" --json - | jq '.summary'
   JSON pipes cleanly. Exporting JSON never moves a file on its own;
   combine it with `--auto-move-trash` if a move is wanted.
 - `--out FOLDER` changes where `trash/` and the log are created
-  (default: the scan folder). To revert a CLI run made with `--out`, first
-  point the GUI's Output folder field at that same folder — the GUI's Revert
-  reads the operations log from its current Output folder.
+  (default: the scan folder). To revert a CLI run, open **Organize by Date** in
+  the app, choose that folder as the destination (or as the source with
+  "in place" on) and press **Revert Last Run**.
   See `python deduper.py --help`.
 
 ---
@@ -261,13 +261,17 @@ photo_duplicates_removal/
    menu; turn it off entirely with *Remember "Not a duplicate" decisions
    between scans*.
 5. **Trash**: moves only the selected duplicates to a `trash/` subfolder inside
-   your output folder. Originals are never touched. The review window can send
-   them to the Recycle Bin instead (Settings, "Trash & Memory").
+   your output folder. Originals are never touched. To use the Windows
+   Recycle Bin instead, turn on the option in Settings, "Trash & Memory". Files
+   Windows would delete for good (network folders, USB sticks, files too large
+   for the bin) still go to `trash/`. A duplicate stays where it is when the photo
+   it is a copy of was deleted or changed after the scan.
 6. **Revert**: every move is logged in `operations_log.json` in the output
    folder. *Revert Selected* and *Revert All* in the review window, or
    *Revert All* on the results page, put the files back. This works until you
-   move files of a later scan. Files sent to the Recycle Bin have to be restored
-   from there.
+   move files of a later scan. After a restart of the app, *Revert Last Run* on the
+   Organize by Date tab does the same for the folder chosen there. Files sent to
+   the Recycle Bin have to be restored from there.
 7. **Calibrate** — the built-in calibration tool analyses your specific photo
    library to find the optimal threshold and ratio settings automatically.
 

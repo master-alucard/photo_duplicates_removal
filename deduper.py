@@ -52,7 +52,7 @@ from typing import Iterable
 
 import false_positives
 from config import Settings, load_settings, user_data_path
-from media_formats import VIDEO_EXTENSIONS, walk_files
+from media_formats import VIDEO_EXTENSIONS, skip_name_set, walk_files
 from mover import move_groups, ops_log_path, start_new_run
 from scanner import DuplicateGroup, collect_images, find_groups, scan_skip_paths
 
@@ -260,6 +260,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: "list[str] | None" = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # A file name the console cannot show must not stop the run.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
 
     if args.threshold is not None and not 0 <= args.threshold <= 100:
         parser.error("--threshold must be between 0 and 100")
@@ -329,7 +333,7 @@ def main(argv: "list[str] | None" = None) -> int:
         )
         videos_skipped = len(walk_files(
             scan_folder, VIDEO_EXTENSIONS, settings.recursive, skip_paths,
-            {s.strip() for s in settings.skip_names.split(",") if s.strip()}))
+            skip_name_set(settings)))
         groups, _ = find_groups(records, settings, progress_cb=progress_cb)
     except Exception as exc:
         print(f"ERROR: scan failed: {exc}", file=sys.stderr)
@@ -357,12 +361,12 @@ def main(argv: "list[str] | None" = None) -> int:
                               len(records), unread, lost, videos_skipped)
         payload = json.dumps(doc, indent=2, ensure_ascii=False)
         if args.json == "-":
-            print(payload)
+            print(json.dumps(doc, indent=2))        # ASCII, for any code page
             _report = sys.stderr
         else:
             try:
                 Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-                Path(args.json).write_text(payload, encoding="utf-8")
+                Path(args.json).write_text(payload, encoding="utf-8", errors="backslashreplace")
                 print(f"JSON written      : {args.json}", file=sys.stderr)
             except Exception as exc:
                 print(f"ERROR: could not write JSON to {args.json}: {exc}",
@@ -403,13 +407,16 @@ def main(argv: "list[str] | None" = None) -> int:
 
     try:
         start_new_run(out_folder)
-        moved, errors = move_groups(groups, out_folder, dry_run=False)
+        problems: list = []
+        moved, errors = move_groups(groups, out_folder, dry_run=False, problems=problems)
     except Exception as exc:
         print(f"ERROR: move failed: {exc}", file=sys.stderr)
         return 1
 
     print(f"\nMoved {moved:,} duplicate file(s) to {trash_dir}"
           + (f" ({errors:,} errors)" if errors else ""), file=_report)
+    for line in problems:
+        print(f"  not moved: {line}", file=sys.stderr)
     print(f"Operations log    : {ops_log_path(out_folder)} (revertable from the GUI)",
           file=_report)
     return 1 if errors else 0

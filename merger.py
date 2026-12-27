@@ -16,7 +16,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from mover import _transfer, _transfer_sidecar, _unique_path, belongs_to_raw
+from media_formats import TRASH_NOTE
+from mover import (
+    UndoLogBusy, _same_file, _transfer, _transfer_sidecar, _unchanged, _unique_path,
+    belongs_to_raw, count_left, least_pixels, pixels, undo_lock,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -59,7 +63,13 @@ class MergePlan:
     #   main before being unlinked from the source.
     space_delta: int = 0
 
-    # Set by apply(): the trash step then belongs to the same undo log.
+    # Duplicate -> the files it is a copy of, as (path, size, last written).
+    # It only goes to the trash while one of them is there, see trash_duplicates.
+    # Files much smaller than the duplicate are not on the list.
+    copies_of: dict = field(default_factory=dict)
+
+    # Set when the undo log is opened: later steps of this merge continue the
+    # same log.
     applied: bool = False
 
 
@@ -167,7 +177,6 @@ def scan_folders(main_folder: Path, source_folders: "List[Path]", settings,
     """
     from dataclasses import replace
 
-    from info_texts import count_of
     from scanner import collect_images
     records: list = []
     problems: list = []
@@ -195,8 +204,7 @@ def scan_folders(main_folder: Path, source_folders: "List[Path]", settings,
         problems += [f"{path}: folder could not be opened"
                      + (", so photos in it may be merged a second time" if is_main else "")
                      for path in lost]
-        if failed:
-            problems.append(f"{folder}: {count_of(len(failed), 'file')} could not be read")
+        problems += [f"{path}: could not be read" for path in failed]
     return records, problems
 
 
@@ -354,7 +362,18 @@ def build_merge_plan(
             originals_set |= {str(r.path) for r in kept if not _already_there(
                 r, there, several=len(kept) > 1)}
 
+        kept_files = [r for p in all_member_paths
+                      if (r := records_by_path.get(str(p))) is not None
+                      and (str(p) in originals_set or _is_in_folder(p, main_folder))]
+        kept_sizes = [pixels(r) for r in kept_files]
+
         for member in source_members:
+            if str(member) not in originals_set:
+                least = least_pixels(
+                    pixels(records_by_path.get(str(member))), kept_sizes)
+                plan.copies_of[str(member)] = [
+                    (r.path, getattr(r, "file_size", 0), getattr(r, "written", 0.0))
+                    for r in kept_files if not pixels(r) or pixels(r) >= least]
             src_root = _find_source_root(member, source_folders)
             is_orig = str(member) in originals_set
 
@@ -423,10 +442,6 @@ def build_merge_plan(
 SIDECAR_EXTENSIONS = {".xmp", ".aae"}
 
 
-# The words Revert looks for: before and after the file is where it should be.
-_STATUS = {"move": ("moving", "moved"), "copy": ("copying", "copied")}
-
-
 class MergeExecutor:
     """Applies a MergePlan: moves/copies files, updates library cache, writes log."""
 
@@ -464,6 +479,10 @@ class MergeExecutor:
 
     def apply(self) -> dict:
         """Execute the move/copy phase.  Returns a result dict."""
+        with undo_lock(self._plan.main_folder):
+            return self._apply()
+
+    def _apply(self) -> dict:
         plan  = self._plan
         # Only move/copy ops (not duplicate placeholders)
         move_ops = [op for op in plan.ops if op.role in ("original", "unique")]
@@ -504,7 +523,7 @@ class MergeExecutor:
                     free = _unique_path(op.dst)
                     if free != op.dst:
                         op.dst, op.renamed = free, True
-                    self._logged({
+                    self._open_log().run({
                         "type": f"merge_{op.action}",
                         "from": str(op.src), "to": str(op.dst),
                         "group_id": op.group_id, "role": op.role,
@@ -514,6 +533,11 @@ class MergeExecutor:
                     if self._move_sidecars:
                         self._handle_sidecars(op, errors)
                     self._completed_ops += 1
+                except UndoLogBusy as exc:
+                    # The next file would fail the same way, after a wait each.
+                    errors.append(f"{count_left(total - self._completed_ops)} "
+                                  f"left where they are. {exc}")
+                    break
                 except Exception as exc:
                     errors.append(f"{op.src.name}: {exc}")
             else:
@@ -532,22 +556,45 @@ class MergeExecutor:
 
         Mode A: trash source files that are duplicates (role='duplicate').
         Mode B: trash intra-folder duplicates from each source folder.
+
+        A duplicate stays when the photo it is a copy of is not there any more.
         """
+        with undo_lock(self._plan.main_folder):
+            return self._trash_duplicates()
+
+    def _trash_duplicates(self) -> dict:
         plan    = self._plan
         errors: list[str] = []
         trashed = 0
+        now_at = {str(op.src): op.dst for op in plan.ops if op.role != "duplicate"}
+
+        def _copy_exists(src: Path) -> bool:
+            kept = plan.copies_of.get(str(src))
+            return kept is None or any(
+                _unchanged(place, size, written) and not _same_file(place, src)
+                for path, size, written in kept
+                for place in {path, now_at.get(str(path), path)})
 
         def _trash(src: Path, trash_dir: Path) -> None:
             nonlocal trashed
             if self._dry_run:
                 trashed += 1
                 return
+            if not _copy_exists(src):
+                errors.append(f"{src}: stays, because the photo it is a copy of "
+                              "is gone or was changed")
+                return
             try:
                 trash_dir.mkdir(parents=True, exist_ok=True)
+                self._mark_trash(trash_dir)
                 dest = _unique_path(trash_dir / src.name)
-                self._logged({"type": "merge_trash", "from": str(src), "to": str(dest)},
-                             lambda: _transfer(src, dest))
+                self._open_log().run(
+                    {"type": "merge_trash", "from": str(src), "to": str(dest)},
+                    lambda: _transfer(src, dest))
                 trashed += 1
+            except UndoLogBusy as exc:
+                errors.append(f"The other duplicates were left where they are. {exc}")
+                self._stop_flag[0] = True
             except Exception as exc:
                 errors.append(f"{src.name}: {exc}")
 
@@ -596,6 +643,16 @@ class MergeExecutor:
         return {"trashed": trashed, "errors": errors, "dry_run": self._dry_run}
 
     # ---- Helpers -----------------------------------------------------------
+
+    def _mark_trash(self, trash_dir: Path) -> None:
+        """Say whose folder this is.  The undo log is in the main folder, and a
+        later scan has to know that these photos were removed."""
+        note = trash_dir / TRASH_NOTE
+        if not note.exists():
+            note.write_text(
+                "Image Deduper moved these duplicates here during a merge.\n"
+                "Scans leave this folder out. The undo list is in:\n"
+                f"{self._plan.main_folder}\n", encoding="utf-8")
 
     @staticmethod
     def _drive_ok(path: Path) -> bool:
@@ -650,12 +707,8 @@ class MergeExecutor:
                 sib = op.src.with_suffix(try_ext)
                 if sib.exists() and not belongs_to_raw(sib, op.src):
                     try:
-                        sib_dst = _transfer_sidecar(sib, op.dst, op.action)
-                        if sib_dst is not None:
-                            self._open_log().add({
-                                "type": "merge_sidecar", "from": str(sib), "to": str(sib_dst),
-                                "group_id": op.group_id, "status": _STATUS[op.action][1],
-                            })
+                        _transfer_sidecar(sib, op.dst, op.action, self._open_log(),
+                                          {"type": "merge_sidecar", "group_id": op.group_id})
                     except Exception as _exc:
                         # The photo itself is in place; say which edits are not.
                         errors.append(f"{sib.name}: {_exc}")
@@ -669,21 +722,6 @@ class MergeExecutor:
             self._log = OpsLog(self._plan.main_folder, new_run=not self._plan.applied)
             self._plan.applied = True
         return self._log
-
-    def _logged(self, entry: dict, action: Callable, kind: str = "move") -> None:
-        """Run *action* with an undo entry that is written before it starts."""
-        before, after = _STATUS[kind]
-        entry["status"] = before
-        log = self._open_log()
-        number = log.begin(entry)
-        try:
-            action()
-            entry["status"] = after
-        except Exception as exc:
-            entry["status"] = f"error: {exc}"
-            raise
-        finally:
-            log.note(number)
 
     def _close_log(self) -> None:
         if self._log is not None:

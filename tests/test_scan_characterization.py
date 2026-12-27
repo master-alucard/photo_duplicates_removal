@@ -41,6 +41,7 @@ from PIL import Image, ImageDraw
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from scan_request import ScanRequest
+from mover import MovedFiles
 
 
 # ── fixtures / helpers ────────────────────────────────────────────────────────
@@ -89,6 +90,7 @@ class _WorkerStub:
         self.report_path = None
         self._paused_state = None
         self._last_scan_out_folder = None
+        self._moves = MovedFiles()
 
         # compare-scan surface
         self._custom_stop_flag = [False]

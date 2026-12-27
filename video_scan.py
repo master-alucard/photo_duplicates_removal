@@ -26,14 +26,13 @@ import sys
 import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from itertools import groupby
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 import numpy as np
 
 import video_match as vm
-from media_formats import VIDEO_EXTENSIONS, walk_files
+from media_formats import VIDEO_EXTENSIONS, skip_name_set, walk_files, without_links
 
 ProgressCb = Callable[[str, int, int, str], None]
 
@@ -253,9 +252,10 @@ def video_thumbnail(path: Path, max_px: int = 480):
 
 def _walk(folder: Path, skip_paths: "set[Path]", settings,
           lost: "Optional[list]" = None) -> "list[Path]":
-    skip_names = {s.strip() for s in settings.skip_names.split(",") if s.strip()}
-    return [path for _folder, path in walk_files(
-        folder, VIDEO_EXTENSIONS, settings.recursive, skip_paths, skip_names, lost)]
+    found = [path for _folder, path in walk_files(
+        folder, VIDEO_EXTENSIONS, settings.recursive, skip_paths,
+        skip_name_set(settings), lost)]
+    return without_links(found, [str(p.resolve()) for p in found])[0]
 
 
 def _workers(settings, folder: Path) -> int:
@@ -369,7 +369,7 @@ def collect_videos(
         record = ImageRecord(
             path=path, width=info.width, height=info.height,
             file_size=stat.st_size, phash=zero, dhash=zero,
-            mtime=min(stat.st_mtime, stat.st_ctime),
+            mtime=min(stat.st_mtime, stat.st_ctime), written=stat.st_mtime,
             brightness=128.0, histogram=[], is_video=True,
             duration=info.duration, video=info,
         )
@@ -465,13 +465,13 @@ class _Reader:
         _in_parallel(jobs, work, self.workers, self.stop_flag, self._report(what))
 
 
-def _judge_pairs(records: list, pairs: "list[tuple[int, list[int]]]",
+def _judge_pairs(records: list, pairs: "vm.CandidateRows",
                  reader: _Reader) -> "dict[tuple[int, int], tuple[str, str]]":
     """Compare the candidate pairs, cheapest evidence first."""
     infos = [r.video for r in records]
     stop = reader.stop_flag
 
-    reader.sound({i for i, near in pairs for i in (i, *near)})
+    reader.sound(pairs.members())
     if _stopped(stop):
         return {}
 
@@ -481,37 +481,46 @@ def _judge_pairs(records: list, pairs: "list[tuple[int, list[int]]]",
             reader.progress_cb(f"{what} {done}/{total}", done, total, "Videos")
         return not _stopped(stop)
 
-    alive: "list[tuple[int, int, float]]" = []
+    # Per row: one bit for each candidate that is still possible, and how well
+    # the sound agrees where there is any.  Clips without sound all stay
+    # possible here, so nothing bigger than a bit is kept for them.
+    kept: "list[tuple[np.ndarray, dict[int, float]]]" = []
     for n, (i, near) in enumerate(pairs):
         if not step("Matching sound", n, len(pairs)):
             return {}
-        for j, s in zip(near, vm.audio_similarity(infos[i], [infos[j] for j in near])):
-            if math.isnan(s) or s >= vm._AUDIO_DIFFERENT:
-                alive.append((i, j, float(s)))
+        sound = vm.audio_similarity(infos[i], [infos[j] for j in near])
+        agrees = sound >= vm._AUDIO_DIFFERENT       # False for NaN: no sound
+        kept.append((np.packbits(agrees | np.isnan(sound)),
+                     {int(k): float(sound[k]) for k in np.flatnonzero(agrees)}))
 
-    def shorter(i: int, j: int) -> float:
-        return min(infos[i].duration, infos[j].duration)
+    def alive() -> "Iterator[tuple[int, list[tuple[int, float]]]]":
+        for (i, near), (possible, sounds) in zip(pairs, kept):
+            picks = np.flatnonzero(np.unpackbits(possible, count=len(near)))
+            if len(picks):
+                yield i, [(near[k], sounds.get(k, math.nan)) for k in picks.tolist()]
 
-    reader.frames({(x, t) for i, j, _s in alive
-                   for t in vm.quick_times(shorter(i, j)) for x in (i, j)},
-                  "Comparing pictures")
+    # The first video of a row is its shortest, so one set of moments serves
+    # the whole row.
+    wanted: "set[tuple[int, float]]" = set()
+    for i, others in alive():
+        for t in vm.quick_times(infos[i].duration):
+            wanted.add((i, t))
+            wanted.update((j, t) for j, _s in others)
+    reader.frames(wanted, "Comparing pictures")
     if _stopped(stop):
         return {}
 
     likely, times = [], {}
     prepared: dict = {}
-    by_first = [(i, list(group)) for i, group in groupby(alive, key=lambda p: p[0])]
-    for n, (i, group) in enumerate(by_first):
-        if not step("Matching pictures", n, len(by_first)):
+    for n, (i, others) in enumerate(alive()):
+        if not step("Matching pictures", n, len(pairs)):
             return {}
-        # candidate_pairs() puts the shortest video first, so one set of
-        # moments serves the whole row.
-        quick = vm.quick_scores(infos[i], [infos[j] for _i, j, _s in group],
+        quick = vm.quick_scores(infos[i], [infos[j] for j, _s in others],
                                 vm.quick_times(infos[i].duration), prepared)
-        for (_i, j, s), score in zip(group, quick):
+        for (j, s), score in zip(others, quick):
             if score < vm._PICTURE_HOPELESS:    # False for NaN: nothing known
                 continue
-            moments = vm.frame_times(shorter(i, j))
+            moments = vm.frame_times(infos[i].duration)
             if s >= vm._AUDIO_STRONG and len(moments) > 8:
                 moments = moments[::2]          # the sound already vouches
             likely.append((i, j, s))
@@ -638,8 +647,8 @@ def find_video_duplicates(
         readable = [i for i in members
                     if video_records[i].video is not None
                     and video_records[i].video.readable]
-        pairs = [(readable[a], [readable[b] for b in near]) for a, near in
-                 vm.candidate_pairs([video_records[i].video.duration for i in readable])]
+        pairs = vm.CandidateRows(
+            [video_records[i].video.duration for i in readable], readable)
         if pairs:
             verdicts = _judge_pairs(video_records, pairs, reader)
             if _stopped(stop_flag):

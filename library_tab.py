@@ -402,7 +402,7 @@ class _LibraryTabController:
 
     def build(self) -> None:
         f = self._frame
-        f.configure(style="TFrame")
+        f.configure(style="Page.TFrame")
 
         # ── Header card ───────────────────────────────────────────────────
         hdr_outer = tk.Frame(f, bg=_BG)
@@ -444,7 +444,7 @@ class _LibraryTabController:
         self._btn_update.pack(side=tk.LEFT, padx=(0, 6))
 
         self._btn_delete = _mat_btn(
-            tb_inner, "🗑  Delete", self._on_delete, _BTN_ERROR)
+            tb_inner, "🗑  Remove", self._on_delete, _BTN_ERROR)
         self._btn_delete.pack(side=tk.LEFT, padx=(0, 12))
 
         # Separator
@@ -482,7 +482,6 @@ class _LibraryTabController:
         cols = ("status", "type", "files", "updated")
         style = ttk.Style()
         style.configure("Lib.Treeview", rowheight=42, font=("Segoe UI", 10))
-        style.configure("Lib.Treeview.Heading", font=("Segoe UI", 9, "bold"))
         # Darker selection for better contrast
         style.map("Lib.Treeview",
                   background=[("selected", _SEL_BG)],
@@ -494,13 +493,13 @@ class _LibraryTabController:
         self._tree.heading("status",  text="Drive Status",  anchor=tk.W)
         self._tree.heading("type",    text="Drive Type",    anchor=tk.W)
         self._tree.heading("files",   text="Cached Files",  anchor=tk.E)
-        self._tree.heading("updated", text="Last Updated",  anchor=tk.W)
+        self._tree.heading("updated", text="Last Updated",  anchor=tk.CENTER)
 
         self._tree.column("#0",      width=340, minwidth=180, stretch=True)
         self._tree.column("status",  width=110, minwidth=90,  stretch=False)
         self._tree.column("type",    width=100, minwidth=80,  stretch=False)
         self._tree.column("files",   width=90,  minwidth=60,  stretch=False, anchor=tk.E)
-        self._tree.column("updated", width=150, minwidth=120, stretch=False)
+        self._tree.column("updated", width=150, minwidth=120, stretch=False, anchor=tk.CENTER)
 
         # Row tags for status colours
         self._tree.tag_configure("ok",      foreground=_TEXT1)
@@ -748,17 +747,12 @@ class _LibraryTabController:
 
         Returns (total_images, new_images, time_str).
         """
-        from scanner import IMAGE_EXTENSIONS, RAW_EXTENSIONS
+        from media_formats import IMAGE_EXTENSIONS, RAW_EXTENSIONS, walk_files
         wanted = IMAGE_EXTENSIONS | (
             RAW_EXTENSIONS if getattr(self._app.settings, "use_rawpy", False) else set())
         recursive = getattr(self._app.settings, "recursive", True)
         try:
-            if recursive:
-                all_files = [p for p in folder.rglob("*")
-                             if p.is_file() and p.suffix.lower() in wanted]
-            else:
-                all_files = [p for p in folder.iterdir()
-                             if p.is_file() and p.suffix.lower() in wanted]
+            all_files = [path for _folder, path in walk_files(folder, wanted, recursive)]
         except (PermissionError, OSError):
             all_files = []
 

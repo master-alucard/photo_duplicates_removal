@@ -6,7 +6,6 @@ series detection, RAW companion matching, and pause/resume support.
 from __future__ import annotations
 
 import datetime
-import os
 import re
 import sys as _sys
 import time as _time
@@ -44,12 +43,14 @@ from metadata import (
 )
 
 from media_formats import (  # noqa: F401  (re-exported: many callers import from here)
+    skip_name_set,
     HEIF_EXTENSIONS,
     IMAGE_EXTENSIONS,
     RAW_EXTENSIONS,
     VIDEO_EXTENSIONS,
     format_of,
     walk_files,
+    without_links,
 )
 import media_decode
 
@@ -265,6 +266,9 @@ class ImageRecord:
     measured: str = ""
     # Videos only: length in seconds, None when unknown.
     duration: "Optional[float]" = None
+    # When the file was last written, to notice a change after the scan; ``mtime``
+    # above is the earlier of that and the creation time.  0.0 when unknown.
+    written: float = 0.0
     # Videos only: what was read from the file (video_match.VideoInfo).
     video: "Optional[object]" = field(default=None, repr=False, compare=False)
 
@@ -477,13 +481,16 @@ def _cache_covers(cached, path: Path, settings: Settings) -> bool:
     return set(_measured(settings)) <= set(has)
 
 
-def _from_cache(cached, path: Path, settings: Settings) -> "Optional[ImageRecord]":
+def _from_cache(cached, path: Path, settings: Settings,
+                checked: bool = True) -> "Optional[ImageRecord]":
     """The record a fresh read of *path* would give, or None: too small."""
     if settings.min_dimension > 0 and max(
             cached.width, cached.height) < settings.min_dimension:
         return None
     rec = cached.to_image_record()
     rec.path = path             # the cache knows it by its real path
+    # Not compared with the file: whether it is another one now is unknown.
+    rec.written = cached.mtime if checked else 0.0
     if not settings.dark_protection and path.suffix.lower() not in RAW_EXTENSIONS:
         rec.brightness = _NO_BRIGHTNESS
     return rec
@@ -515,7 +522,7 @@ def collect_images(
                         When False (default) each cached entry is validated via
                         FileRecord.is_stale() before being trusted.
     """
-    skip_names_set = {s.strip() for s in settings.skip_names.split(",") if s.strip()}
+    skip_names_set = skip_name_set(settings)
 
     # ── discovery ──────────────────────────────────────────────────────────
 
@@ -548,6 +555,14 @@ def collect_images(
     _raw_modes = media_decode.accepted_raw_modes(
         getattr(settings, "raw_use_embedded_thumb", True))
 
+    # Pre-resolve every path once in the main thread so worker threads never call
+    # path.resolve() (which on Windows invokes GetFinalPathNameByHandleW — a
+    # syscall per file) under thread-pool contention.  For N=10,000 files this
+    # saves several seconds of cumulative syscall overhead; for N=100k it can
+    # save 30–60 s.
+    resolved_strs: "list[str]" = [str(p.resolve()) for p in all_image_paths]
+    all_image_paths, resolved_strs = without_links(all_image_paths, resolved_strs)
+
     total = len(all_image_paths)
     records: list[ImageRecord] = []
     # Build stem -> record map for RAW companion matching
@@ -555,12 +570,6 @@ def collect_images(
 
     n_threads = _resolve_thread_count(settings, folder)
 
-    # Pre-resolve every path once in the main thread so worker threads never call
-    # path.resolve() (which on Windows invokes GetFinalPathNameByHandleW — a
-    # syscall per file) under thread-pool contention.  For N=10,000 files this
-    # saves several seconds of cumulative syscall overhead; for N=100k it can
-    # save 30–60 s.
-    resolved_strs: "list[str]" = [str(p.resolve()) for p in all_image_paths]
     # Derive parent Paths from resolved strings — string slicing, no syscall.
     parent_resolved: "list[Path]" = [Path(s).parent for s in resolved_strs]
 
@@ -637,7 +646,8 @@ def collect_images(
                     cached = None
             if cached is not None and (trust_library or not cached.is_stale(path)):
                 try:
-                    return i, path, _from_cache(cached, path, settings), None, True
+                    return i, path, _from_cache(
+                        cached, path, settings, checked=not trust_library), None, True
                 except Exception:
                     pass  # corrupted cache entry → fall through to fresh hash
 
@@ -830,7 +840,8 @@ def collect_images(
                             cached = None
                     if cached is not None and (trust_library or not cached.is_stale(path)):
                         try:
-                            rec = _from_cache(cached, path, settings)
+                            rec = _from_cache(cached, path, settings,
+                                              checked=not trust_library)
                             was_cache_hit = True
                         except Exception:
                             rec = None  # fall through to fresh hash
@@ -875,7 +886,7 @@ def collect_images(
             from library import FileRecord as _FileRecord
             for fh_resolved, fh_rec in _freshly_hashed:
                 try:
-                    st_mtime = Path(fh_resolved).stat().st_mtime
+                    st_mtime = fh_rec.written or Path(fh_resolved).stat().st_mtime
                     library_cache[fh_resolved] = _FileRecord.from_image_record(
                         fh_rec, st_mtime=st_mtime
                     )
@@ -1003,6 +1014,7 @@ def _hash_image(path: Path, settings: Settings) -> Optional[ImageRecord]:
         file_size=stat.st_size,
         phash=ph, dhash=dh,
         mtime=mtime,
+        written=stat.st_mtime,
         brightness=brightness,
         histogram=hist,
         metadata_count=metadata_count,
@@ -1061,6 +1073,7 @@ def _hash_raw(path: Path, settings: Settings) -> Optional[ImageRecord]:
         file_size=stat.st_size,
         phash=ph, dhash=dh,
         mtime=mtime,
+        written=stat.st_mtime,
         brightness=brightness,
         histogram=hist,
         metadata_count=0,

@@ -53,7 +53,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Sequence
+from typing import Callable, Iterator, Optional, Sequence
 
 import numpy as np
 from PIL import Image
@@ -148,26 +148,45 @@ def max_length_gap(duration: float) -> float:
     return max(0.75, min(2.0, duration * 0.01))
 
 
-def candidate_pairs(durations: "Sequence[Optional[float]]") -> "list[tuple[int, list[int]]]":
-    """For every video, the later ones (by length) close enough to be a copy."""
-    order = sorted((i for i, d in enumerate(durations) if d), key=lambda i: durations[i])
-    out = []
-    for pos, i in enumerate(order):
-        limit = durations[i] + max_length_gap(durations[i])
-        near = []
-        for j in order[pos + 1:]:
-            if durations[j] > limit:
-                break
-            near.append(j)
-        if near:
-            out.append((i, near))
-    return out
+class CandidateRows:
+    """For every video, the later ones (by length) close enough to be a copy.
+
+    Iterating gives ``(video, [other videos])``.  Only the end of each row is
+    stored: a written-out list of all pairs took gigabytes with ten thousand
+    clips of similar length.
+    """
+
+    def __init__(self, durations: "Sequence[Optional[float]]",
+                 names: "Optional[Sequence[int]]" = None):
+        order = sorted((i for i, d in enumerate(durations) if d),
+                       key=lambda i: durations[i])
+        self._order = [names[i] for i in order] if names is not None else order
+        self._ends, end = [], 0
+        for i in order:
+            limit = durations[i] + max_length_gap(durations[i])
+            while end < len(order) and durations[order[end]] <= limit:
+                end += 1
+            self._ends.append(end)      # never goes back: the limit only grows
+        self._rows = [p for p, e in enumerate(self._ends) if e > p + 1]
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __iter__(self) -> "Iterator[tuple[int, list[int]]]":
+        for p in self._rows:
+            yield self._order[p], self._order[p + 1:self._ends[p]]
+
+    def members(self) -> "set[int]":
+        """Every video that has at least one candidate.  The next one by length
+        is always among them, so neighbours are enough."""
+        return {self._order[x] for p in self._rows for x in (p, p + 1)}
 
 
 # ── sound ─────────────────────────────────────────────────────────────────────
 
 _AUDIO_SCALE = 20.0
 _AUDIO_FLOOR = 7.0
+_AUDIO_STACK = 512      # curves compared at once, about 40 MB
 
 
 def audio_window(duration: float) -> "tuple[float, float]":
@@ -213,11 +232,13 @@ def audio_similarity(a: VideoInfo, others: "Sequence[VideoInfo]") -> np.ndarray:
             n -= n % 20         # whole seconds, so that few stacks are needed
         if n >= _AUDIO_MIN_VALUES:
             stacks.setdefault((o.audio_start, n), []).append(i)
-    for (_start, n), idx in stacks.items():
-        skip_a, skip_o = _audio_skips(a, others[idx[0]])
-        out[idx] = _best_correlation(
-            a.audio[skip_a:skip_a + n].astype(np.float32),
-            np.stack([others[i].audio[skip_o:skip_o + n] for i in idx]).astype(np.float32))
+    for (_start, n), same in stacks.items():
+        skip_a, skip_o = _audio_skips(a, others[same[0]])
+        mine = a.audio[skip_a:skip_a + n].astype(np.float32)
+        for k in range(0, len(same), _AUDIO_STACK):
+            idx = same[k:k + _AUDIO_STACK]
+            out[idx] = _best_correlation(mine, np.stack(
+                [others[i].audio[skip_o:skip_o + n] for i in idx]).astype(np.float32))
     return out
 
 

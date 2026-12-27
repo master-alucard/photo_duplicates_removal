@@ -326,9 +326,32 @@ class TestSound:
 # ── candidates and clusters ───────────────────────────────────────────────────
 
 def test_candidates_by_length():
-    pairs = vm.candidate_pairs([10.0, 10.6, 11.6, None, 300.0, 301.9, 303.0])
+    pairs = vm.CandidateRows([10.0, 10.6, 11.6, None, 300.0, 301.9, 303.0, 900.0])
     assert {(i, j) for i, near in pairs for j in near} == {
         (0, 1), (4, 5), (5, 6)}
+    assert pairs.members() == {0, 1, 4, 5, 6} and len(pairs) == 3
+
+
+def test_candidate_rows_equal_a_plain_comparison_of_all_pairs():
+    rng = np.random.default_rng(5)
+    lengths = rng.uniform(1, 400, 300).tolist()
+    names = [i + 1000 for i in range(300)]
+    rows = list(vm.CandidateRows(lengths, names))
+    expected = {frozenset((i + 1000, j + 1000)) for i in range(300) for j in range(i)
+                if abs(lengths[i] - lengths[j]) <= vm.max_length_gap(min(lengths[i], lengths[j]))}
+    assert {frozenset((i, j)) for i, near in rows for j in near} == expected
+    assert vm.CandidateRows(lengths, names).members() == {i for pair in expected for i in pair}
+
+
+def test_ten_thousand_clips_of_one_length_do_not_fill_the_memory():
+    import tracemalloc
+    tracemalloc.start()
+    rows = vm.CandidateRows([3.0] * 10_000)
+    pairs = sum(len(near) for _i, near in rows)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert pairs == 10_000 * 9_999 // 2
+    assert peak < 5_000_000         # a list of all pairs needs about 400 MB
 
 
 class TestCluster:

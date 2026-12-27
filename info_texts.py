@@ -186,7 +186,7 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Determines which image is kept as the 'original' when duplicates are found.\n\n"
         "'pixels' (default): Keep the image with the most pixels (highest resolution). "
         "Best for quality-focused libraries where you always want the largest version.\n\n"
-        "'oldest': Keep the image with the oldest file date (creation/modification time). "
+        "'oldest': Keep the image with the oldest file date (last modified, or the date source chosen in Settings). "
         "Best for chronological organization where the first version is the 'master'.\n\n"
         "Both strategies keep all photos of a series: same size and similar, but not "
         "nearly identical."
@@ -197,7 +197,8 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "images that have the same (largest) resolution as the group's best image.\n\n"
         "Example: If a group contains IMG_1234.jpg (4000x3000), IMG_1234.png (4000x3000), "
         "and IMG_1234_thumb.jpg (800x600):\n"
-        "  - OFF: Keep only IMG_1234.jpg, trash the others\n"
+        "  - OFF: Keep only one of the full-size files (the larger one, usually the "
+        "PNG), trash the others\n"
         "  - ON: Keep both IMG_1234.jpg AND IMG_1234.png (same full size), "
         "trash only the thumbnail\n\n"
         "Smaller versions in alternative formats are still treated as previews "
@@ -246,7 +247,12 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Revert work — the app knows exactly where every file went.\n\n"
         "When on, files go to the operating system Recycle Bin instead. That is "
         "more familiar, but the app can no longer restore them: Revert skips "
-        "those entries and you recover them from the Recycle Bin yourself."
+        "those entries and you recover them from the Recycle Bin yourself.\n\n"
+        "Windows has no Recycle Bin for network folders and USB sticks and would "
+        "delete those files for good, just like a file that is too large for it. "
+        "Such files go to the trash folder instead, and the result says so.\n\n"
+        "The trash step of the Merge tab always uses trash folders, whatever is "
+        "set here, so that it can be reverted."
     ),
     "prefer_rich_metadata": (
         "Prefer Rich Metadata",
@@ -304,12 +310,12 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
     ),
     "sort_by_exif_date": (
         "Sort by EXIF Date",
-        "Use the DateTimeOriginal EXIF field (actual capture time) for sorting within groups.\n\n"
-        "When enabled and EXIF date is available, images within a group are sorted "
-        "by capture time. Combined with 'oldest' keep strategy, this ensures the "
-        "first-captured image is always kept.\n\n"
-        "Requires 'Collect EXIF Metadata' to be enabled.\n\n"
-        "Takes precedence over filename date sorting if both are enabled.\n\n"
+        "Which date decides what the oldest copy is. It is only used with the "
+        "'oldest' keep strategy.\n\n"
+        "File date: when the file was last modified.\n"
+        "Filename: a date in the file name.\n"
+        "EXIF: the time the photo was taken, as stored by the camera.\n\n"
+        "A photo without such a date counts with its file date.\n\n"
         "Recommended: ON for DSLR/mirrorless camera libraries."
     ),
     "min_dimension": (
@@ -329,7 +335,8 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Most photo libraries are organized into subfolders by date, event, or album, "
         "so recursive scanning is usually the right choice.\n\n"
         "The output folder and its subfolders (results/, trash/) are automatically "
-        "excluded from scanning even in recursive mode.\n\n"
+        "excluded from scanning even in recursive mode. So are Recycle Bins and "
+        "trash folders that this app has filled.\n\n"
         "Recommended: ON."
     ),
     "skip_names": (
@@ -352,10 +359,10 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Workflow:\n"
         "  1. Enable Dry Run and click Start Scan\n"
         "  2. Review the HTML report — it shows exactly what would be kept vs trashed\n"
-        "  3. If the results look correct, click 'Accept & Move' in the toolbar "
+        "  3. If the results look correct, click 'Move Duplicates' in the toolbar "
         "to apply the changes (no need to rescan)\n"
         "  4. Or adjust settings and scan again\n\n"
-        "Files remain in their original locations until you click 'Accept & Move'.\n\n"
+        "Files remain in their original locations until you click 'Move Duplicates'.\n\n"
         "Recommended: ON for first-time use of a new source folder."
     ),
     "date_folder_format": (

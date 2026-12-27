@@ -11,7 +11,7 @@ import io
 import time as _time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutTimeout, wait as _wait, FIRST_COMPLETED as _FIRST_COMPLETED
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from PIL import Image as PILImage
 
@@ -118,11 +118,29 @@ def generate_report(
     total_scanned: int,
     settings: Settings,
     progress_cb=None,   # Optional[Callable[[str, int, int, str], None]]
+    moved: "Optional[dict]" = None,
 ) -> Path:
+    """Write report.html.  *moved* says what became of the files, as
+    mover.MovedFiles.everything() does: old place -> place in the trash, or
+    None for the Recycle Bin."""
     report_path = output_folder / "report.html"
+    gone = {} if settings.dry_run else dict(moved or {})
+    in_trash = {dest for dest in gone.values() if dest is not None}
+
+    def _moved(rec) -> bool:
+        return rec.path in gone or rec.path in in_trash
+
+    def _unsure(group) -> bool:
+        """Nobody has decided about it yet; moving files of it is a decision."""
+        return getattr(group, "is_ambiguous", False) and not any(
+            _moved(r) for r in group.previews)
 
     # Nothing in a group that needs a decision is a duplicate yet.
-    sure = [g for g in groups if not getattr(g, "is_ambiguous", False)]
+    sure = [g for g in groups if not _unsure(g)]
+    n_moved = sum(1 for g in groups for r in g.previews if _moved(r))
+    moved_stat = "" if settings.dry_run or moved is None else (
+        f'<div class="stat"><div class="val">{n_moved}</div>'
+        '<div class="lbl">Files moved</div></div>')
     unsure_count = len(groups) - len(sure)
     total_previews = sum(len(g.previews) for g in sure)
     total_originals = sum(len(g.originals) for g in sure)
@@ -158,7 +176,8 @@ def generate_report(
 
         _pool = ThreadPoolExecutor(max_workers=4)
         # Map future → (path, max_px) key so results can be stored as futures finish.
-        _futs: dict = {_pool.submit(_any_thumb_b64, p, px): (p, px) for p, px in _all_jobs}
+        _futs: dict = {_pool.submit(_any_thumb_b64, gone.get(p) or p, px): (p, px)
+                       for p, px in _all_jobs}
 
         # Drain futures using wait(FIRST_COMPLETED, timeout=_THUMB_TIMEOUT_S) so:
         #   a) futures that finish quickly return immediately without waiting 10 s;
@@ -245,6 +264,9 @@ def generate_report(
                 f'<span class="dt">{rec.date_label()}</span></div></div>'
             )
         ext_badge = f'<span class="ext-badge trash-ext">{rec.path.suffix.upper().lstrip(".")}</span>'
+        if gone:
+            ext_badge += (' <span class="ext-badge trash-ext">MOVED</span>' if _moved(rec)
+                          else ' <span class="ext-badge">STILL THERE</span>')
         exif_html = _exif_section_html(rec.path) if extended else ""
         return f"""
             <div class="preview-card">
@@ -262,14 +284,16 @@ def generate_report(
     # ── group cards ──────────────────────────────────────────────────────
     cards: list[str] = []
     for idx, group in enumerate(groups, 1):
-        is_ambiguous = getattr(group, "is_ambiguous", False)
+        is_ambiguous = _unsure(group)
         orig_html = "".join(_orig_card_maybe(o, extended=settings.extended_report) for o in group.originals)
         prev_html = "".join(_preview_card_maybe(p, extended=settings.extended_report) for p in group.previews)
 
         n_kept = len(group.originals)
         n_trashed = len(group.previews)
         kept_lbl = f"{n_kept} original{'s' if n_kept != 1 else ''} kept"
-        trash_lbl = f"{n_trashed} preview{'s' if n_trashed != 1 else ''} removed"
+        trash_lbl = f"{n_trashed} {'possible cop' if is_ambiguous else 'duplicate'}" + (
+            ("y" if n_trashed == 1 else "ies") if is_ambiguous
+            else "" if n_trashed == 1 else "s")
 
         badges = ""
         if group.is_series:
@@ -299,12 +323,12 @@ def generate_report(
         else:
             body_html = f"""
           <div class="original-col">
-            <div class="col-label keep">Kept &rarr; results/</div>
+            <div class="col-label keep">Kept</div>
             <div class="orig-grid">{orig_html}</div>
           </div>
 
           <div class="previews-col">
-            <div class="col-label trash">Moved &rarr; trash/</div>
+            <div class="col-label trash">Duplicates</div>
             <div class="preview-grid">{prev_html}</div>
           </div>"""
 
@@ -321,12 +345,14 @@ def generate_report(
       </div>""")
 
     cards_html = "\n".join(cards) if cards else (
-        '<div class="empty">No duplicate groups found. All images appear unique.</div>'
+        '<div class="empty">No duplicate groups found among the files that could be read.</div>'
     )
 
     dry_tag = (
         '<span class="tag dry">DRY RUN &mdash; no files were moved</span>'
         if dry_run else
+        '<span class="tag dry">NO FILES WERE MOVED</span>'
+        if moved is not None and not n_moved else
         '<span class="tag live">FILES MOVED</span>'
     )
 
@@ -453,8 +479,9 @@ body{{font-family:"Segoe UI",Arial,sans-serif;background:#f0f2f5;color:#1f1f1f;f
   {unsure_stat}
   <div class="stat"><div class="val">{series_count}</div><div class="lbl">Series groups</div></div>
   <div class="stat"><div class="val">{total_originals}</div><div class="lbl">Originals kept</div></div>
-  <div class="stat"><div class="val">{total_previews}</div><div class="lbl">{"Duplicates found" if dry_run else "Duplicates removed"}</div></div>
-  <div class="stat"><div class="val">{saved_mb:.1f} MB</div><div class="lbl">{"Space to free" if dry_run else "Space freed"}</div></div>
+  <div class="stat"><div class="val">{total_previews}</div><div class="lbl">{"Duplicates found" if dry_run else "Duplicates"}</div></div>
+  <div class="stat"><div class="val">{saved_mb:.1f} MB</div><div class="lbl">{"Space to free" if dry_run else "Size of duplicates"}</div></div>
+  {moved_stat}
 </div>
 
 {no_thumbs_note}
@@ -466,5 +493,5 @@ body{{font-family:"Segoe UI",Arial,sans-serif;background:#f0f2f5;color:#1f1f1f;f
 </html>"""
 
     output_folder.mkdir(parents=True, exist_ok=True)
-    report_path.write_text(page, encoding="utf-8")
+    report_path.write_text(page, encoding="utf-8", errors="xmlcharrefreplace")
     return report_path

@@ -47,6 +47,26 @@ def test_count_media(tmp_path):
         "photos": 0, "raw": 0, "videos": 0}
 
 
+def test_count_media_leaves_out_the_output_folder(tmp_path):
+    """The scan never looks there, so the estimate must not count it either."""
+    from scanner import scan_skip_paths
+    folder = _tree(tmp_path)
+    for name in ("Out/trash/x.jpg", "Out/y.mp4", "sub/out/z.jpg"):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(b"x")
+    everything = mf.count_media(folder, True, {"@eaDir"})
+    assert everything == {"photos": 5, "raw": 2, "videos": 2}
+    skip = scan_skip_paths(folder / "Out")
+    # "sub/out" only has the same name and is scanned.
+    assert mf.count_media(folder, True, {"@eaDir"}, skip_paths=skip) == {
+        "photos": 4, "raw": 2, "videos": 1}
+    # Output folder = scanned folder: only its trash is left out.
+    (folder / "trash").mkdir()
+    (folder / "trash" / "t.jpg").write_bytes(b"x")
+    assert mf.count_media(folder, True, {"@eaDir"}, skip_paths=scan_skip_paths(folder)) \
+        == everything
+
+
 def test_describe_counts():
     counts = {"photos": 1204, "raw": 56, "videos": 1}
     assert mf.describe_counts(counts) == "1,204 photos, 56 RAW, 1 video"

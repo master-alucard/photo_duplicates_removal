@@ -57,7 +57,7 @@ def save_custom_state(state: CustomScanState, path: Path) -> None:
         data = asdict(state)
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+            encoding="utf-8", errors="backslashreplace",
         )
     except Exception as exc:
         import sys
@@ -106,7 +106,7 @@ def save_state(state: ScanState, path: Path) -> None:
         data = asdict(state)
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+            encoding="utf-8", errors="backslashreplace",
         )
     except Exception as exc:
         # Non-fatal — log to stderr and continue
@@ -214,7 +214,7 @@ def save_results(
         }
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+            encoding="utf-8", errors="backslashreplace",
         )
     except Exception as exc:
         import sys
@@ -275,6 +275,7 @@ def save_custom_results(
     report_html: str = "",
     lost_folders: list = (),
     video_note: str = "",
+    n_cross: "Optional[int]" = None,
 ) -> None:
     """Persist completed Compare Scan results so they can be restored after app restart."""
     path = custom_results_path(output_folder)
@@ -287,6 +288,7 @@ def save_custom_results(
             "out_folder":    str(output_folder),
             "total_main":    total_main,
             "total_check":   total_check,
+            "n_cross":       n_cross,
             "dry_run":       dry_run,
             "report_html":   report_html,
             "groups":        [serialize_group(g) for g in groups],
@@ -296,7 +298,7 @@ def save_custom_results(
         }
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+            encoding="utf-8", errors="backslashreplace",
         )
     except Exception as exc:
         import sys
@@ -318,6 +320,9 @@ def load_custom_results(output_folder: Path) -> "Optional[dict]":
             "out_folder":   data.get("out_folder", str(output_folder)),
             "total_main":   data.get("total_main", 0),
             "total_check":  data.get("total_check", 0),
+            "n_cross":      data.get("n_cross"),
+            "date":         datetime.fromtimestamp(
+                path.stat().st_mtime).strftime("%Y-%m-%d %H:%M"),
             "dry_run":      data.get("dry_run", True),
             "report_html":  data.get("report_html", ""),
             "groups":       [deserialize_group(g) for g in data.get("groups", [])],
@@ -354,6 +359,7 @@ def serialize_record(rec) -> dict:
         "phash": str(rec.phash),
         "dhash": str(rec.dhash),
         "mtime": rec.mtime,
+        "written": getattr(rec, "written", 0.0),
         "brightness": rec.brightness,
         "histogram": rec.histogram,
         "companions": [str(c) for c in rec.companions],
@@ -405,4 +411,5 @@ def deserialize_record(data: dict):
         hash_source = data.get("hash_source", "") or "",
         measured   = data.get("measured", "") or "",
         duration   = data.get("duration"),
+        written    = data.get("written", 0.0),
     )
