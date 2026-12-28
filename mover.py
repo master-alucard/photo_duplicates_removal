@@ -16,7 +16,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, List, Optional
+from typing import Any, Callable, Collection, Iterable, Iterator, List, NamedTuple, Optional
 
 
 OPS_LOG_VERSION = 1
@@ -824,6 +824,7 @@ def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None,
     wanted = None if paths is None else {_norm(p) for p in paths}
     reverted = 0
     errors = 0
+    back: "list[Path]" = []
     later: "set[str]" = set()
 
     # Newest first: when a name was used twice, the later file has to leave
@@ -867,6 +868,7 @@ def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None,
             reverted += 1
             op["status"] = "reverted"
             later.discard(place)            # free for the one that was there before
+            back.append(dest)
             if restored_out is not None:
                 restored_out.append((dst, src, dest))
         except Exception:
@@ -874,7 +876,23 @@ def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None,
 
     if reverted:
         log.save()
+        _give_up_places(log, {_norm(place) for place in back})
     return reverted, errors
+
+
+def _give_up_places(log: "OpsLog", places: "set[str]") -> None:
+    """Files are back in *places*.  A log newer than *log* that has moved
+    another file there does not find it any more, and must not take these."""
+    folder = log.path.parent
+    names = _log_names(folder)
+    for name in names[:names.index(log.path.name)] if log.path.name in names else ():
+        newer = OpsLog(folder, append=True, name=name)
+        lost = [op for op in newer.operations if op.get("status") == "moved"
+                and not op.get("os_trash") and _norm(op.get("to", "")) in places]
+        for op in lost:
+            op["status"] = "error: the file was gone, another one has its place"
+        if lost and not newer._damaged:
+            newer.save()
 
 
 def _identity(path: Path) -> "Optional[list]":
@@ -903,44 +921,74 @@ def replaced_since(ops_log_path: Path, paths: "Optional[Iterable[Path]]" = None)
     return count
 
 
-def merge_moves(main_folder: Path) -> "tuple[Path, list[Path], int, bool]":
+class MovesLeft(NamedTuple):
+    """What a "Revert" button can bring back, see merge_moves()."""
+    log: Path               # the undo log it is in
+    places: "list[Path]"    # where the files are now
+    copied: int             # files the newest run has only copied
+    earlier: bool           # this is an earlier run than the newest one
+    elsewhere: int          # its files that a later run has moved on or replaced
+
+
+def merge_moves(main_folder: Path, failed: "Collection[Path]" = ()) -> MovesLeft:
     """What the last merge into *main_folder* left to bring back.
 
-    Returns (its undo log, places of the moved files, number of files that the
-    newest merge only copied, whether this is an earlier merge than that).
+    *failed*: places a revert has just failed for.  A merge with nothing else
+    is only the answer when there is no other.
     """
-    return _moves_left(main_folder, "merge_", newest_of_any_kind=False)
+    return _moves_left(main_folder, "merge_", False, failed)
 
 
-def organize_moves(folder: Path) -> "tuple[Path, list[Path], int, bool]":
+def organize_moves(folder: Path, failed: "Collection[Path]" = ()) -> MovesLeft:
     """The same for "Revert Last Run": the last run in *folder*, whatever it
     was, and before that the runs of Organize by Date."""
-    return _moves_left(folder, "organize", newest_of_any_kind=True)
+    return _moves_left(folder, "organize", True, failed)
 
 
-def _moves_left(folder: Path, kind: str,
-                newest_of_any_kind: bool) -> "tuple[Path, list[Path], int, bool]":
+def _moves_left(folder: Path, kind: str, newest_of_any_kind: bool,
+                failed: "Collection[Path]") -> MovesLeft:
     """The newest undo log with something to bring back.  A run that was
-    reverted, or has only copied, does not hide the ones before it."""
-    newest = missing = None
+    reverted, or has only copied, does not hide the ones before it.
+
+    What a later run has done to a place counts, of whatever kind it was: the
+    file there is not the one an earlier log has put there.
+    """
+    newest = second = None
     copied = 0
+    taken: "set[str]" = set()           # filled or emptied by a later run
     with undo_lock(folder):
         for name in _log_names(folder):
             log = OpsLog(folder, append=True, name=name)
             any_kind = newest_of_any_kind and name == ops_log_path(folder).name
-            ops = [op for op in log.operations if not op.get("os_trash")
-                   and (any_kind or str(op.get("type", "")).startswith(kind))]
-            if not ops:
+            places: "list[Path]" = []
+            copies = elsewhere = seen = 0
+            for op in reversed(log.operations):
+                status, bin_ = op.get("status"), op.get("os_trash")
+                was, place = op.get("from", ""), op.get("to", "")
+                if not bin_ and (any_kind or str(op.get("type", "")).startswith(kind)):
+                    seen += 1
+                    copies += status == "copied"
+                    if status in ("moved", "moving"):
+                        if _norm(place) in taken:
+                            elsewhere += 1
+                        else:
+                            places.append(Path(place))
+                if not bin_ and (status in ("moved", "copied")
+                                 or status == "moving" and _safe_exists(Path(place))):
+                    taken.add(_norm(place))
+                if status == "moved" or status == "moving" and not _safe_exists(Path(was)):
+                    taken.add(_norm(was))
+            if not seen:
                 continue
-            places = [Path(op["to"]) for op in ops if op.get("status") in ("moved", "moving")]
             if newest is None:
-                newest = log.path
-                copied = sum(1 for op in ops if op.get("status") == "copied")
-            if any(_safe_exists(p) for p in places):
-                return log.path, places, copied, log.path != newest
-            if places and missing is None:      # they are somewhere else by now
-                missing = log.path, places, copied, log.path != newest
-    return missing or (newest or ops_log_path(folder), [], copied, False)
+                newest, copied = log.path, copies
+            left = MovesLeft(log.path, places[::-1], copied, log.path != newest, elsewhere)
+            if any(p not in failed and _safe_exists(p) for p in places):
+                return left
+            if second is None or not second.places and (
+                    places or elsewhere and not second.elsewhere):
+                second = left
+    return second or MovesLeft(ops_log_path(folder), [], 0, False, 0)
 
 
 def _log_names(folder: Path) -> "list[str]":

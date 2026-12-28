@@ -94,6 +94,91 @@ def test_files_of_the_last_merge_that_are_gone_do_not_block_the_one_before(tab, 
     assert _tree(tab.phone) == before
 
 
+def _organize(folder, out=None, fmt="%Y", **more):
+    return mover.organize_by_date_standalone(
+        folder, out, in_place=out is None, operation=more.pop("op", "move"), date_format=fmt,
+        use_exif=False, use_filename=False, use_mtime=True, unknown_folder="u",
+        conflict_policy="rename", recursive=True, include_raw=False, move_sidecars=True,
+        dry_run=False, **more)
+
+
+def test_a_file_that_cannot_go_back_does_not_block_the_merge_before(tab, tmp_path):
+    before = _tree(tab.phone)
+    tab._start_merge_scan()
+    tab._merge_apply()
+    stick = tmp_path / "Usb"
+    _photo(stick / "c.jpg", 77)
+    tab._merge_source_folders[:] = [str(stick)]
+    tab._start_merge_scan()
+    tab._merge_apply()
+    stick.rmdir()
+    stick.write_bytes(b"")              # its folder cannot be made
+    tab._merge_revert()
+    assert "of the merge before" in tab._merge_phase_label.get()
+    assert (tab.main / "c.jpg").exists()
+    tab._merge_revert()
+    assert _tree(tab.phone) == before
+    tab.asked.clear()
+    tab._merge_revert()                 # now the one that is stuck again
+    assert "1 file of the last merge" in str(tab.asked)
+
+
+def test_a_copied_photo_with_the_same_name_stays(tab, tmp_path):
+    tab._start_merge_scan()
+    tab._merge_apply()
+    _organize(tab.main)
+    other = _photo(tmp_path / "Cam" / "new0.jpg", 78).read_bytes()
+    tab._merge_source_folders[:] = [str(tmp_path / "Cam")]
+    tab._merge_mode_var.set("nondestructive")
+    tab._start_merge_scan()
+    tab._merge_apply()
+    tab.notes.clear()
+    tab._merge_revert()
+    assert (tab.main / "new0.jpg").read_bytes() == other
+    assert not any(p.read_bytes() == other for p in tab.phone.rglob("*.jpg"))
+    assert "Revert that run first" in str(tab.notes)
+
+
+def test_photos_never_change_places_over_several_runs(tab, tmp_path):
+    mine = _photo(tab.phone / "2026" / "IMG_1.jpg", 60).read_bytes()
+    before = _tree(tab.phone)
+    tab._merge_subfolder_var.set(True)
+    try:
+        tab._start_merge_scan()
+        tab._merge_apply()
+    finally:
+        tab._merge_subfolder_var.set(False)
+    _organize(tab.main, fmt="%Y-%m")
+    place = tab.main / "2026" / "IMG_1.jpg"
+    other = _photo(tmp_path / "Cam" / "IMG_1.jpg", 61).read_bytes()
+    _organize(tmp_path / "Cam", tab.main, fmt="2026")
+    assert place.read_bytes() == other
+    tab._merge_revert()
+    tab.date_org_in_place_var.set(False)
+    tab.date_org_out_var.set(str(tab.main))
+    for _ in range(3):
+        tab._revert_date_org_run()
+    assert (tmp_path / "Cam" / "IMG_1.jpg").read_bytes() == other
+    tab._merge_revert()
+    assert (tab.phone / "2026" / "IMG_1.jpg").read_bytes() == mine
+    assert _tree(tab.phone) == before
+
+
+def test_a_file_that_is_back_does_not_belong_to_a_later_run(tmp_path):
+    """The later run's own file is gone, and its place is free again."""
+    first, second = tmp_path / "A", tmp_path / "B"
+    mine = _photo(first / "2026" / "p.jpg", 5).read_bytes()
+    _organize(first, fmt="%Y-%m")
+    _photo(second / "p.jpg", 6)
+    _organize(second, first, fmt="2026")
+    (first / "2026" / "p.jpg").unlink()
+    left = mover.organize_moves(first)
+    assert left.earlier
+    mover.revert_operations(left.log, paths=left.places)
+    assert (first / "2026" / "p.jpg").read_bytes() == mine
+    assert mover.organize_moves(first).places == []
+
+
 # ── a drive or a file is missing ─────────────────────────────────────────────
 
 def test_the_review_ends_when_the_drive_of_the_duplicates_is_gone(tab, monkeypatch):
@@ -131,6 +216,16 @@ def test_a_missing_duplicate_is_reported_by_the_tab(tab):
     tab.notes.clear()
     tab._merge_trash()
     assert "a copy.jpg" in str(tab.notes)
+
+
+def test_another_photo_under_the_name_of_a_duplicate_stays(tab):
+    tab._start_merge_scan()
+    tab._merge_apply()
+    _photo(tab.phone / "a copy.jpg", 123)
+    tab.notes.clear()
+    tab._merge_trash()
+    assert (tab.phone / "a copy.jpg").exists()
+    assert "changed after the scan" in str(tab.notes)
 
 
 def test_duplicates_can_go_before_the_main_folder_exists(tab, tmp_path):
@@ -251,6 +346,17 @@ def test_subfolders_that_were_not_opened_are_named(tab):
         tab._merge_apply()
         assert "1 subfolder" in tab._merge_phase_label.get()
         assert any(str(tab.phone / "sub") in text for _title, text in tab.notes)
+    finally:
+        tab._merge_recursive_var.set(True)
+
+
+def test_a_subfolder_that_is_a_source_itself_is_not_left_behind(tab):
+    _photo(tab.phone / "in" / "deep.jpg", 71)
+    tab._merge_source_folders[:] = [str(tab.phone), str(tab.phone / "in")]
+    tab._merge_recursive_var.set(False)
+    try:
+        tab._start_merge_scan()
+        assert not tab._merge_left
     finally:
         tab._merge_recursive_var.set(True)
 

@@ -67,6 +67,8 @@ class MergePlan:
     # It only goes to the trash while one of them is there, see trash_duplicates.
     # Files much smaller than the duplicate are not on the list.
     copies_of: dict = field(default_factory=dict)
+    # Duplicate -> (size, last written) when it was scanned.
+    scanned: dict = field(default_factory=dict)
 
     # Set when the undo log is opened: later steps of this merge continue the
     # same log.
@@ -224,6 +226,7 @@ def left_in_sources(main_folder: Path, source_folders: "List[Path]", records: li
     from media_formats import (
         IMAGE_EXTENSIONS, RAW_EXTENSIONS, VIDEO_EXTENSIONS, RemovedFolders, walk_files,
     )
+    listed = {os.path.normcase(os.path.normpath(str(f))) for f in source_folders}
     seen = {os.path.normcase(os.path.normpath(str(r.path))) for r in records}
     left: "dict[str, list[Path]]" = {}
     for folder in source_folders:
@@ -245,7 +248,8 @@ def left_in_sources(main_folder: Path, source_folders: "List[Path]", records: li
         if not recursive:               # not opened, so nobody knows what is in them
             removed = RemovedFolders()
             for path in sorted(p for p in folder.iterdir() if p.is_dir()):
-                if not removed.holds(folder, path.name) and not _is_in_folder(path, main_folder):
+                if not (removed.holds(folder, path.name) or _is_in_folder(path, main_folder)
+                        or os.path.normcase(os.path.normpath(str(path))) in listed):
                     left.setdefault("subfolder", []).append(path)
     return left
 
@@ -427,8 +431,10 @@ def build_merge_plan(
 
         for member in source_members:
             if str(member) not in originals_set:
-                least = least_pixels(
-                    pixels(records_by_path.get(str(member))), kept_sizes)
+                record = records_by_path.get(str(member))
+                least = least_pixels(pixels(record), kept_sizes)
+                plan.scanned[str(member)] = (
+                    getattr(record, "file_size", 0), getattr(record, "written", 0.0))
                 plan.copies_of[str(member)] = [
                     (r.path, getattr(r, "file_size", 0), getattr(r, "written", 0.0))
                     for r in kept_files if not pixels(r) or pixels(r) >= least]
@@ -647,6 +653,9 @@ class MergeExecutor:
                 continue
             if self._dry_run:
                 trashed += 1
+                continue
+            if not _unchanged(src, *plan.scanned.get(str(src), (0, 0.0))):
+                errors.append(f"{src}: stays, because it was changed after the scan")
                 continue
             if not _copy_exists(src):
                 errors.append(f"{src}: stays, because the photo it is a copy of "

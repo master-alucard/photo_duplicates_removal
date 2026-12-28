@@ -56,7 +56,8 @@ folder. Please update.
 - Moving to the trash and **Revert Merge** show their progress.
 - **Move Duplicates to Trash** leaves out what you have unticked or marked as "not a
   duplicate" in the report, and says how many files that are.
-- A duplicate that is not there any more is named instead of skipped.
+- It also leaves out a photo that was changed after the scan, or another photo that has
+  the name by now. A duplicate that is not there any more is named instead of skipped.
 - When you have a folder of your own called "trash" in a source folder, duplicates go to
   "trash_1" next to it. Before, later scans left your own photos in it out.
 - With subfolders switched off, the subfolders that were not opened are named.

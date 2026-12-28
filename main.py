@@ -1171,6 +1171,7 @@ class App:
         self._merge_plan = None          # set after scan phase
         self._merge_moves = MovedFiles()    # duplicates of this merge that were moved
         self._merge_selection_cache: "dict | None" = None   # ticks of its review
+        self._revert_failed: "set[Path]" = set()            # see _note_revert()
         self._merge_left: dict = {}         # files it does not touch, by kind
         self._merge_applied = False         # Apply was pressed for this plan
         self._merge_card_title: "tk.Label | None" = None
@@ -2363,34 +2364,36 @@ class App:
                                  "The undo log is stored there.", parent=self.root)
             return
         base = Path(self._normalize_folder_path(base_str))
-        if not ops_log_path(base).exists():
-            messagebox.showinfo("No log found",
-                                f"No operations_log.json was found in:\n\n{base}\n\n"
-                                "Either no run has been performed, the destination has changed, "
-                                "or the run was a dry-run (no log written).",
-                                parent=self.root)
-            return
-
         if self._folder_is_busy(base):
             return
         try:
-            log, places, n_copies, earlier = organize_moves(base)
+            left = organize_moves(base, self._revert_failed)
+            log, places, n_copies = left.log, left.places, left.copied
             others = self._replaced_note(replaced_since(log, places)) if places else ""
         except OSError as exc:
             messagebox.showerror("Revert failed", str(exc), parent=self.root)
             return
         copies = (f"{count_of(n_copies, 'copied file')} will stay in\n{base}\n"
                   "The originals were never moved.") if n_copies else ""
+        if not log.exists():
+            messagebox.showinfo("No log found",
+                                f"No operations_log.json was found in:\n\n{base}\n\n"
+                                "Either no run has been performed, the destination has changed, "
+                                "or the run was a dry-run (no log written).",
+                                parent=self.root)
+            return
+        moved_on = self._moved_on_note(left.elsewhere)
         if not places:
             messagebox.showinfo("Nothing to move back",
-                                copies or f"The last run in\n{base}\nhas nothing left to move back.",
+                                (copies or f"The last run in\n{base}\nhas nothing left to move "
+                                           "back.") + moved_on,
                                 parent=self.root)
             return
         if not messagebox.askyesno(
             "Revert last run?",
             f"This will move {count_of(len(places), 'file')} "
-            f"{'of an earlier run ' if earlier else ''}back to the original location."
-            f"{others}" + (f"\n\n{copies}" if copies else "") + f"\n\nLog: {log}\n\nProceed?",
+            f"{'of an earlier run ' if left.earlier else ''}back to the original location."
+            f"{others}{moved_on}" + (f"\n\n{copies}" if copies else "") + f"\n\nLog: {log}\n\nProceed?",
             parent=self.root,
         ):
             return
@@ -2415,6 +2418,7 @@ class App:
                         f"{done:,} of {total:,}", done, total, "Reverting…"))
             except Exception as exc:
                 problem = str(exc)
+            self._note_revert(places, restored)
             self.root.after(0, lambda: self._on_date_org_reverted(
                 log, reverted, errors, problem, restored))
 
@@ -2434,6 +2438,21 @@ class App:
             messagebox.showerror("Revert failed", problem, parent=self.root)
         else:
             messagebox.showinfo("Revert complete", msg, parent=self.root)
+
+    def _note_revert(self, places: "list[Path]", restored: list) -> None:
+        """Remember what a revert could not bring back.  The next click offers
+        the run before instead, or a file that is stuck would block them all."""
+        stuck = set(places) - {place for _old, place, _now in restored}
+        self._revert_failed = self._revert_failed | stuck if stuck else set()
+
+    @staticmethod
+    def _moved_on_note(n: int) -> str:
+        """For the question before a revert."""
+        if not n:
+            return ""
+        return (f"\n\n{count_of(n, 'file')} {'was' if n == 1 else 'were'} moved again or "
+                f"replaced by a later run and {'stays' if n == 1 else 'stay'} there. Revert "
+                "that run first, for example with Revert Last Run in Organize by Date.")
 
     @staticmethod
     def _replaced_note(n: int) -> str:
@@ -5611,24 +5630,29 @@ class App:
         if self._folder_is_busy(main):
             return
         try:
-            log, places, copied, earlier = merge_moves(main)
+            left = merge_moves(main, self._revert_failed)
+            log, places, copied = left.log, left.places, left.copied
             others = self._replaced_note(replaced_since(log, places)) if places else ""
         except OSError as exc:
             error_handler.show_error(self.root, "Revert Failed", str(exc))
             return
         copies = (f"\n\n{count_of(copied, 'copied file')} will stay in the main folder. "
                   "The originals were never moved." if copied else "")
+        moved_on = self._moved_on_note(left.elsewhere)
         if not places:
             messagebox.showinfo(
                 "Nothing to Revert",
-                f"No files that a merge has moved were found for:\n{main}{copies}",
+                (f"The files of {'an earlier' if left.earlier else 'the last'} merge are not "
+                 f"where it has put them:\n{main}"
+                 if left.elsewhere else
+                 f"No files that a merge has moved were found for:\n{main}") + moved_on + copies,
                 parent=self.root)
             return
         if not messagebox.askyesno(
             "Revert Merge",
             f"Move {count_of(len(places), 'file')} of "
-            f"{'an earlier' if earlier else 'the last'} merge back to where "
-            f"they came from?{others}\n\nMain folder:\n{main}{copies}",
+            f"{'an earlier' if left.earlier else 'the last'} merge back to where "
+            f"they came from?{others}{moved_on}\n\nMain folder:\n{main}{copies}",
             parent=self.root,
         ):
             return
@@ -5650,9 +5674,15 @@ class App:
                     log, paths=places, restored_out=restored,
                     progress_cb=lambda done, total: self._on_merge_progress(
                         "Reverting the merge…", done, total))
-                older = merge_moves(main)[1] if reverted and not errors else []
             except Exception as exc:
-                problem, older = str(exc), []
+                problem = str(exc)
+            older: "list[Path]" = []
+            try:
+                self._note_revert(places, restored)
+                then = merge_moves(main, self._revert_failed)
+                older = [p for p in then.places if p not in self._revert_failed]
+            except OSError:
+                pass                    # the next click says why
             self.root.after(0, lambda: self._on_merge_reverted(
                 reverted, errors, problem, enabled, restored, len(older)))
 
@@ -5923,8 +5953,9 @@ class App:
             moves=moves,
             trash_cb=_trash,
             threshold_cb=self.thresh_var.set,
-            trash_text=("Trash folder: \"trash\" next to each duplicate" if mode == "destructive"
-                        else "Trash folder: \"trash\" in each source folder"),
+            trash_text="Trash folder: \"trash\" " + (
+                "next to each duplicate" if mode == "destructive" else "in each source folder")
+            + ", or \"trash_1\" where you have your own",
         )
         viewer.pack(fill=tk.BOTH, expand=True)
 

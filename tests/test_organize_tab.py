@@ -165,3 +165,12 @@ def test_a_date_folder_that_cannot_be_made_names_the_file(tab):
     assert _files(tab.src) == ["p2.jpg"]
     assert "p2.jpg" in _result(tab) and "Not every file was organized" in str(tab.notes)
     assert "into date subfolders" not in str(tab.notes)
+
+
+def test_a_run_stopped_before_its_first_file_does_not_hide_the_one_before(tab, monkeypatch):
+    tab._start_date_org()
+    assert not _files(tab.src)
+    mover.OpsLog(tab.dest, new_run=True)        # what a run does before its first file
+    assert not mover.ops_log_path(tab.dest).exists()
+    tab._revert_date_org_run()
+    assert len(_files(tab.src)) == 3
