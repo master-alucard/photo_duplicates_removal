@@ -264,6 +264,52 @@ def test_a_photo_that_came_back_under_another_name_is_found(tab, tmp_path):
     assert (tab.main / "new0.jpg").read_bytes() == other
 
 
+def test_the_users_own_photo_stays_when_the_merged_one_was_edited(tab):
+    _merge(tab, tab.phone)
+    with open(tab.main / "new0.jpg", "ab") as f:
+        f.write(b"rotated")
+    edited = (tab.main / "new0.jpg").read_bytes()
+    _organize(tab.main)
+    own = _photo(tab.main / "new0.jpg", 95).read_bytes()
+    _revert_last_run(tab)
+    tab._merge_revert()
+    assert (tab.main / "new0.jpg").read_bytes() == own
+    assert (tab.phone / "new0.jpg").read_bytes() == edited
+
+
+def test_a_photo_put_back_by_hand_and_edited_can_be_reverted(tab):
+    _merge(tab, tab.phone)
+    _organize(tab.main)
+    next(tab.main.glob("2*/new0.jpg")).rename(tab.main / "new0.jpg")
+    with open(tab.main / "new0.jpg", "ab") as f:
+        f.write(b"rotated")
+    tab._merge_revert()
+    assert (tab.phone / "new0.jpg").read_bytes().endswith(b"rotated")
+
+
+def test_an_older_scan_does_not_block_a_merge(tab):
+    """The camera has used the name again, and a scan trashed that photo."""
+    _merge(tab, tab.phone)
+    merged = (tab.main / "new0.jpg").read_bytes()
+    for name, number in (("new0.jpg", 90), ("other.jpg", 91)):
+        mover.start_new_run(tab.main)
+        mover.trash_files([_photo(tab.phone / name, number)], tab.main / "trash")
+    tab._merge_revert()
+    assert (tab.phone / "new0.jpg").read_bytes() == merged
+
+
+@pytest.mark.parametrize("suffix", [".xmp", ".AAE"])
+def test_edits_keep_the_name_of_their_photo(tab, suffix):
+    (tab.phone / f"new0{suffix}").write_bytes(b"edits")
+    _merge(tab, tab.phone)
+    merged = (tab.main / "new0.jpg").read_bytes()
+    _photo(tab.phone / "new0.jpg", 90)              # another photo by now
+    tab._merge_revert()
+    assert (tab.phone / "new0_1.jpg").read_bytes() == merged
+    assert (tab.phone / f"new0_1{suffix}").read_bytes() == b"edits"
+    assert not (tab.phone / f"new0{suffix}").exists()
+
+
 def test_a_new_merge_forgets_what_could_not_be_reverted_before(tab, monkeypatch, tmp_path):
     _merge(tab, tab.phone)
     _photo(tmp_path / "One" / "c.jpg", 70)

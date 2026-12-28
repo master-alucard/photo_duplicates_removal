@@ -34,6 +34,8 @@ folder. Please update.
   date and its files can be moved again.
 - When files were edited or replaced since a merge or an Organize run, the question
   before the revert says how many.
+- When a photo comes back under another name because its own is taken, its XMP or
+  AAE edit file gets the same name.
 - The result of a move or a revert is shown at once, before the HTML report is
   written again.
 

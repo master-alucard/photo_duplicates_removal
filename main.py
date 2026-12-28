@@ -461,7 +461,8 @@ def _segment_btn(parent, text: str, variable: tk.Variable, value: str,
             fg=fg, activeforeground=fg,
             disabledforeground="#FFFFFF" if on else _M_HINT,
             activebackground=_darken_color(_BTN_PRIMARY) if on else _M3_SURFACE3)
-        _focus(btn.focus_get() is btn)
+        # Not focus_get(): it raises while the list of a drop-down is open.
+        _focus(str(btn.tk.call("focus")) == str(btn))
 
     trace = variable.trace_add("write", _sync)
     btn.bind("<Destroy>", lambda _e: variable.trace_remove("write", trace))
@@ -2453,8 +2454,8 @@ class App:
             return ""
         return (f"\n\n{count_of(n, 'file')} {'stays' if n == 1 else 'stay'}, because a later "
                 f"run has moved or replaced {'it' if n == 1 else 'them'} or needs the place. "
-                "Revert that run first: with Revert Last Run in Organize by Date, or with "
-                "Revert Merge.")
+                "Revert that run first: with Revert Last Run in Organize by Date, with Revert "
+                "Merge, or with Revert All for a scan.")
 
     @staticmethod
     def _replaced_note(n: int) -> str:

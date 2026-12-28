@@ -827,12 +827,15 @@ def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None,
     back: "list[Path]" = []
     renamed: "dict[str, Path]" = {}     # old place that was taken -> place now
     later: "set[str]" = set()
+    edits: "list[tuple]" = []           # edit files whose photo comes next
 
     # Newest first: when a name was used twice, the later file has to leave
     # before the earlier one can have its place back.
     for n, op in enumerate(reversed(log.operations)):
         if progress_cb and n % 10 == 0:
             progress_cb(n, len(log.operations))
+        is_edits = str(op.get("type", "")).endswith("sidecar")
+        of_photo, edits = ([], edits) if is_edits else (edits, [])
         if op.get("status") not in ("moved", "moving"):
             continue
         place = _norm(op.get("to", ""))
@@ -869,9 +872,13 @@ def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None,
             reverted += 1
             op["status"] = "reverted"
             later.discard(place)            # free for the one that was there before
-            back.append(dest)
             if dest != dst:
                 renamed[_norm(dst)] = dest
+                for sidecar in of_photo:
+                    _rename_like(dest, *sidecar, restored_out)
+            back.append(dest)
+            if is_edits:
+                edits.append((dst, src, dest))
             if restored_out is not None:
                 restored_out.append((dst, src, dest))
         except Exception:
@@ -884,9 +891,24 @@ def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None,
     return reverted, errors
 
 
+def _rename_like(photo: Path, old: Path, place: Path, now: Path,
+                 restored_out: "Optional[list]") -> None:
+    """The name of *photo* was taken, so it came back under another one.  Its
+    edit file, back already as *now*, would belong to the wrong photo."""
+    new = photo.with_suffix(now.suffix)
+    try:
+        if now.stem == old.stem and not new.exists():
+            now.rename(new)
+            if restored_out is not None:
+                restored_out[restored_out.index((old, place, now))] = (old, place, new)
+    except (OSError, ValueError):
+        pass
+
+
 def _follow_renamed(log: "OpsLog", renamed: "dict[str, Path]") -> None:
     """A file came back under another name.  When an earlier run had put it at
-    the old place, that run has to find it under the new one."""
+    the old place, that run has to find it under the new one, also when the
+    photo was edited in between."""
     folder = log.path.parent
     names = _log_names(folder)
     left = dict(renamed)
@@ -897,11 +919,12 @@ def _follow_renamed(log: "OpsLog", renamed: "dict[str, Path]") -> None:
         found = False
         for op in reversed(older.operations):
             now = left.get(_norm(op.get("to", "")))
-            if (now is None or op.get("status") != "moved" or op.get("os_trash")
-                    or op.get("is") and op["is"][:2] != (_identity(now) or [])[:2]):
+            if (now is None or op.get("status") not in ("moved", "copied")
+                    or op.get("os_trash")):
                 continue
-            del left[_norm(op["to"])]
-            op["to"], found = str(now), True
+            del left[_norm(op["to"])]   # a copy stays: nothing to find again
+            if op["status"] == "moved":
+                op["to"], found = str(now), True
         if found and older is not log and not older._damaged:
             older.save()
 
@@ -1026,11 +1049,15 @@ class _LaterRuns:
     def can_go_back(self, op: dict) -> bool:
         """True when the older *op* can be reverted: its file is where it was
         put, and no later run waits for the place it goes back to."""
-        return not self._waits_for(op.get("from", "")) and self._has_its_file(op)
+        # What a scan has moved is not waited for: no button may bring it back.
+        return not self._waits_for(op.get("from", ""), "merge_", "organize") \
+            and self._has_its_file(op)
 
-    def _waits_for(self, place: str) -> bool:
-        """A later run took a file from *place* and can still bring it back."""
-        return any(_safe_exists(Path(op["to"])) for op in self._emptied.get(_norm(place), ()))
+    def _waits_for(self, place: str, *kinds: str) -> bool:
+        """A later run took a file from *place* and still has it."""
+        return any(str(op.get("type", "")).startswith(kinds or "")
+                   and _safe_exists(Path(op["to"]))
+                   for op in self._emptied.get(_norm(place), ()))
 
     def _has_its_file(self, op: dict) -> bool:
         place = op.get("to", "")
@@ -1038,9 +1065,8 @@ class _LaterRuns:
         if not filled and _norm(place) not in self._emptied:
             return True
         was, now = op.get("is"), _identity(Path(place))
-        if was and now:             # the same size and time, so it has come back
-            return now[:2] == was[:2] and not any(
-                (other.get("is") or [])[:2] == was[:2] for other in filled)
+        if was and now and now[:2] == was[:2]:      # so it has come back
+            return not any((other.get("is") or [])[:2] == was[:2] for other in filled)
         return not filled and not self._waits_for(place)
 
 

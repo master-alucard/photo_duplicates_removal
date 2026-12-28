@@ -397,3 +397,17 @@ def test_a_short_help_line_does_not_end_in_a_number():
     for key, (_title, text) in INFO_TEXTS.items():
         line = app_main._first_sentence(text)
         assert not line[:-1].endswith(("(0", "(1")), key
+
+
+def test_a_switch_works_while_a_drop_down_is_open():
+    """The open list has the focus then, and tkinter does not know that window."""
+    top = tk.Toplevel(_get_root())
+    choice = tk.StringVar(top, "a")
+    top.tk.eval("rename ::focus ::focus_real; proc ::focus args {return .box.popdown.f.l}")
+    try:
+        ring = app_main._segment_btn(top, "A", choice, "a", None, 8)
+        choice.set("b")
+        assert str(ring["bg"]) == app_main._M_HINT5
+    finally:
+        top.tk.eval("rename ::focus {}; rename ::focus_real ::focus")
+        top.destroy()
