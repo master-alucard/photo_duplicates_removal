@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Collection, Iterable, Optional
 
@@ -201,11 +202,11 @@ class RemovedFolders:
         low = name.lower()
         if low in _BIN_FOLDERS or low.startswith(".trash-"):
             return True
-        if low != TRASH_FOLDER:
+        if not re.fullmatch(TRASH_FOLDER + r"(_\d+)?", low):
             return False
         try:
             return (os.path.exists(os.path.join(parent, name, TRASH_NOTE))
-                    or any(_logs_trash(Path(parent, n)) for n in os.listdir(parent)
+                    or low == TRASH_FOLDER and any(_logs_trash(Path(parent, n)) for n in os.listdir(parent)
                            if n.lower().startswith(UNDO_LOG)))
         except OSError:
             return False
@@ -293,12 +294,25 @@ def without_links(paths: "list[Path]", real: "list[str]") -> "tuple[list[Path], 
 def real_names(paths: "Iterable[Path]") -> "list[str]":
     """The one true path of each file, whatever link or drive led to it.
 
-    Only folders are looked up, each once: asking for every file is slow.
+    Folders are looked up, each once, and files only when they are links:
+    asking for every file is slow, above all on a network drive.
     """
-    folders: "dict[Path, Path]" = {}
+    folders: "dict[Path, tuple[Path, Optional[set[str]]]]" = {}
     names = []
     for p in map(Path, paths):
         if p.parent not in folders:
-            folders[p.parent] = p.parent.resolve()
-        names.append(str(folders[p.parent] / p.name))
+            folders[p.parent] = p.parent.resolve(), _links_in(p.parent)
+        real, links = folders[p.parent]
+        names.append(str(p.resolve() if links is None or os.path.normcase(p.name) in links else real / p.name))
     return names
+
+
+def _links_in(folder: Path) -> "Optional[set[str]]":
+    """Names of the links in *folder*, or None when it cannot be listed."""
+    try:
+        with os.scandir(folder) as entries:
+            return {os.path.normcase(e.name) for e in entries if e.is_symlink()}
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        return None

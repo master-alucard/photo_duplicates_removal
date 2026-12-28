@@ -50,6 +50,11 @@ def _file_number(path: Path) -> "Optional[tuple]":
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) if st.st_ino else None
 
 
+def _keys(records: list) -> "list[str]":
+    """For every record a name that is the same whatever path led to the file."""
+    return [os.path.normcase(name) for name in real_names(r.path for r in records)]
+
+
 def one_record_per_file(records: list) -> list:
     """Drop records of a file that is already in the list under another path.
 
@@ -273,6 +278,7 @@ class VideoResult:
     groups: list = field(default_factory=list)
     records: "list[list]" = field(default_factory=list)     # one list per folder
     note: str = ""      # what the user has to know; "" when all went well
+    unread: "list[Path]" = field(default_factory=list)      # could not be read
 
 
 class _AnyFlag:
@@ -319,7 +325,8 @@ def find_video_groups(folders: "list[Path]", skip_paths: "set[Path]", settings: 
                 folder, skip_paths, settings, progress_cb=progress_cb,
                 stop_flag=stop_flag, library=library, failed_paths_out=unreadable)
         # Nested folders (Compare Scan) list some files twice.
-        every = {Path(r.path).resolve(): r for part in result.records for r in part}
+        found = [r for part in result.records for r in part]
+        every = dict(zip(_keys(found), found))
         result.groups = video_scan.find_video_duplicates(
             list(every.values()), settings, progress_cb=progress_cb,
             stop_flag=stop_flag, library=library)
@@ -327,13 +334,18 @@ def find_video_groups(folders: "list[Path]", skip_paths: "set[Path]", settings: 
         result.note = f"Videos could not be compared: {exc}"
         return result
     if unreadable and not (stop_flag and stop_flag[0]):
-        n = len(set(unreadable))
+        unread = list(dict.fromkeys(unreadable))
+        n = len(unread)
         if n == len(every) and not video_scan.ffmpeg_works():
             result.note = ("Videos were only checked for identical files: the video "
                            "reader (ffmpeg) could not be started.")
         else:
+            result.unread = unread
+            names = ", ".join(p.name for p in unread[:3])
+            more = f" and {n - 3:,} more" if n > 3 else ""
             result.note = (f"{n} video{'s' if n != 1 else ''} could not be read and "
-                           f"{'were' if n != 1 else 'was'} only checked for identical files.")
+                           f"{'were' if n != 1 else 'was'} only checked for identical "
+                           f"files: {names}{more}")
     return result
 
 
@@ -347,12 +359,8 @@ def compute_solo_originals(records: list, groups: list) -> list:
     equivalent path (junction, trailing separator, case difference on Windows)
     is still recognised as grouped and is not reported as unique.
     """
-    grouped = {
-        Path(r.path).resolve()
-        for g in groups
-        for r in list(g.originals) + list(g.previews)
-    }
-    return [r for r in records if Path(r.path).resolve() not in grouped]
+    grouped = set(_keys([r for g in groups for r in [*g.originals, *g.previews]]))
+    return [r for name, r in zip(_keys(records), records) if name not in grouped]
 
 
 def collect_folder_records(

@@ -199,7 +199,7 @@ def app(window, monkeypatch, tmp_path):
     (tmp_path / "out").mkdir()
     window._solo_originals, window.scan_records = [], []
     window._scan_selection_cache = None
-    window._moves.clear()
+    window._moves = mover.MovedFiles()
     window._last_scan_info = {"src_folder": "x", "total_files": 4, "groups": 1}
     return window
 

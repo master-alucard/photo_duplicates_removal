@@ -268,10 +268,11 @@ photo_duplicates_removal/
    it is a copy of was deleted or changed after the scan.
 6. **Revert**: every move is logged in `operations_log.json` in the output
    folder. *Revert Selected* and *Revert All* in the review window, or
-   *Revert All* on the results page, put the files back. This works until you
-   move files of a later scan. After a restart of the app, *Revert Last Run* on the
-   Organize by Date tab does the same for the folder chosen there. Files sent to
-   the Recycle Bin have to be restored from there.
+   *Revert All* on the results page of Scan and Compare Scan, put the files back,
+   also after a restart of the app. This works until you start a new scan. The
+   Merge tab has *Revert Merge* and the Organize by Date tab *Revert Last Run*
+   for the folder chosen there. Files sent to the Recycle Bin have to be
+   restored from there.
 7. **Calibrate** — the built-in calibration tool analyses your specific photo
    library to find the optimal threshold and ratio settings automatically.
 

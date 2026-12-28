@@ -72,7 +72,7 @@ def test_merge_logs_a_file_even_when_the_hash_library_fails(tmp_path):
     def locked(*_):
         raise PermissionError("library is locked")
 
-    result = MergeExecutor(plan, SimpleNamespace(relocate=locked)).apply()
+    result = MergeExecutor(plan, SimpleNamespace(follow=locked)).apply()
     assert result["completed"] == 1 and not result["errors"]
     assert mover.revert_operations(mover.ops_log_path(main)) == (1, 0) and photo.exists()
 

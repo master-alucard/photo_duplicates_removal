@@ -4,6 +4,8 @@ scan_state.py — Serialization of scan state for pause/resume support.
 from __future__ import annotations
 
 import json
+import os
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -53,12 +55,8 @@ def custom_state_path(output_folder: Path) -> Path:
 def save_custom_state(state: CustomScanState, path: Path) -> None:
     """Serialize CustomScanState to JSON."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         data = asdict(state)
-        path.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8", errors="backslashreplace",
-        )
+        _write_json(path, data)
     except Exception as exc:
         import sys
         print(f"[scan_state] Warning: could not save custom state: {exc}",
@@ -102,12 +100,8 @@ def delete_custom_state(output_folder: Path) -> None:
 def save_state(state: ScanState, path: Path) -> None:
     """Serialize ScanState to JSON at the given path."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         data = asdict(state)
-        path.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8", errors="backslashreplace",
-        )
+        _write_json(path, data)
     except Exception as exc:
         # Non-fatal — log to stderr and continue
         import sys
@@ -178,6 +172,16 @@ def deserialize_group(data: dict):
 
 # ── Completed-scan results persistence ───────────────────────────────────────
 
+def _write_json(path: Path, data: dict) -> None:
+    """Replace *path* in one step, so that it is never half written."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, indent=2, ensure_ascii=False),
+                    encoding="utf-8", errors="backslashreplace")
+    from mover import _retry
+    _retry(lambda: os.replace(temp, path))
+
+
 def results_path(output_folder: Path) -> Path:
     """Canonical path for the completed-scan results file."""
     return output_folder / "scan_results.json"
@@ -194,13 +198,17 @@ def save_results(
     report_html: str = "",
     lost_folders: list = (),
     video_note: str = "",
-) -> None:
-    """Persist completed scan results so they can be restored after app restart."""
+    unread_videos: list = (),
+) -> "Optional[str]":
+    """Persist completed scan results so they can be restored after app restart.
+
+    Returns their id, which ties the list of moved files to them (see
+    ``mover.MovedFiles``), or None when they could not be written."""
     path = results_path(output_folder)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         data = {
             "version":       RESULTS_VERSION,
+            "id":            uuid.uuid4().hex,
             "src_folder":    src_folder,
             "out_folder":    str(output_folder),
             "total_scanned": total_scanned,
@@ -211,14 +219,14 @@ def save_results(
             "broken_files":  [str(p) for p in broken_files],
             "lost_folders":  [str(p) for p in lost_folders],
             "video_note":    video_note,
+            "unread_videos": [str(p) for p in unread_videos],
         }
-        path.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8", errors="backslashreplace",
-        )
+        _write_json(path, data)
+        return data["id"]
     except Exception as exc:
         import sys
         print(f"[scan_state] Warning: could not save results: {exc}", file=sys.stderr)
+        return None
 
 
 def load_results(output_folder: Path) -> "Optional[dict]":
@@ -241,22 +249,24 @@ def load_results(output_folder: Path) -> "Optional[dict]":
             "broken_files":  [Path(p) for p in data.get("broken_files", [])],
             "lost_folders":  data.get("lost_folders", []),
             "video_note":    data.get("video_note", ""),
+            "unread_videos": [Path(p) for p in data.get("unread_videos", [])],
+            "id":            data.get("id") or _id_of(path),
         }
     except Exception:
         return None
 
 
-def delete_results(output_folder: Path) -> None:
-    """Delete the results file after the user applies / moves files."""
-    p = results_path(output_folder)
-    if p.exists():
-        try:
-            p.unlink()
-        except Exception:
-            pass
+def _id_of(path: Path) -> str:
+    """For results of an older version, which have none."""
+    return f"from {path.stat().st_mtime_ns}"
 
 
 # ── Custom (Compare Scan) results persistence ────────────────────────────────
+
+def moved_path(results: Path) -> Path:
+    """The list of moved files that belongs to a results file."""
+    return results.with_name(results.name.replace("results", "moved"))
+
 
 def custom_results_path(output_folder: Path) -> Path:
     """Canonical path for the completed Compare Scan results file."""
@@ -275,14 +285,15 @@ def save_custom_results(
     report_html: str = "",
     lost_folders: list = (),
     video_note: str = "",
+    unread_videos: list = (),
     n_cross: "Optional[int]" = None,
-) -> None:
-    """Persist completed Compare Scan results so they can be restored after app restart."""
+) -> "Optional[str]":
+    """The same for Compare Scan."""
     path = custom_results_path(output_folder)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
         data = {
             "version":       RESULTS_VERSION,
+            "id":            uuid.uuid4().hex,
             "main_folder":   main_folder,
             "check_folder":  check_folder,
             "out_folder":    str(output_folder),
@@ -295,14 +306,14 @@ def save_custom_results(
             "broken_files":  [str(p) for p in broken_files],
             "lost_folders":  [str(p) for p in lost_folders],
             "video_note":    video_note,
+            "unread_videos": [str(p) for p in unread_videos],
         }
-        path.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8", errors="backslashreplace",
-        )
+        _write_json(path, data)
+        return data["id"]
     except Exception as exc:
         import sys
         print(f"[scan_state] Warning: could not save custom results: {exc}", file=sys.stderr)
+        return None
 
 
 def load_custom_results(output_folder: Path) -> "Optional[dict]":
@@ -329,19 +340,11 @@ def load_custom_results(output_folder: Path) -> "Optional[dict]":
             "broken_files": [Path(p) for p in data.get("broken_files", [])],
             "lost_folders":  data.get("lost_folders", []),
             "video_note":    data.get("video_note", ""),
+            "unread_videos": [Path(p) for p in data.get("unread_videos", [])],
+            "id":            data.get("id") or _id_of(path),
         }
     except Exception:
         return None
-
-
-def delete_custom_results(output_folder: Path) -> None:
-    """Delete the custom results file."""
-    p = custom_results_path(output_folder)
-    if p.exists():
-        try:
-            p.unlink()
-        except Exception:
-            pass
 
 
 # ── ImageRecord <-> dict serialization ──────────────────────────────────────

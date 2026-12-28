@@ -13,7 +13,7 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Callable, Iterable, List, Optional
+from typing import Callable, Iterable, Iterator, List, Optional
 
 # Limit simultaneous thumbnail-decode threads so we don't spawn hundreds at once
 _THUMB_SEMAPHORE = threading.Semaphore(12)
@@ -113,6 +113,32 @@ def _moved_away(path: Path) -> bool:
     return not os.path.exists(path) and os.path.isdir(os.path.dirname(path))
 
 
+def _ticked(groups: list, cache: "Optional[dict]") -> "Iterator[tuple]":
+    """(group, its ticked duplicates) for every group that is ticked."""
+    group_ticks = (cache or {}).get("groups", {})
+    image_ticks = (cache or {}).get("images", {})
+    for idx, grp in enumerate(groups):
+        sure = not getattr(grp, "is_ambiguous", False)
+        if group_ticks.get(idx, sure):
+            yield grp, [r for i, r in enumerate(grp.previews)
+                        if image_ticks.get(str((idx, "prev", i)), sure)]
+
+
+def rejected_files(groups: list, cache: "Optional[dict]") -> "set[Path]":
+    """Files the user has looked at in the review and does not want moved.
+    Empty when there was no review (*cache* is None)."""
+    if cache is None:
+        return set()
+    chosen = {r.path for _g, files in _ticked(groups, cache) for r in files}
+    return {r.path for g in groups for r in [*g.originals, *g.previews]} - chosen
+
+
+def anything_ticked(groups: list, cache: "Optional[dict]", gone: "Iterable[Path]") -> bool:
+    """Whether Move Duplicates has something to do.  Asks the disk nothing."""
+    gone = set(gone)
+    return any(r.path not in gone for _g, files in _ticked(groups, cache) for r in files)
+
+
 def ticked_groups(groups: list, cache: "Optional[dict]",
                   protected: "Optional[Callable[[Path], bool]]" = None,
                   in_trash: "Iterable[Path]" = ()) -> list:
@@ -126,16 +152,8 @@ def ticked_groups(groups: list, cache: "Optional[dict]",
     """
     in_trash = set(in_trash)
     restore_splits(groups, cache)
-    group_ticks = (cache or {}).get("groups", {})
-    image_ticks = (cache or {}).get("images", {})
-    picked = []
-    for idx, grp in enumerate(groups):
-        sure = not getattr(grp, "is_ambiguous", False)
-        if group_ticks.get(idx, sure):
-            picked.append((grp, [
-                r for i, r in enumerate(grp.previews)
-                if image_ticks.get(str((idx, "prev", i)), sure)
-                and not (protected and protected(r.path))]))
+    picked = [(grp, [r for r in files if not (protected and protected(r.path))])
+              for grp, files in _ticked(groups, cache)]
     chosen = set(_spare_last_copies(groups, [r.path for _g, files in picked for r in files]))
     result = []
     for grp, files in picked:
@@ -217,6 +235,7 @@ _M_DIVIDER      = "#DDE1E6"
 _M_TEXT1        = "#1B1B1F"
 _M_TEXT2        = "#49454F"
 _M_TEXT3        = "#79747E"
+_M_DISABLED_FG  = "#4F4F53"
 _M_SOLO_TINT    = "#E1F5FE"
 _M_SOLO_BORDER  = "#01579B"
 _M_BROKEN_TINT  = "#FCE4EC"
@@ -232,7 +251,7 @@ def _apply_theme(dark: bool = False) -> None:
     global _M_BG, _M_SURFACE, _M_PRIMARY, _M_PRIMARY_DARK, _M_PRIMARY_TINT
     global _M_SUCCESS, _M_SUCCESS_TINT, _M_ERROR, _M_ERROR_TINT
     global _M_WARNING, _M_WARNING_TINT, _M_PURPLE, _M_UNSURE_TINT, _M_UNSURE_FG
-    global _M_DIVIDER, _M_TEXT1, _M_TEXT2, _M_TEXT3, _M_TRASHED_BG, _M_TRASHED_TILE
+    global _M_DIVIDER, _M_TEXT1, _M_TEXT2, _M_TEXT3, _M_DISABLED_FG, _M_TRASHED_BG, _M_TRASHED_TILE
     global _M_SOLO_TINT, _M_SOLO_BORDER, _M_BROKEN_TINT, _M_BROKEN_BDR
     global _M_MANUAL, _M_MANUAL_TINT, _M_MANUAL_HDR, _M_MANUAL_DARK
     global _RV_REVERT_BG, _RV_CALIB_BG, _RV_SELECT_BG, _RV_SELECT_FG
@@ -260,6 +279,7 @@ def _apply_theme(dark: bool = False) -> None:
     _M_TEXT1        = p["TEXT1"]
     _M_TEXT2        = p["TEXT2"]
     _M_TEXT3        = p["TEXT3"]
+    _M_DISABLED_FG  = p["DISABLED_FG"]
     # Report-specific semantic colours — keep readable in both themes
     if dark:
         _M_PURPLE       = "#CE93D8"   # Purple 200
@@ -385,6 +405,7 @@ def _show_info(parent: tk.Widget, key: str) -> None:
     txt.config(state=tk.DISABLED)
     txt.pack(fill=tk.BOTH, expand=True, padx=4)
     _mat_btn(win, "Close", win.destroy, _RV_BTN_PRIMARY).pack(pady=10)
+    win.bind("<Escape>", lambda _e: win.destroy())
 
 
 def _tkframe(parent, bg, **kw) -> tk.Frame:
@@ -458,8 +479,8 @@ def _mat_enable(btn: tk.Button) -> None:
 
 
 def _mat_disable(btn: tk.Button) -> None:
-    btn.configure(state=tk.DISABLED, bg=_M_DIVIDER, fg=_M_TEXT3,
-                  disabledforeground=_M_TEXT3, cursor="")
+    btn.configure(state=tk.DISABLED, bg=_M_DIVIDER, fg=_M_DISABLED_FG,
+                  disabledforeground=_M_DISABLED_FG, cursor="")
 
 
 def _darken_color(hex_color: str) -> str:
@@ -709,6 +730,31 @@ def _clamp_popup_x(x: int, menu_width: int, screen_width: int) -> int:
 
 # ── main viewer ───────────────────────────────────────────────────────────────
 
+def _fill_rows(grid: tk.Frame) -> None:
+    """Put as many tiles in a row of *grid* as its width has room for, now and
+    whenever the window is resized.  A tile beyond the edge cannot be reached:
+    the review only scrolls up and down."""
+    tiles = sorted(grid.grid_slaves(),
+                   key=lambda t: (int(t.grid_info()["row"]), int(t.grid_info()["column"])))
+    laid_out = [0]
+
+    def _lay_out(_event=None) -> None:
+        width = grid.winfo_width()
+        if width <= 1 or not tiles:
+            return
+        # 8 = the space between two tiles
+        per_row = max(1, width // (max(t.winfo_reqwidth() for t in tiles) + 8))
+        if per_row == laid_out[0]:
+            return
+        laid_out[0] = per_row
+        for n, tile in enumerate(tiles):
+            tile.grid_configure(row=n // per_row, column=n % per_row)
+
+    grid.bind("<Configure>", _lay_out)
+    for tile in tiles:
+        tile.bind("<Configure>", _lay_out, add="+")
+
+
 class ReportViewer(tk.Frame):
     """Material-style in-app report viewer with confirmation, calibration-from-review."""
 
@@ -728,6 +774,11 @@ class ReportViewer(tk.Frame):
         pagination_mode: str = "groups",
         folder_groups: "Optional[dict]" = None,
         out_folder: Optional[str] = None,
+        folder_setting: str = "out_folder",
+        folder_cb=None,             # gets the folder chosen with "Change Folder"
+        threshold_cb=None,          # gets the threshold found by the calibration here
+        trash_cb: "Optional[Callable[[list, list], tuple[int, list]]]" = None,
+        trash_text: str = "",
     ) -> None:
         """Create the viewer.
 
@@ -748,6 +799,11 @@ class ReportViewer(tk.Frame):
             label) to the list of ``DuplicateGroup`` objects for that folder.
             The ``groups`` positional argument should be the flat union of all
             groups in this dict (needed for ``_ensure_group_vars`` bookkeeping).
+
+        trash_cb, trash_text
+            For a merge, which has trash folders of its own: moves the files of
+            the first list, adds ``(from, to)`` to the second one and returns
+            (moved, errors).  The text says where they go.
         """
         super().__init__(parent, bg=_M_BG)
 
@@ -762,6 +818,8 @@ class ReportViewer(tk.Frame):
         self._broken_files    = broken_files or []
         self._settings        = settings
         self._on_close_cb     = on_close_cb
+        self._trash_cb        = trash_cb
+        self._trash_text      = trash_text
         self._selection_cache = selection_cache  # restored selection state (or None)
         # Compare Scan: files of the main folder never go to the trash side.
         self._is_protected: Callable[[Path], bool] = protected or (lambda _path: False)
@@ -773,6 +831,9 @@ class ReportViewer(tk.Frame):
         # out folder, e.g. the merge viewer). Edits to the settings FIELD
         # after the scan never redirect moves; only the in-viewer
         # "Change Folder" action updates this value.
+        self._folder_setting = folder_setting       # what "Change Folder" changes
+        self._folder_cb      = folder_cb
+        self._threshold_cb   = threshold_cb
         self._out_folder: str = (
             out_folder.strip() if out_folder is not None
             else (settings.out_folder.strip() if settings else "")
@@ -946,6 +1007,8 @@ class ReportViewer(tk.Frame):
             hdr, "📁  Change Folder", self._on_change_folder,
             _RV_HEADER_BG, fg=_RV_HEADER_STATS, font_size=9)
         self._change_folder_btn.pack(side=tk.RIGHT, padx=(0, 4), pady=8)
+        if self._trash_cb is not None:
+            _mat_disable(self._change_folder_btn)
         # Left of the buttons, or every message would push them aside.
         self._status_lbl.pack(side=tk.RIGHT, padx=12)
 
@@ -1004,7 +1067,7 @@ class ReportViewer(tk.Frame):
 
         # Jump-to-unique / back-to-groups toggle button
         self._saved_groups_page: int = 0       # page to restore when leaving unique
-        self._saved_groups_scroll: float = 0.0 # scroll position (yview fraction)
+        self._saved_groups_scroll: float = 0.0 # scroll position in pixels
         self._on_unique_page: bool = False      # toggle state
         if self._solo_originals:
             self._unique_btn = _mat_btn(
@@ -1345,6 +1408,7 @@ class ReportViewer(tk.Frame):
                                           bg=_M_SUCCESS_TINT, show_checkbox=False, group_idx=idx,
                                    # kept here, but moved through another group
                                    trashed=rec.path in self._trashed_paths)
+        _fill_rows(orig_grid)
 
         _tkframe(body, bg=_M_DIVIDER, width=1).grid(row=0, column=1, sticky="ns")
 
@@ -1360,7 +1424,7 @@ class ReportViewer(tk.Frame):
         _goal = "Recycle Bin" if self._to_bin() else "trash/"
         if apply_state == "full":
             prev_lbl_text = f"{_dup_kind} trashed ✓  →  {_goal}"
-            prev_lbl_fg   = _M_SUCCESS
+            prev_lbl_fg   = _M_TEXT2
         elif apply_state == "partial":
             prev_lbl_text = f"{_dup_kind} — {n_trashed}/{n_checked} trashed  →  {_goal}"
             prev_lbl_fg   = _M_WARNING
@@ -1388,6 +1452,7 @@ class ReportViewer(tk.Frame):
             # Same picture size as the original, so the two can be compared
             self._build_image_tile(prev_grid, rec, v, img_idx % 3, img_idx // 3,
                                    bg=tile_bg, trashed=trashed, group_idx=idx)
+        _fill_rows(prev_grid)
 
     # ── per-folder page (Mode B in-app report) ────────────────────────────────
 
@@ -1404,9 +1469,12 @@ class ReportViewer(tk.Frame):
     # ── solo & broken sections ────────────────────────────────────────────────
 
     def _build_solo_section(self) -> None:
-        visible = [r for r in self._solo_originals if r.path not in self._manual_used_paths]
+        # (number in the list, file); the numbers belong to the ticks
+        visible = self._visible_unique()
         if not visible:
             return
+        first = (self._current_page - self._unique_page_index()) * self._page_size
+        shown = visible[first:first + self._page_size]
 
         outer = _tkframe(self._inner_frame, bg=_M_BG, pady=5, padx=12)
         outer.pack(fill=tk.X)
@@ -1422,17 +1490,19 @@ class ReportViewer(tk.Frame):
         head.pack(fill=tk.X)
         _tklabel(
             head, bg=_M_SOLO_TINT, fg=_M_SOLO_BORDER,
-            text=f"Unique images — no duplicates found  ({count_of(len(visible), 'file')})",
+            text=f"Unique images — no duplicates found  ({count_of(len(visible), 'file')}"
+                 + (f", {first + 1}–{first + len(shown)} on this page)"
+                    if len(shown) < len(visible) else ")"),
             font=("Segoe UI", 9, "bold"),
         ).pack(side=tk.LEFT, padx=12, pady=8)
         _tklabel(
             head, bg=_M_SOLO_TINT, fg=_M_TEXT3,
-            text="Check images to copy to results/",
+            text="The ticks here are only used by Calibrate from Review.",
             font=("Segoe UI", 8),
         ).pack(side=tk.LEFT, padx=2)
         # "All"/"None" acts only on the visible (non-manual-grouped) subset
-        visible_idxs = [i for i, r in enumerate(self._solo_originals)
-                        if r.path not in self._manual_used_paths]
+        # and covers every page of it, as the count in the headline does.
+        visible_idxs = [i for i, _rec in visible]
         _mat_btn(head, "None",
                  lambda vi=visible_idxs: [self._solo_vars[i].set(False) for i in vi],
                  _M_SOLO_TINT, fg=_M_SOLO_BORDER, font_size=8
@@ -1444,26 +1514,21 @@ class ReportViewer(tk.Frame):
 
         grid_frame = _tkframe(card, bg=_M_SOLO_TINT, padx=10, pady=8)
         grid_frame.pack(fill=tk.X)
-        # Rebuild tile frame dict and ordered path list for shift-click selection
+        # Tiles of this page, and the files of all pages: a Shift-click range
+        # can start on another page.
         self._manual_tile_frames = {}
-        self._solo_visible_paths = []
-        col = 0
-        row = 0
+        self._solo_visible_paths = [rec.path for _i, rec in visible]
         _trashed_originals = {item["original"] for item in self._manual_trashed_items}
-        for img_idx, rec in enumerate(self._solo_originals):
-            if rec.path in self._manual_used_paths:
-                continue
-            self._solo_visible_paths.append(rec.path)
+        for n, (img_idx, rec) in enumerate(shown):
             v = self._solo_vars[img_idx]
-            tile = self._build_image_tile(grid_frame, rec, v, col, row, bg=_M_SOLO_TINT)
+            tile = self._build_image_tile(grid_frame, rec, v, n % 5, n // 5, bg=_M_SOLO_TINT)
             self._manual_tile_frames[rec.path] = tile
             if rec.path not in _trashed_originals:
                 self._manual_trash_tile_frames[rec.path] = tile
                 self._bind_trash_select(tile, rec.path)
-            col += 1
-            if col >= 5:
-                col = 0
-                row += 1
+                if rec.path in self._manual_trash_selected:
+                    tile.configure(highlightbackground=_M_ERROR, highlightthickness=3)
+        _fill_rows(grid_frame)
         # Reset anchor if it left the visible set
         if self._last_solo_click_path not in self._solo_visible_paths:
             self._last_solo_click_path = None
@@ -1910,9 +1975,7 @@ class ReportViewer(tk.Frame):
 
     def _refresh_page_keep_scroll(self) -> None:
         """Re-render the current page while preserving scroll position."""
-        scroll_pos = self._canvas.yview()[0]
         self._render_page(self._current_page)
-        self._canvas.after(10, lambda: self._canvas.yview_moveto(scroll_pos))
 
     # ── selection helpers ─────────────────────────────────────────────────────
 
@@ -2307,9 +2370,11 @@ class ReportViewer(tk.Frame):
     def _to_bin(self) -> bool:
         """True when files go to the Windows Recycle Bin."""
         from mover import uses_recycle_bin
-        return uses_recycle_bin(self._settings)
+        return self._trash_cb is None and uses_recycle_bin(self._settings)
 
     def _destination_text(self) -> str:
+        if self._trash_text:
+            return self._trash_text
         return ("Files go to the Windows Recycle Bin" if self._to_bin()
                 else f"Trash folder: {self._trash_folder()}")
 
@@ -2347,11 +2412,10 @@ class ReportViewer(tk.Frame):
             return
         self._out_folder = new_folder
         if self._settings:
-            self._settings.out_folder = new_folder
-            try:
-                self._settings.save()
-            except Exception:
-                pass
+            setattr(self._settings, self._folder_setting, new_folder)
+            self._save_settings()
+        if self._folder_cb:
+            self._folder_cb(new_folder)
         if hasattr(self, "_trash_folder_lbl"):
             self._show_trash_folder()
 
@@ -2408,7 +2472,7 @@ class ReportViewer(tk.Frame):
 
         if not paths_to_trash:
             self._show_results_panel(0, 0, [],
-                note="Files were already moved to trash during the scan.\n"
+                note="These files were already moved.\n"
                      "Nothing left to move.")
             return
 
@@ -2428,22 +2492,22 @@ class ReportViewer(tk.Frame):
         _use_os_trash = self._to_bin()
 
         _mat_disable(self._apply_btn)
+        self.keep_choices()
         self._status_lbl.configure(
             text="Moving to the Recycle Bin…" if _use_os_trash else "Moving to trash…")
         self.update_idletasks()
 
         def _do() -> None:
             from mover import safe_to_remove, trash_files
-            went: "list[tuple[Path, Optional[Path]]]" = []
             ready, stay = safe_to_remove(self._groups, paths_to_trash)
-            try:
-                moved, errors = trash_files(
-                    ready, trash_dir, dry_run=dry,
-                    use_os_trash=_use_os_trash, moved_out=went)
-            except Exception as exc:
-                moved, errors = len(went), [str(exc)]
-            finally:
-                self._moves.add(went, trash_dir.parent)
+            with self._moves.moving(ready, trash_dir.parent) as went:
+                try:
+                    moved, errors = (
+                        self._trash_cb(ready, went) if self._trash_cb else trash_files(
+                            ready, trash_dir, dry_run=dry,
+                            use_os_trash=_use_os_trash, moved_out=went))
+                except Exception as exc:
+                    moved, errors = len(went), [str(exc)]
             kept = max(0, len(ready) - moved - len(errors))
             errors = stay + errors
             newly_trashed = {src for src, _dest in went}
@@ -2611,7 +2675,8 @@ class ReportViewer(tk.Frame):
             _stat_row("Would move:" if dry else "Moved to trash:",
                       count_of(in_folder, "file"), fg=good)
         if trash_dir:
-            _stat_row("Trash folder:", str(trash_dir), fg=_M_TEXT2)
+            _stat_row("Trash folder:", self._trash_text.partition(": ")[2] or str(trash_dir),
+                      fg=_M_TEXT2)
         if asked_for_bin and in_folder:
             _stat_row("Why not the Recycle Bin:",
                       "Windows would have deleted these for good", fg=_M_TEXT2)
@@ -2756,27 +2821,17 @@ class ReportViewer(tk.Frame):
                                    "Move all files back to their original locations?",
                                    parent=self):
             return
-        # Without a list of its own: everything in the log of this folder.
-        self._do_revert(None if not self._moves.in_trash()
-                        else list(self._moves.in_trash()))
+        self._do_revert(list(self._moves.in_trash()))
 
-    def _do_revert(self, paths: "Optional[list[Path]]") -> None:
+    def _do_revert(self, paths: "list[Path]") -> None:
         self._status_lbl.config(text="Reverting…")
         self.update_idletasks()
 
         def _worker() -> None:
-            from mover import revert_operations
             restored: "list[tuple[Path, Path, Path]]" = []
-            try:
-                if self._moves.in_trash():
-                    reverted, errors, problem = self._moves.revert(paths, restored)
-                    if problem and not reverted:
-                        raise OSError(problem)
-                else:
-                    reverted, errors = revert_operations(
-                        self._ops_log_path, paths=paths, restored_out=restored)
-            except OSError as exc:          # the undo log is in use
-                self._tell_window(lambda m=str(exc): self._on_revert_failed(m))
+            reverted, errors, problem = self._moves.revert(paths, restored)
+            if problem and not reverted:    # the undo log is in use
+                self._tell_window(lambda: self._on_revert_failed(problem))
                 return
             msg = f"Reverted {count_of(reverted, 'file')}."
             if errors:
@@ -2791,7 +2846,7 @@ class ReportViewer(tk.Frame):
 
     def _note_restored(self, restored: "list[tuple[Path, Path, Path]]") -> None:
         """Update the review for files that left the trash again."""
-        self._moves.forget(old for old, _trash, _now in restored)
+        self._moves.came_back(restored)
         for old, trash, now in restored:
             self._trashed_paths -= {old, trash}
             self._manual_trashed_items = [
@@ -3183,11 +3238,9 @@ class ReportViewer(tk.Frame):
                 def _apply_and_close():
                     if self._settings:
                         self._settings.threshold = suggested
-                        try:
-                            from config import save_settings, user_data_path
-                            save_settings(self._settings, user_data_path("settings.json"))
-                        except Exception:
-                            pass
+                        self._save_settings()
+                    if self._threshold_cb:
+                        self._threshold_cb(suggested)
                     self._fp_calib_groups.clear()
                     self._update_fp_calib_btn()
                     w.destroy()
@@ -3287,7 +3340,7 @@ class ReportViewer(tk.Frame):
                     font=("Segoe UI", 8),
                 ).pack()
             # Per-image remove button → sends image to Unsorted
-            _mat_btn(tile, "↩ Unsorted",
+            _mat_btn(tile, "↩  Unsorted",
                      lambda p=path, gi=mg_idx: self._remove_image_from_manual_group(gi, p),
                      bg=_M_WARNING_TINT, fg=_M_WARNING, font_size=7).pack(pady=(2, 0))
 
@@ -3414,7 +3467,7 @@ class ReportViewer(tk.Frame):
                 font=("Segoe UI", 8),
             ).pack()
 
-            _mat_btn(cell, "↩ Return to Unique",
+            _mat_btn(cell, "↩  Return to Unique",
                      lambda p=path: self._return_unsorted_to_solo(p),
                      bg=_M_SOLO_TINT, fg=_M_SOLO_BORDER, font_size=7).pack(pady=(3, 0))
 
@@ -3683,7 +3736,7 @@ class ReportViewer(tk.Frame):
                 _tklabel(cell, bg=_M_ERROR_TINT, fg=_M_TEXT3, text="in the Recycle Bin",
                          font=("Segoe UI", 8)).pack(pady=(3, 0))
                 continue
-            _mat_btn(cell, "↩ Revert",
+            _mat_btn(cell, "↩  Revert",
                      lambda it=item: self._on_revert_manual_item(it),
                      bg=_M_WARNING_TINT, fg=_M_WARNING, font_size=7).pack(pady=(3, 0))
 
@@ -3723,6 +3776,13 @@ class ReportViewer(tk.Frame):
             default = img_cached.get(str(key), sure)
             self._image_vars[key] = tk.BooleanVar(value=default)
 
+    def keep_choices(self) -> dict:
+        """Keep ticks and splits with the list of moved files, for the next
+        start: what the user has rejected must not be offered as a duplicate."""
+        choices = self.export_selection_cache()
+        self._moves.keep_review(choices)
+        return choices
+
     def export_selection_cache(self) -> dict:
         """Export current checkbox states so they can be restored later."""
         groups = {idx: var.get() for idx, var in self._group_vars.items()}
@@ -3758,12 +3818,19 @@ class ReportViewer(tk.Frame):
             return max(1, len(self._folder_labels))
         import math
         group_pages = max(1, math.ceil(len(self._groups) / self._page_size)) if self._groups else 1
-        # Unique images get their own dedicated page when present
-        extra = 1 if self._solo_originals else 0
+        # Unique images get their own pages when present
+        extra = (max(1, math.ceil(len(self._visible_unique()) / self._page_size))
+                 if self._solo_originals else 0)
         return group_pages + extra
 
+    def _visible_unique(self) -> "list[tuple[int, ImageRecord]]":
+        """The unique files not used in a group made by hand, each with its
+        number in the list."""
+        return [(i, r) for i, r in enumerate(self._solo_originals)
+                if r.path not in self._manual_used_paths]
+
     def _unique_page_index(self) -> int:
-        """Return the page index of the dedicated Unique Images page, or -1."""
+        """Return the index of the first page with unique images, or -1."""
         if self._pagination_mode == "per_folder":
             return -1  # no unique page in per_folder mode
         if not self._solo_originals:
@@ -3774,10 +3841,17 @@ class ReportViewer(tk.Frame):
     def _is_unique_page(self, page: int) -> bool:
         if self._pagination_mode == "per_folder":
             return False
-        return self._solo_originals and page == self._unique_page_index()
+        return bool(self._solo_originals) and page >= self._unique_page_index()
 
-    def _render_page(self, page: int) -> None:
-        """Destroy current page widgets and build the requested page."""
+    def _render_page(self, page: int, scroll: "float | None" = None) -> None:
+        """Destroy current page widgets and build the requested page.
+
+        *scroll* is where to start, in pixels.  Without it a page that is only
+        drawn again stays where it is and another one starts at the top.
+        """
+        if scroll is None:
+            same = page == self._current_page and self._inner_frame.winfo_children()
+            scroll = self._canvas.canvasy(0) if same else 0.0
         # Cancel pending thumbnails
         self._thumb_batch_id += 1
         self._pending_thumbs.clear()
@@ -3800,6 +3874,8 @@ class ReportViewer(tk.Frame):
         self._manual_trash_tile_frames.clear()
 
         self._current_page = max(0, min(page, self._total_pages() - 1))
+        # Also after a page was reached with the arrows or got empty
+        self._on_unique_page = self._is_unique_page(self._current_page)
 
         # Update nav bar immediately so the user sees page info change at once.
         # NOTE: do NOT call update_idletasks() here — that would flush geometry
@@ -3871,7 +3947,7 @@ class ReportViewer(tk.Frame):
             bbox = self._canvas.bbox("all")
             if bbox:
                 self._canvas.configure(scrollregion=bbox)
-            self._canvas.yview_moveto(0)
+                self._canvas.yview_moveto(scroll / max(1, bbox[3]))
 
         # after_idle runs after all current events are processed (including
         # any <Configure> events triggered while packing group cards above).
@@ -3938,8 +4014,12 @@ class ReportViewer(tk.Frame):
                 f"Unique Images  ·  {count_of(len(self._solo_originals), 'file')}  ·  page {page + 1} of {total}")
         elif n > 0:
             end = min((page + 1) * self._page_size, n)
+            first = self._unique_page_index() + 1
+            unique = ("" if not self._solo_originals else
+                      f"  ·  unique files on page {first}" if first == total else
+                      f"  ·  unique files on pages {first}–{total}")
             self._page_info_var.set(
-                f"Page {page + 1} of {total}  ·  groups {start}–{end} of {n}")
+                f"Page {page + 1} of {total}  ·  groups {start}–{end} of {n}{unique}")
         else:
             self._page_info_var.set("")
 
@@ -3949,40 +4029,28 @@ class ReportViewer(tk.Frame):
             return
         if self._on_unique_page:
             # Returning to groups — restore saved page + scroll
-            self._on_unique_page = False
-            self._render_page(self._saved_groups_page)
-            # Restore scroll after layout settles
-            self._canvas.after(50, lambda: self._canvas.yview_moveto(self._saved_groups_scroll))
+            self._render_page(self._saved_groups_page, self._saved_groups_scroll)
         else:
             # Going to unique — save current page + scroll
             self._saved_groups_page = self._current_page
-            try:
-                self._saved_groups_scroll = self._canvas.yview()[0]
-            except Exception:
-                self._saved_groups_scroll = 0.0
-            self._on_unique_page = True
+            self._saved_groups_scroll = self._canvas.canvasy(0)
             self._render_page(self._unique_page_index())
 
     def _first_page(self) -> None:
         if self._current_page > 0:
-            self._on_unique_page = False
             self._render_page(0)
 
     def _prev_page(self) -> None:
         if self._current_page > 0:
-            self._on_unique_page = self._is_unique_page(self._current_page - 1)
             self._render_page(self._current_page - 1)
 
     def _next_page(self) -> None:
         if self._current_page < self._total_pages() - 1:
-            nxt = self._current_page + 1
-            self._on_unique_page = self._is_unique_page(nxt)
-            self._render_page(nxt)
+            self._render_page(self._current_page + 1)
 
     def _last_page(self) -> None:
         last = self._total_pages() - 1
         if self._current_page < last:
-            self._on_unique_page = self._is_unique_page(last)
             self._render_page(last)
 
     def _on_page_size_change(self, *_) -> None:
@@ -3990,18 +4058,24 @@ class ReportViewer(tk.Frame):
             new_size = max(1, int(self._page_size_var.get()))
         except ValueError:
             return
-        # Keep the first visible group on screen after resize
-        first_group = self._current_page * self._page_size
+        # Keep the first group or unique file of this page on the new page
+        unique = self._is_unique_page(self._current_page)
+        first = (self._current_page - (self._unique_page_index() if unique else 0)
+                 ) * self._page_size
         self._page_size = new_size
-        self._render_page(first_group // new_size)
+        self._render_page((self._unique_page_index() if unique else 0) + first // new_size,
+                          scroll=0.0)
         # Persist the choice for next launch
         if self._settings and hasattr(self._settings, "report_page_size"):
             self._settings.report_page_size = new_size
-            try:
-                from config import save_settings, user_data_path
-                save_settings(self._settings, user_data_path("settings.json"))
-            except Exception:
-                pass
+            self._save_settings()
+
+    def _save_settings(self) -> None:
+        try:
+            from config import save_settings, user_data_path
+            save_settings(self._settings, user_data_path("settings.json"))
+        except Exception as exc:
+            print(f"[review] settings not saved: {exc}", file=sys.stderr)
 
     # ── scroll helpers ────────────────────────────────────────────────────────
 

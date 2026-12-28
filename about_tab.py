@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 # ── App metadata ─────────────────────────────────────────────────────────────
 
 APP_NAME      = "Image Deduper"
-APP_VERSION   = "1.4.4"
+APP_VERSION   = "1.4.5"
 APP_COPYRIGHT = "© 2026 Katador.net  ·  All rights reserved."
 APP_EMAIL     = "office@katador.net"
 GITHUB_URL    = "https://github.com/master-alucard/photo_duplicates_removal"
@@ -189,7 +189,11 @@ def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw):
                     font=("Segoe UI", font_size, "bold"), cursor="hand2", **kw)
     # Apply colors after creation (ttkbootstrap patches tk.Button constructor)
     btn.configure(bg=bg, fg=fg, activebackground=_darken(bg),
-                  activeforeground=fg, padx=12, pady=5)
+                  activeforeground=fg, padx=15, pady=5)
+    from theme import bg_of, on_colour
+    around = bg_of(parent)                 # which button the keyboard is on
+    btn.configure(highlightthickness=2, highlightbackground=around,
+                  highlightcolor=on_colour(around))
     btn.bind("<Enter>", lambda _: btn.configure(bg=_darken(bg)))
     btn.bind("<Leave>", lambda _: btn.configure(bg=bg))
     ui_icons.decorate(btn, font_size)

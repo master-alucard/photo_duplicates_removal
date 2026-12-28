@@ -74,7 +74,7 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Example: threshold=10, factor=2.0 → same-size images are compared at "
         "threshold=20 for grouping purposes.\n\n"
         "Lower values are safer (fewer grouping false-positives).\n"
-        "Recommended: 1.5–2.5."
+        "Default: 1.0. Recommended: 1.0–2.5."
     ),
     "ar_tolerance_pct": (
         "Aspect Ratio Tolerance",
@@ -375,6 +375,16 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "  %Y         → 2024  (one folder per year)\n\n"
         "Used by the Organize-by-Date tab to name each subfolder."
     ),
+    "disable_series": (
+        "Disable Series Detection",
+        "Burst shots and photos taken right after each other look almost the same. "
+        "Series detection recognises such a row by its equal picture size and keeps "
+        "all of it.\n\n"
+        "When this is ticked, photos of a series are treated like any other "
+        "duplicates: one is kept and the others are offered for the trash.\n\n"
+        "Recommended: OFF. Tick it only when you want to thin out bursts, and look "
+        "at the groups before you move anything."
+    ),
     "ambiguous_detection": (
         "Ambiguous Match Detection",
         "When enabled, images that are similar but not confidently duplicates are "
@@ -415,9 +425,9 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "  • Move — relocates the file (source folder is changed). "
         "Faster on the same drive, but the original layout is lost.\n"
         "  • Copy — duplicates the file into the destination, leaving the "
-        "source untouched. Twice the disk space, but completely non-destructive.\n\n"
-        "Tip: Use 'Copy' the first time you organize a folder, verify the result, "
-        "then run again with 'Move' if you're happy."
+        "source untouched. Needs twice the disk space.\n\n"
+        "Tip: Use 'Dry run' first to check the result, then run with 'Move'. "
+        "Copy followed by Move leaves two copies of every photo."
     ),
     "date_org_in_place": (
         "Organize in Place vs to Output",
@@ -440,7 +450,7 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
     "date_org_use_filename": (
         "Use Filename Date",
         "Second-priority date source — extracts dates embedded in filenames such as "
-        "IMG_20240315_120000.jpg, Screenshot_2024-03-15.png, or VID_20240315.mov.\n\n"
+        "IMG_20240315_120000.jpg, or Screenshot_2024-03-15.png. Videos are not organized.\n\n"
         "Useful for screenshots, scanned photos, and downloaded files where EXIF "
         "is missing but the filename contains a date.\n\n"
         "Recommended: ON."

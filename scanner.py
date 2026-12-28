@@ -50,6 +50,7 @@ from media_formats import (  # noqa: F401  (re-exported: many callers import fro
     VIDEO_EXTENSIONS,
     format_of,
     walk_files,
+    real_names,
     without_links,
 )
 import media_decode
@@ -555,12 +556,9 @@ def collect_images(
     _raw_modes = media_decode.accepted_raw_modes(
         getattr(settings, "raw_use_embedded_thumb", True))
 
-    # Pre-resolve every path once in the main thread so worker threads never call
-    # path.resolve() (which on Windows invokes GetFinalPathNameByHandleW — a
-    # syscall per file) under thread-pool contention.  For N=10,000 files this
-    # saves several seconds of cumulative syscall overhead; for N=100k it can
-    # save 30–60 s.
-    resolved_strs: "list[str]" = [str(p.resolve()) for p in all_image_paths]
+    # The real path of every file, looked up once and by folder: asking Windows
+    # for each file (path.resolve()) takes minutes for a large network folder.
+    resolved_strs: "list[str]" = real_names(all_image_paths)
     all_image_paths, resolved_strs = without_links(all_image_paths, resolved_strs)
 
     total = len(all_image_paths)
@@ -604,6 +602,28 @@ def collect_images(
         except Exception:
             clone_map = {}   # optimisation only: never fail a scan over it
 
+    def _cached_record(i: int, path: Path) -> Optional[ImageRecord]:
+        """The record of file *i* from the library, or None when it has to be read."""
+        cached = library_cache.get(resolved_strs[i]) if library_cache is not None else None
+        if cached is None:
+            return None
+        # Read with another setting for the picture inside a RAW file.
+        if path.suffix.lower() in RAW_EXTENSIONS and cached.hash_mode not in _raw_modes:
+            return None
+        # Rotation hashes are always there today; without them the entry is from
+        # an old version, and rotated duplicates would be missed.  getattr: the
+        # tests use stand-ins for the cache.
+        if not trust_library and not getattr(cached, "phash_r90", None):
+            return None
+        if not _cache_covers(cached, path, settings):
+            return None
+        if not trust_library and cached.is_stale(path):
+            return None
+        try:
+            return _from_cache(cached, path, settings, checked=not trust_library)
+        except Exception:
+            return None                     # a damaged entry: read the file
+
     def _hash_one(args: tuple) -> "tuple[int, Path, Optional[ImageRecord], Optional[Exception], bool]":
         """Hash worker.
 
@@ -617,39 +637,9 @@ def collect_images(
         if (stop_flag and stop_flag[0]) or (pause_flag and pause_flag[0]):
             return i, path, None, None, False
 
-        # ── cache lookup ──────────────────────────────────────────────────
-        # Use the pre-resolved string (computed once in the main thread) instead
-        # of calling path.resolve() here — eliminates a syscall per worker call.
-        if library_cache is not None:
-            cached = library_cache.get(resolved_strs[i])
-            if cached is not None:
-                # For RAW files, invalidate cache entries that were hashed with
-                # a different raw_use_embedded_thumb setting to prevent stale
-                # hashes after the user toggles the fast-path option.
-                if (path.suffix.lower() in RAW_EXTENSIONS
-                        and cached.hash_mode not in _raw_modes):
-                    cached = None
-                # Rotation hashes are unconditional in the current hasher; an
-                # empty phash_r90 means the entry was written by a pre-rotation
-                # code version.  Treat as stale so rotated duplicates aren't
-                # silently missed after the user upgrades.  Respects
-                # trust_library: when the user has explicitly said "trust this
-                # cache, skip freshness checks", we honor it.  ``getattr`` keeps
-                # us safe against fake cache stubs used in tests.
-                if (
-                    cached is not None
-                    and not trust_library
-                    and not getattr(cached, "phash_r90", None)
-                ):
-                    cached = None
-                if cached is not None and not _cache_covers(cached, path, settings):
-                    cached = None
-            if cached is not None and (trust_library or not cached.is_stale(path)):
-                try:
-                    return i, path, _from_cache(
-                        cached, path, settings, checked=not trust_library), None, True
-                except Exception:
-                    pass  # corrupted cache entry → fall through to fresh hash
+        rec = _cached_record(i, path)
+        if rec is not None:
+            return i, path, rec, None, True
 
         # Check again after cache lookup — the stat() in is_stale() can be slow
         if (stop_flag and stop_flag[0]) or (pause_flag and pause_flag[0]):
@@ -820,31 +810,8 @@ def collect_images(
                 continue
 
             try:
-                rec = None
-                was_cache_hit = False
-
-                # ── cache lookup (sequential) ─────────────────────────────
-                if library_cache is not None:
-                    cached = library_cache.get(resolved_strs[i])
-                    if cached is not None:
-                        if (path.suffix.lower() in RAW_EXTENSIONS
-                                and cached.hash_mode not in _raw_modes):
-                            cached = None
-                        if (
-                            cached is not None
-                            and not trust_library
-                            and not getattr(cached, "phash_r90", None)
-                        ):
-                            cached = None
-                        if cached is not None and not _cache_covers(cached, path, settings):
-                            cached = None
-                    if cached is not None and (trust_library or not cached.is_stale(path)):
-                        try:
-                            rec = _from_cache(cached, path, settings,
-                                              checked=not trust_library)
-                            was_cache_hit = True
-                        except Exception:
-                            rec = None  # fall through to fresh hash
+                rec = _cached_record(i, path)
+                was_cache_hit = rec is not None
 
                 # ── fresh hash ────────────────────────────────────────────
                 if rec is None:

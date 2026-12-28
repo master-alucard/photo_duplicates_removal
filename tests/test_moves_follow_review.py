@@ -229,8 +229,10 @@ class TestButtonsAndRevert:
     def test_files_moved_by_the_scan_are_shown_where_they_are_again(
             self, root, viewer, shots, tmp_path):
         old = shots[0].previews[0].path
-        mover.move_groups(shots, tmp_path / "out")
-        v = viewer(ops_log_path=mover.ops_log_path(tmp_path / "out"))
+        moves = mover.MovedFiles()
+        with moves.moving([old], tmp_path / "out") as went:
+            mover.move_groups(shots, tmp_path / "out", moved_out=went)
+        v = viewer(ops_log_path=mover.ops_log_path(tmp_path / "out"), moves=moves)
         assert shots[0].previews[0].path != old
         v._on_revert_all()
         _until(root, lambda: shots[0].previews[0].path == old)

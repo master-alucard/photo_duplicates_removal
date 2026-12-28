@@ -6,19 +6,20 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent))
 
 import main as app_main
 import merger
 import mover
 from config import Settings
 from scanner import find_groups
+from test_revert_and_recycle_bin import app, window                     # noqa: F401
 
 
 def _photo(path: Path, seed: int) -> Path:
@@ -116,7 +117,7 @@ def test_one_revert_brings_back_the_merge_and_its_trash(folders):
     _main, plan = _run(folders)
     assert merger.MergeExecutor(plan=plan, library=None).apply()["errors"] == []
     result = merger.MergeExecutor(plan=plan, library=None).trash_duplicates()
-    assert result == {"trashed": 1, "errors": [], "dry_run": False}
+    assert result["trashed"] == result["total"] == 1 and not result["errors"]
     assert _all_files(main.parent) != before
     mover.revert_operations(mover.ops_log_path(main))
     assert _all_files(main.parent) == before
@@ -136,73 +137,45 @@ def test_a_failed_trash_move_is_reported(folders, monkeypatch):
 
 # ── the tab ──────────────────────────────────────────────────────────────────
 
-class _Tab(SimpleNamespace):
-    """The part of the window the merge steps touch."""
-
-    def __init__(self):
-        super().__init__(
-            root=SimpleNamespace(after=lambda _ms, call: self.calls.append(call),
-                                 after_cancel=lambda _id: None),
-            calls=[], _merging=True, _scanning=False, _merge_pending_progress=None,
-            _merge_progress_tick_after_id=None, _merge_progress_bar=MagicMock(),
-            _merge_pulse_dot=MagicMock(), _merge_active_frame=MagicMock(),
-            _merge_idle_frame=MagicMock(), _merge_phase_label=MagicMock(),
-            _merge_trash_btn=MagicMock(), _merge_plan=SimpleNamespace(mode="destructive"))
-
-    def __getattr__(self, name):
-        method = getattr(app_main.App, name)
-        return method.__get__(self)
-
-
 @pytest.fixture
-def notes(monkeypatch):
-    seen = []
-    monkeypatch.setattr(app_main.error_handler, "show_warning",
-                        lambda _p, title, text, **_k: seen.append((title, text)))
-    monkeypatch.setattr(app_main.error_handler, "show_error",
-                        lambda _p, title, text, **_k: seen.append((title, text)))
+def tab(app, monkeypatch):
+    """The Merge tab of the real window, in the middle of a step."""
     monkeypatch.setattr(app_main, "_set_sleep_prevention", lambda _on: None)
-    monkeypatch.setattr(app_main, "_mat_enable", lambda _b: None)
-    return seen
+    app._merge_plan = SimpleNamespace(mode="destructive", duplicates=lambda: [])
+    app._merge_groups, app._merge_left = [], {}
+    app._merge_begin("Working…", moving=True)
+    yield app
+    app._merge_end("")
+    app._merge_plan = None
 
 
-def test_problems_of_apply_and_trash_are_shown(notes):
-    tab = _Tab()
-    tab._on_merge_apply_done({"completed": 2, "errors": ["x.jpg: in use"]})
-    tab._on_merge_trash_done({"trashed": 0, "errors": [f"{n}.jpg: in use" for n in range(20)]})
-    assert "x.jpg: in use" in notes[0][1]
-    assert "0.jpg: in use" in notes[1][1] and "and 8 more" in notes[1][1]
-    assert "20 problems" in tab._merge_phase_label.set.call_args[0][0]
+def _applied(errors) -> dict:
+    return {"completed": 2, "total": 3, "errors": errors, "stopped": False, "moved": []}
 
 
-def test_nothing_is_shown_without_problems(notes):
-    tab = _Tab()
-    tab._on_merge_apply_done({"completed": 2, "errors": []})
-    tab._on_merge_trash_done({"trashed": 1, "errors": []})
-    assert notes == []
+def test_problems_of_apply_and_trash_are_shown(tab):
+    tab._on_merge_apply_done(_applied(["x.jpg: in use"]))
+    tab._on_merge_trash_done({"trashed": 0, "total": 20, "stopped": False,
+                              "errors": [f"{n}.jpg: in use" for n in range(20)]})
+    assert "x.jpg: in use" in tab.notes[0][1]
+    assert "0.jpg: in use" in tab.notes[1][1] and "and 8 more" in tab.notes[1][1]
+    assert "20 problems" in tab._merge_phase_label.get()
 
 
-def test_an_error_frees_the_tab(notes, monkeypatch):
+def test_nothing_is_shown_without_problems(tab):
+    tab._on_merge_apply_done(_applied([]))
+    tab._on_merge_trash_done({"trashed": 1, "total": 1, "stopped": False, "errors": []})
+    assert tab.notes == []
+
+
+def test_an_error_frees_the_tab(app, monkeypatch, tmp_path):
     """The callback used the name of an exception that was already gone."""
-    tab = _Tab()
-    tab._merging = False
-    tab.settings = Settings()
-    tab._merge_main_var = SimpleNamespace(get=lambda: os.getcwd())
-    tab._merge_source_folders = [os.getcwd()]
-    for name in ("_merge_mode_var", "_merge_subfolder_var", "_merge_sidecars_var",
-                 "_merge_recursive_var", "_merge_apply_btn"):
-        setattr(tab, name, MagicMock())
-    tab._merge_stop_flag, tab._merge_pause_flag = [False], [False]
-    tab._merge_drive_disconnect_paths = []
-    monkeypatch.setattr(app_main, "_mat_disable", lambda _b: None)
-    monkeypatch.setattr(app_main.threading, "Thread",
-                        lambda target, daemon: SimpleNamespace(start=target))
+    app._merge_main_var.set(str(tmp_path))
+    monkeypatch.setattr(app, "_merge_source_folders", [str(tmp_path)])
 
     def broken(**_kwargs):
+        assert app._merging
         raise OSError("the drive is gone")
-    tab._merge_scan_worker = broken
-    tab._start_merge_scan()
-    assert tab._merging
-    for call in tab.calls:
-        call()
-    assert not tab._merging and len(notes) == 1
+    monkeypatch.setattr(app, "_merge_scan_worker", broken)
+    app._start_merge_scan()
+    assert not app._merging and len(app.notes) == 1

@@ -21,7 +21,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent))
 
+from test_revert_and_recycle_bin import app, window                     # noqa: F401
 from merger import (
     MergeExecutor,
     MergeFileOp,
@@ -837,68 +839,29 @@ class TestStopMidMerge:
 # ---------------------------------------------------------------------------
 
 class TestStaleProgressRace:
-    """
-    The _on_merge_done handler must clear _merge_pending_progress and cancel
-    the poll so late ticks cannot overwrite the final Done state.
-    Tested here by directly calling the method on a mock App instance.
-    """
+    """A late progress update must not overwrite the "done" state."""
 
-    def _make_mock_app(self, root_mock):
-        """Build a minimal mock that exercises _on_merge_scan_done logic."""
-        # We just test that the key state attributes are cleared
-        class FakeApp:
-            def __init__(self):
-                self._merging = True
-                self._merge_pending_progress = ("stale msg", 50, 100)
-                self._merge_progress_tick_after_id = 99
-                self._merge_plan = None
-                self._merge_source_folders = []
-                self._merge_progress_bar = MagicMock()
-                self._merge_pulse_dot = MagicMock()
-                self._merge_active_frame = MagicMock()
-                self._merge_idle_frame = MagicMock()
-                self._merge_phase_label = MagicMock()
-                self._merge_apply_btn = MagicMock()
-                self.root = root_mock
-                self._library_ctrl = MagicMock()
-
-            def _on_merge_scan_done(self, plan, all_records, groups, library_cache):
-                # Replicate the key invariants from the real handler
-                self._merging = False
-                self._merge_pending_progress = None
-                if self._merge_progress_tick_after_id is not None:
-                    try:
-                        self.root.after_cancel(self._merge_progress_tick_after_id)
-                    except Exception:
-                        pass
-                    self._merge_progress_tick_after_id = None
-                self._merge_plan = plan
-
-        return FakeApp()
-
-    def test_pending_progress_cleared_on_done(self):
-        root_mock = MagicMock()
-        app = self._make_mock_app(root_mock)
-
-        # Pre-set stale progress
-        assert app._merge_pending_progress is not None
-        assert app._merge_progress_tick_after_id is not None
-
-        fake_plan = MagicMock()
-        app._on_merge_scan_done(fake_plan, [], [], {})
-
-        # After done: both must be cleared
-        assert app._merge_pending_progress is None
-        assert app._merge_progress_tick_after_id is None
-        assert not app._merging
-        assert app._merge_plan is fake_plan
-
-    def test_after_cancel_called_with_tick_id(self):
-        root_mock = MagicMock()
-        app = self._make_mock_app(root_mock)
-
-        app._on_merge_scan_done(MagicMock(), [], [], {})
-        root_mock.after_cancel.assert_called_once_with(99)
+    @pytest.mark.parametrize("step", ["scan", "apply", "trash", "error"])
+    def test_every_way_to_finish_stops_the_updates(self, step, app, monkeypatch):
+        import main as window
+        monkeypatch.setattr(window, "_set_sleep_prevention", lambda on: None)
+        plan = MergePlan(mode="destructive", main_folder=Path("x"), source_folders=[])
+        plan.n_to_main = 1
+        app._merge_plan, app._merge_groups = plan, []
+        app._merge_begin("Working…", moving=True)
+        cancelled = []
+        monkeypatch.setattr(app.root, "after_cancel", cancelled.append)
+        app._merge_pending_progress, app._merge_progress_tick_after_id = ("late", 50, 100), 99
+        {"scan": lambda: app._on_merge_scan_done(plan, [], [], {}),
+         "apply": lambda: app._on_merge_apply_done(
+             {"completed": 1, "total": 1, "errors": [], "stopped": False, "moved": []}),
+         "trash": lambda: app._on_merge_trash_done(
+             {"trashed": 1, "total": 1, "errors": [], "stopped": False}),
+         "error": lambda: app._on_merge_error("no")}[step]()
+        assert 99 in cancelled
+        assert app._merge_pending_progress is None and app._merge_progress_tick_after_id is None
+        assert not app._merging and app._merge_phase_label.get() not in ("late", "Working…")
+        app._merge_plan = None
 
 
 # ---------------------------------------------------------------------------
@@ -973,7 +936,7 @@ class TestExecutorLibraryIntegration:
         mock_lib = MagicMock()
         MergeExecutor(plan=plan, library=mock_lib, dry_run=False).apply()
 
-        mock_lib.relocate.assert_called_once_with(str(src / "a.jpg"), str(main / "a.jpg"))
+        mock_lib.follow.assert_called_once_with([(str(src / "a.jpg"), str(main / "a.jpg"), False)])
 
     def test_duplicate_entry_called_on_copy(self, tmp_path):
         main = tmp_path / "main"
@@ -988,7 +951,7 @@ class TestExecutorLibraryIntegration:
         mock_lib = MagicMock()
         MergeExecutor(plan=plan, library=mock_lib, dry_run=False).apply()
 
-        mock_lib.duplicate_entry.assert_called_once_with(str(src / "a.jpg"), str(main / "a.jpg"))
+        mock_lib.follow.assert_called_once_with([(str(src / "a.jpg"), str(main / "a.jpg"), True)])
 
 
 # ---------------------------------------------------------------------------

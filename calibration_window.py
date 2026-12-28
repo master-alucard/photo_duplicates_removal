@@ -81,7 +81,11 @@ def _mat_btn(parent, text: str, command, bg: str, fg: str = "#FFFFFF",
     )
     # Apply colors after creation (ttkbootstrap patches tk.Button constructor)
     btn.configure(bg=bg, fg=fg, activebackground=_darken_color(bg),
-                  activeforeground=fg, padx=12, pady=5)
+                  activeforeground=fg, padx=15, pady=5)
+    from theme import bg_of, on_colour
+    around = bg_of(parent)                 # which button the keyboard is on
+    btn.configure(highlightthickness=2, highlightbackground=around,
+                  highlightcolor=on_colour(around))
     btn._mat_bg = bg
     btn._mat_fg = fg
 
@@ -175,12 +179,14 @@ class CalibrationPanel(tk.Frame):
         self._on_close_cb           = on_close_cb
         self._start_on_run_tab      = start_on_run_tab
         self.results                = []
+        self._best                  = None      # stays the best however the table is sorted
         self._stop_flag             = [False]
         self._last_log              = None
 
         self._calib_folder = tk.StringVar(value=settings.calib_folder or "")
         self._status_var   = tk.StringVar(value="Ready.")
         self._apply_var    = tk.StringVar()
+        self._log_msg_var  = tk.StringVar()
         self._log_text: str = ""
 
         # Style — use winfo_toplevel() so it works from any parent depth
@@ -228,6 +234,12 @@ class CalibrationPanel(tk.Frame):
     def _build_instructions_tab(self) -> None:
         f = self._tab_instr
 
+        # The bar first: what is packed last is cut off in a small window.
+        bar = tk.Frame(f, bg=_BG)
+        bar.pack(side="bottom", fill="x", padx=12, pady=6)
+        _mat_btn(bar, "Next: Select folder and run →",
+                 lambda: self._nb.select(1), _BTN_PRIMARY).pack(side="right")
+
         text = tk.Text(
             f, wrap="word", relief="flat",
             bg=_SURFACE, fg=_M_TEXT1, padx=14, pady=12,
@@ -241,16 +253,26 @@ class CalibrationPanel(tk.Frame):
         sb.pack(side="right", fill="y")
         text.pack(fill="both", expand=True)
 
-        bar = tk.Frame(f, bg=_BG)
-        bar.pack(fill="x", padx=12, pady=6)
-        _mat_btn(bar, "Next: Select folder and run →",
-                 lambda: self._nb.select(1), _BTN_PRIMARY).pack(side="right")
-
     # ── tab 2: run ────────────────────────────────────────────────────────────
 
     def _build_run_tab(self) -> None:
         f = self._tab_run
         pad = dict(padx=16, pady=5)
+
+        # ── buttons and progress: first, so a small window keeps them ─────
+        btn_row = tk.Frame(f, bg=_BG)
+        btn_row.pack(side="bottom", fill="x", padx=16, pady=6)
+        self._start_btn = _mat_btn(btn_row, "▶  Start Calibration", self._start, _BTN_SUCCESS)
+        self._start_btn.pack(side="left")
+        self._stop_btn = _mat_btn(btn_row, "■  Stop", self._stop, _BTN_ERROR)
+        self._stop_btn.pack(side="left", padx=8)
+        _mat_disable(self._stop_btn)
+
+        self._progress = ttk.Progressbar(f, mode="determinate", maximum=100)
+        self._progress.pack(side="bottom", fill="x", padx=16, pady=4)
+        ttk.Label(f, textvariable=self._status_var, font=_SMALL).pack(
+            side="bottom", anchor="w", padx=16, pady=2)
+        ttk.Separator(f, orient="horizontal").pack(side="bottom", fill="x", padx=16, pady=8)
 
         # ── folder picker ─────────────────────────────────────────────────
         ttk.Label(f, text="Calibration folder", font=_BOLD).pack(anchor="w", **pad)
@@ -303,23 +325,6 @@ class CalibrationPanel(tk.Frame):
         self._params_text.pack(fill="both", expand=True)
 
         self._refresh_params_text()
-
-        ttk.Separator(f, orient="horizontal").pack(fill="x", padx=16, pady=8)
-
-        # ── progress ──────────────────────────────────────────────────────
-        ttk.Label(f, textvariable=self._status_var, font=_SMALL).pack(
-            anchor="w", padx=16, pady=2)
-        self._progress = ttk.Progressbar(f, mode="determinate", maximum=100)
-        self._progress.pack(fill="x", padx=16, pady=4)
-
-        # ── buttons ───────────────────────────────────────────────────────
-        btn_row = tk.Frame(f, bg=_BG)
-        btn_row.pack(fill="x", padx=16, pady=6)
-        self._start_btn = _mat_btn(btn_row, "▶  Start Calibration", self._start, _BTN_SUCCESS)
-        self._start_btn.pack(side="left")
-        self._stop_btn = _mat_btn(btn_row, "■  Stop", self._stop, _BTN_ERROR)
-        self._stop_btn.pack(side="left", padx=8)
-        _mat_disable(self._stop_btn)
 
         self._calib_folder.trace_add("write", self._on_folder_change)
 
@@ -447,6 +452,16 @@ class CalibrationPanel(tk.Frame):
         ttk.Label(f, text="Results — best combinations listed first", font=_BOLD).pack(
             anchor="w", padx=16, pady=(10, 4))
 
+        # action bar, first: a small window keeps it
+        bar = tk.Frame(f, bg=_BG)
+        bar.pack(side="bottom", fill="x", padx=16, pady=6)
+        _mat_btn(bar, "✓  Apply Selected", self._apply_selected, _BTN_PRIMARY).pack(side="left")
+        _mat_btn(bar, "★  Apply Best", self._apply_best, _BTN_SUCCESS).pack(side="left", padx=8)
+        tk.Label(
+            bar, textvariable=self._apply_var,
+            fg=_M_SUCCESS, bg=_BG, font=_NORMAL,
+        ).pack(side="left", padx=8)
+
         # treeview
         cols = ("rnd", "threshold", "preview_ratio", "score",
                 "groups", "originals", "previews", "fp", "variant")
@@ -475,16 +490,6 @@ class CalibrationPanel(tk.Frame):
 
         # tag for top row highlight (Material Green 50)
         self._tree.tag_configure("best", background=_SUCCESS_TINT)
-
-        # action bar
-        bar = tk.Frame(f, bg=_BG)
-        bar.pack(fill="x", padx=16, pady=6)
-        _mat_btn(bar, "✓  Apply Selected", self._apply_selected, _BTN_PRIMARY).pack(side="left")
-        _mat_btn(bar, "★  Apply Best", self._apply_best, _BTN_SUCCESS).pack(side="left", padx=8)
-        tk.Label(
-            bar, textvariable=self._apply_var,
-            fg=_M_SUCCESS, bg=_BG, font=_NORMAL,
-        ).pack(side="left", padx=8)
 
     # ── event handlers ────────────────────────────────────────────────────────
 
@@ -557,6 +562,7 @@ class CalibrationPanel(tk.Frame):
 
     def _on_done(self, results: list, log=None) -> None:
         self.results = results
+        self._best = results[0] if results else None
         _mat_enable(self._start_btn)
         _mat_disable(self._stop_btn)
 
@@ -593,8 +599,8 @@ class CalibrationPanel(tk.Frame):
         for item in self._tree.get_children():
             self._tree.delete(item)
 
-        for i, r in enumerate(results):
-            tag = ("best",) if i == 0 else ()
+        for r in results:
+            tag = ("best",) if r is self._best else ()
             self._tree.insert(
                 "", "end",
                 values=(
@@ -650,6 +656,8 @@ class CalibrationPanel(tk.Frame):
         tk.Label(btn_bar,
                  text="  Paste this log when reporting algorithm issues",
                  fg=_M_TEXT2, bg=_BG, font=_SMALL).pack(side="left", padx=8)
+        tk.Label(btn_bar, textvariable=self._log_msg_var,
+                 fg=_M_SUCCESS, bg=_BG, font=_NORMAL).pack(side="left", padx=8)
 
         self._log_widget = tk.Text(
             f, wrap="none", relief="flat",
@@ -676,16 +684,16 @@ class CalibrationPanel(tk.Frame):
         text = self._log_text or self._log_widget.get("1.0", "end")
         self.clipboard_clear()
         self.clipboard_append(text)
-        self._apply_var.set("Log copied to clipboard.")
+        self._log_msg_var.set("Log copied to clipboard.")
 
     # ── apply ─────────────────────────────────────────────────────────────────
 
     def _apply_best(self) -> None:
-        if not self.results:
+        r = self._best
+        if r is None:
             messagebox.showinfo("No results", "Run calibration first.",
                                 parent=self.winfo_toplevel())
             return
-        r = self.results[0]
         self._do_apply(r.threshold, r.preview_ratio,
                        optimized_params=(self._last_log.optimized_params
                                          if self._last_log else None))

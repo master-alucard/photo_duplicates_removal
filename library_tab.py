@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 import dialogs as messagebox
 import ui_icons
+from info_texts import count_of
 from library import (
     Library,
     FolderEntry,
@@ -144,7 +145,11 @@ def _mat_btn(parent, text, command, bg, fg="#FFFFFF", font_size=9, **kw) -> tk.B
     )
     # Apply colors after creation (ttkbootstrap patches tk.Button constructor)
     btn.configure(bg=bg, fg=fg, activebackground=_darken(bg),
-                  activeforeground=fg, padx=12, pady=5)
+                  activeforeground=fg, padx=15, pady=5)
+    from theme import bg_of, on_colour
+    around = bg_of(parent)                 # which button the keyboard is on
+    btn.configure(highlightthickness=2, highlightbackground=around,
+                  highlightcolor=on_colour(around))
     btn._mat_bg = bg
     btn._mat_fg = fg
 
@@ -210,6 +215,14 @@ class LibFolderPickerDialog:
             bg=top.cget("bg"),
         ).pack(anchor=tk.W, padx=12, pady=(10, 4))
 
+        # ── Buttons: first, or the tree pushes them out of the window ─────
+        btn_frame = tk.Frame(top, bg=top.cget("bg"))
+        btn_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(6, 10))
+
+        _mat_btn(btn_frame, "Select", self._confirm, _BTN_PRIMARY).pack(side=tk.RIGHT, padx=(4, 0))
+        tk.Button(btn_frame, text="Cancel", command=top.destroy,
+                  relief=tk.FLAT, padx=10, pady=4).pack(side=tk.RIGHT)
+
         # ── Tree ──────────────────────────────────────────────────────────
         tree_frame = tk.Frame(top)
         tree_frame.pack(fill=tk.BOTH, expand=True, padx=10)
@@ -232,14 +245,6 @@ class LibFolderPickerDialog:
         self._populate_tracked()
         tree.bind("<<TreeviewOpen>>", self._on_expand)
         tree.bind("<Double-1>",       self._on_double_click)
-
-        # ── Buttons ───────────────────────────────────────────────────────
-        btn_frame = tk.Frame(top, bg=top.cget("bg"))
-        btn_frame.pack(fill=tk.X, padx=10, pady=(6, 10))
-
-        _mat_btn(btn_frame, "Select", self._confirm, _BTN_PRIMARY).pack(side=tk.RIGHT, padx=(4, 0))
-        tk.Button(btn_frame, text="Cancel", command=top.destroy,
-                  relief=tk.FLAT, padx=10, pady=4).pack(side=tk.RIGHT)
 
         top.wait_window()
 
@@ -472,6 +477,21 @@ class _LibraryTabController:
                                      font=("Segoe UI", 9), bg=_SURFACE, fg=_TEXT2)
         self._summary_lbl.pack(side=tk.RIGHT, padx=8)
 
+        # ── Progress / status bar, before the table, which takes the rest ─────────────────────────────────────────
+        pb_outer = tk.Frame(f, bg=_BG)
+        pb_outer.pack(side=tk.BOTTOM, fill=tk.X, padx=20, pady=(6, 14))
+
+        self._prog = ttk.Progressbar(pb_outer, mode="determinate", length=300)
+        self._prog.pack(side=tk.LEFT)
+
+        # Shown while folders are counted or hashed
+        self._btn_stop = _mat_btn(pb_outer, "■  Stop", self._on_stop, _BTN_ERROR)
+
+        self._status_lbl = tk.Label(pb_outer, text="",
+                                    font=("Segoe UI", 9), bg=_BG, fg=_TEXT2,
+                                    anchor=tk.W)
+        self._status_lbl.pack(side=tk.LEFT, padx=10, fill=tk.X, expand=True)
+
         # ── Treeview ──────────────────────────────────────────────────────
         tree_outer = tk.Frame(f, bg=_BG)
         tree_outer.pack(fill=tk.BOTH, expand=True, padx=20, pady=(10, 0))
@@ -513,18 +533,6 @@ class _LibraryTabController:
         self._tree.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
 
         self._tree.bind("<<TreeviewSelect>>", self._on_select)
-
-        # ── Progress / status bar ─────────────────────────────────────────
-        pb_outer = tk.Frame(f, bg=_BG)
-        pb_outer.pack(fill=tk.X, padx=20, pady=(6, 14))
-
-        self._prog = ttk.Progressbar(pb_outer, mode="determinate", length=300)
-        self._prog.pack(side=tk.LEFT)
-
-        self._status_lbl = tk.Label(pb_outer, text="",
-                                    font=("Segoe UI", 9), bg=_BG, fg=_TEXT2,
-                                    anchor=tk.W)
-        self._status_lbl.pack(side=tk.LEFT, padx=10, fill=tk.X, expand=True)
 
         # ── Initial data load + auto status check ────────────────────────
         self._reload_table()
@@ -722,8 +730,21 @@ class _LibraryTabController:
         self._busy = busy
         self._update_btn_states()
         if not busy:
-            self._prog.configure(value=0)
+            self._btn_stop.pack_forget()
+            self._prog.stop()
+            self._prog.configure(mode="determinate", value=0)
             self._status_lbl.configure(text="")
+
+    def _show_stop(self) -> None:
+        _mat_enable(self._btn_stop)
+        self._btn_stop.pack(side=tk.LEFT, padx=(10, 0), before=self._status_lbl)
+
+    def _on_stop(self) -> None:
+        """Stop counting or hashing, and drop what is still in the queue."""
+        self._update_queue = []
+        self.request_stop()
+        _mat_disable(self._btn_stop)
+        self._status_lbl.configure(text="Stopping…", fg=_TEXT2)
 
     # ── Event handlers ────────────────────────────────────────────────────
 
@@ -742,8 +763,48 @@ class _LibraryTabController:
         folder = Path(folder_str).resolve()
         self._run_update(folder)
 
-    def _estimate_update(self, folder: Path) -> tuple[int, int, str]:
-        """Count images and estimate update time for *folder*.
+    def _estimate(self, folders: "list[Path]", then) -> None:
+        """Count the images of *folders* in a thread, then call *then* with one
+        result of :meth:`_estimate_update` per folder."""
+        self._set_busy(True)
+        self._prog.configure(mode="indeterminate", value=0)
+        self._prog.start(12)
+        self._status_lbl.configure(text="Counting images…", fg=_TEXT2)
+        self._show_stop()
+        stop_flag = [False]
+        self._active_stop_flags.append(stop_flag)
+        found: list = []
+
+        def _count() -> None:
+            problem = None
+            try:
+                for folder in folders:
+                    if stop_flag[0]:
+                        break
+                    found.append(self._estimate_update(folder, stop_flag))
+            except Exception as exc:
+                problem = exc
+            try:
+                self._frame.after(0, lambda: _counted(problem))
+            except RuntimeError:                    # the window is closing
+                pass
+
+        def _counted(problem: "Exception | None") -> None:
+            self._active_stop_flags.remove(stop_flag)
+            self._set_busy(False)
+            if stop_flag[0]:
+                self._status_lbl.configure(text="Stopped.", fg=_TEXT2)
+            elif problem is not None:
+                self._status_lbl.configure(text=f"Error: {problem}", fg=_ERROR)
+            else:
+                then(found)
+
+        threading.Thread(target=_count, daemon=True).start()
+
+    def _estimate_update(self, folder: Path,
+                         stop_flag: "list[bool] | None" = None) -> tuple[int, int, str]:
+        """Count images and estimate update time for *folder*.  Not finished,
+        and not to be used, when *stop_flag* was set meanwhile.
 
         Returns (total_images, new_images, time_str).
         """
@@ -751,8 +812,12 @@ class _LibraryTabController:
         wanted = IMAGE_EXTENSIONS | (
             RAW_EXTENSIONS if getattr(self._app.settings, "use_rawpy", False) else set())
         recursive = getattr(self._app.settings, "recursive", True)
+        all_files = []
         try:
-            all_files = [path for _folder, path in walk_files(folder, wanted, recursive)]
+            for _folder, path in walk_files(folder, wanted, recursive):
+                if stop_flag and stop_flag[0]:
+                    break
+                all_files.append(path)
         except (PermissionError, OSError):
             all_files = []
 
@@ -761,6 +826,8 @@ class _LibraryTabController:
 
         new_count = 0
         for fp in all_files:
+            if stop_flag and stop_flag[0]:
+                break
             key = str(fp)
             existing = cache.get(key)
             if existing is None:
@@ -792,8 +859,9 @@ class _LibraryTabController:
         if not self._selected:
             return
         folder = Path(self._selected).resolve()
-        total, new_count, time_str = self._estimate_update(folder)
+        self._estimate([folder], lambda found: self._ask_update(folder, *found[0]))
 
+    def _ask_update(self, folder: Path, total: int, new_count: int, time_str: str) -> None:
         cached = total - new_count
         msg = (
             f"Update hashes for:\n"
@@ -923,14 +991,15 @@ class _LibraryTabController:
         all_folders = [Path(e.path).resolve() for e in self._lib.folders]
         deduped = self._dedupe_folders(all_folders)
         skipped = len(all_folders) - len(deduped)
+        self._estimate(deduped, lambda found: self._ask_update_all(deduped, skipped, found))
 
+    def _ask_update_all(self, deduped: "list[Path]", skipped: int, found: list) -> None:
         # Build estimate summary
         total_images = 0
         total_new = 0
         total_sec = 0.0
         lines: list[str] = []
-        for folder in deduped:
-            total, new_count, time_str = self._estimate_update(folder)
+        for folder, (total, new_count, _time) in zip(deduped, found):
             total_images += total
             total_new += new_count
             total_sec += new_count * 0.08 + (total - new_count) * 0.002
@@ -1001,12 +1070,15 @@ class _LibraryTabController:
         self._prog.configure(mode="indeterminate", value=0)
         self._prog.start(12)
         self._status_lbl.configure(text=f"Hashing {folder.name}…", fg=_TEXT2)
+        self._show_stop()
 
         stop_flag: list[bool] = [False]
         self._active_stop_flags.append(stop_flag)
 
         def _progress(name: str, done: int, total: int) -> None:
             def _ui():
+                if stop_flag[0]:
+                    return                  # it says "Stopping…"
                 if total > 0:
                     self._prog.stop()
                     self._prog.configure(mode="determinate",
@@ -1044,7 +1116,8 @@ class _LibraryTabController:
                 except ValueError:
                     pass
             try:
-                self._frame.after(0, lambda: self._after_update(entry, error))
+                self._frame.after(
+                    0, lambda: self._after_update(entry, error, stopped=stop_flag[0]))
             except RuntimeError:
                 self._pending_update_result = (entry, error)
 
@@ -1063,7 +1136,7 @@ class _LibraryTabController:
                 pass
 
     def _after_update(self, entry: Optional[FolderEntry],
-                       error: Optional[Exception]) -> None:
+                       error: Optional[Exception], stopped: bool = False) -> None:
         self._prog.stop()
         self._set_busy(False)
 
@@ -1087,6 +1160,11 @@ class _LibraryTabController:
             return
 
         self._reload_table()
+        if stopped:
+            self._status_lbl.configure(
+                text=f"Stopped. {count_of(entry.file_count, 'file')} cached for {Path(entry.path).name}. "
+                     "Update it again for the rest.", fg=_TEXT2)
+            return
 
         remaining = len(self._update_queue)
         done_msg = f"Done — {entry.file_count:,} files cached for {Path(entry.path).name}"

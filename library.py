@@ -20,10 +20,10 @@ import os
 import shutil
 import string
 import sys
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from media_formats import real_names, walk_files
 
@@ -647,81 +647,57 @@ class Library:
 
     # ── Merge helpers ──────────────────────────────────────────────────────
 
-    def relocate(self, old_path: str, new_path: str) -> None:
-        """Update the library cache key when a file is moved (Mode A merge move).
+    def follow(self, moves: "Iterable[tuple[str, str, bool]]") -> None:
+        """Take the cached hashes along for files that a merge moved or copied.
 
-        The entry at *old_path* is renamed to *new_path* inside whatever folder
-        cache currently holds it.  Hashes are preserved unchanged (content didn't
-        change); only the ``path`` field and the dict key are updated.  If the
-        file is now on a different drive its mtime/size fields may differ — the
-        caller should re-stat and call :meth:`save_cache` if needed, but for
-        typical same-drive moves the values stay accurate.
-
-        This is a no-op when *old_path* is not cached anywhere.
+        *moves* holds ``(old place, new place, copied)``.  All in one go: every
+        folder's cache is read and written once, not once per file.  Files that
+        are not cached are passed over; they are read at the next scan.
         """
-        old_norm = self._norm(old_path)
-        new_norm = self._norm(new_path)
+        moves = list(moves)
+        caches: "dict[str, dict[str, FileRecord]]" = {}
+        changed: "dict[str, None]" = {}
 
-        # Determine which folder cache holds this file
-        old_folder = str(Path(old_norm).parent)
-        new_folder = str(Path(new_norm).parent)
+        def cache_of(name: str) -> "tuple[str, dict[str, FileRecord]]":
+            folder = str(Path(name).parent)
+            if folder not in caches:
+                caches[folder] = self.load_cache(folder)
+            return folder, caches[folder]
 
-        old_folder_norm = self._norm(old_folder)
-        new_folder_norm = self._norm(new_folder)
+        for old, new, copied in zip(real_names(m[0] for m in moves),
+                                    real_names(m[1] for m in moves),
+                                    (m[2] for m in moves)):
+            folder, cache = cache_of(old)
+            record = cache.get(old)
+            if record is None:
+                folder, cache = cache_of(new)
+                if cache.pop(new, None) is not None:    # about an earlier file
+                    changed[folder] = None
+                continue
+            if copied:
+                record = replace(record)
+                try:
+                    st = os.stat(new)
+                    record.mtime, record.size = st.st_mtime, st.st_size
+                except OSError:
+                    pass
+            else:
+                del cache[old]
+                changed[folder] = None
+            record.path = new
+            folder, cache = cache_of(new)
+            cache[new] = record
+            changed[folder] = None
+        for folder in changed:
+            self.save_cache(folder, caches[folder])
 
-        old_cache = self.load_cache(old_folder_norm)
-        if old_norm not in old_cache:
-            return  # not cached — no-op
-
-        record = old_cache.pop(old_norm)
-        record.path = new_norm
-
-        if old_folder_norm == new_folder_norm:
-            # Same folder: update in place
-            old_cache[new_norm] = record
-            self.save_cache(old_folder_norm, old_cache)
-        else:
-            # Different folder: remove from old cache, add to new cache
-            self.save_cache(old_folder_norm, old_cache)
-            new_cache = self.load_cache(new_folder_norm)
-            new_cache[new_norm] = record
-            self.save_cache(new_folder_norm, new_cache)
+    def relocate(self, old_path: str, new_path: str) -> None:
+        """:meth:`follow` for one file that was moved."""
+        self.follow([(old_path, new_path, False)])
 
     def duplicate_entry(self, src_path: str, new_path: str) -> None:
-        """Add a library cache entry for a file that was copied (Mode B merge copy).
-
-        Creates a new entry at *new_path* with the same hashes as the entry at
-        *src_path*.  The source entry is left unchanged.  If *src_path* is not
-        in cache this is a no-op (the copied file will be hashed on next scan).
-        """
-        src_norm = self._norm(src_path)
-        new_norm = self._norm(new_path)
-
-        src_folder_norm = self._norm(str(Path(src_norm).parent))
-        new_folder_norm = self._norm(str(Path(new_norm).parent))
-
-        src_cache = self.load_cache(src_folder_norm)
-        if src_norm not in src_cache:
-            return  # not cached — no-op
-
-        src_record = src_cache[src_norm]
-
-        # Build a new record with the new path; copy all hashes
-        import copy as _copy
-        new_record = _copy.copy(src_record)
-        new_record.path = new_norm
-
-        # Update mtime/size from actual file if it exists already
-        try:
-            st = Path(new_norm).stat()
-            new_record.mtime = st.st_mtime
-            new_record.size  = st.st_size
-        except OSError:
-            pass
-
-        new_cache = self.load_cache(new_folder_norm)
-        new_cache[new_norm] = new_record
-        self.save_cache(new_folder_norm, new_cache)
+        """:meth:`follow` for one file that was copied."""
+        self.follow([(src_path, new_path, True)])
 
     # ── Fingerprint verification ───────────────────────────────────────────
 
@@ -768,9 +744,9 @@ def inject_records_into_cache(cache: "Optional[dict]", records: list) -> dict:
     """
     if cache is None:
         cache = {}
-    for rec in records:
+    for name, rec in zip(real_names(r.path for r in records), records):
         try:
-            cache[str(rec.path.resolve())] = FileRecord.from_image_record(
+            cache[name] = FileRecord.from_image_record(
                 rec, st_mtime=getattr(rec, "written", 0.0) or None)
         except Exception:
             pass   # a single unconvertible record must not lose the whole cache
@@ -886,6 +862,8 @@ def update_folder(
 
     folder   = Path(folder_path).resolve()
     path_str = str(folder)
+    if not folder.is_dir():     # an unplugged drive: its hashes are still good
+        raise FileNotFoundError(f"The folder was not found. Is the drive connected?\n{folder}")
     cache    = library.load_cache(path_str)
 
     # Collect candidate image files (JPEG/PNG/… always; RAW only if enabled)
@@ -895,11 +873,8 @@ def update_folder(
         getattr(settings, "raw_use_embedded_thumb", True))
     exts_wanted = IMAGE_EXTENSIONS | (RAW_EXTENSIONS if want_raw else set())
 
-    try:
-        all_files = [path for _folder, path in walk_files(
-            folder, exts_wanted, getattr(settings, "recursive", True))]
-    except (PermissionError, OSError):
-        all_files = []
+    all_files = [path for _folder, path in walk_files(
+        folder, exts_wanted, getattr(settings, "recursive", True))]
 
     all_files.sort()
     new_cache: dict[str, FileRecord] = {}
@@ -985,6 +960,14 @@ def update_folder(
                     new_cache[str(fp)] = FileRecord.from_image_record(img_rec, st_mtime=st_mtime_)
             except Exception:
                 pass
+
+    if stop_flag and stop_flag[0]:
+        # Not every file was reached.  What is known about the others stays; it
+        # is only used while time and size of the file are still the same.
+        for file_path in all_files:
+            known = cache.get(str(file_path))
+            if known is not None:
+                new_cache.setdefault(str(file_path), known)
 
     library.save_cache(path_str, new_cache)
 

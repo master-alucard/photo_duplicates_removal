@@ -37,7 +37,8 @@ def _threads(monkeypatch, module, start) -> None:
     """*start* gets the work of every thread that *module* itself starts; the
     scanner keeps its real ones."""
     shim = SimpleNamespace(**vars(threading))
-    shim.Thread = lambda target, daemon=True: SimpleNamespace(start=lambda: start(target))
+    shim.Thread = lambda target, args=(), daemon=True: SimpleNamespace(
+        start=lambda: start(lambda: target(*args)))
     monkeypatch.setattr(module, "threading", shim)
 
 
@@ -149,7 +150,8 @@ def real_app(app, monkeypatch, tmp_path):
     monkeypatch.setattr(threading, "Thread", _real_thread)
     _threads(monkeypatch, app_main, lambda work: work())
     monkeypatch.setattr(app, "_scan_history", [])
-    for name in ("src_folder", "out_folder", "custom_out_folder", "dry_run", "use_os_trash"):
+    for name in ("src_folder", "out_folder", "custom_out_folder", "dry_run", "use_os_trash",
+                 "last_results_folder", "custom_last_results_folder"):
         monkeypatch.setattr(app.settings, name, getattr(app.settings, name))
     return app
 
@@ -417,14 +419,6 @@ def test_restored_compare_results(real_app, shots):
                             if hasattr(real_app, "_tab_custom_results") else real_app.root))
     when = time.strftime("%Y-%m-%d", time.localtime(1_700_000_000))
     assert when in text
-
-
-def test_moved_compare_results_do_not_come_back(real_app, shots):
-    _compare(real_app, shots)
-    assert scan_state.load_custom_results(shots / "out")
-    real_app._custom_accept_and_move()
-    assert _copies(shots) == 2, real_app.notes
-    assert scan_state.load_custom_results(shots / "out") is None
 
 
 # ── the HTML report ──────────────────────────────────────────────────────────

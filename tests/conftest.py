@@ -58,9 +58,13 @@ def _publish_master_root(root: tk.Tk) -> None:
 
 @pytest.fixture(scope="session", autouse=True)
 def _own_settings_file(tmp_path_factory):
-    """Keep the tests away from the developer's real settings and history."""
+    """Keep the tests away from the developer's real settings, history and
+    hash library (the Library tab has its own reference to that folder)."""
+    import library_tab
     import main
     folder = tmp_path_factory.mktemp("app_state")
+    (folder / "library").mkdir()
+    library_tab.get_library_dir = lambda: folder / "library"
     main.SETTINGS_PATH = folder / "settings.json"
     main.HISTORY_PATH = folder / "scan_history.json"
 
@@ -275,7 +279,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 def pytest_configure(config):
-    """Register custom markers.
+    r"""Register custom markers.
 
     This repo has no pytest.ini / pyproject.toml / setup.cfg, so markers are
     declared here to avoid PytestUnknownMarkWarning.

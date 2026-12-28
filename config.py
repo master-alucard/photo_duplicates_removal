@@ -52,6 +52,12 @@ class Settings:
     dark_tighten_factor: float = 0.5
     use_dual_hash: bool = True
     use_histogram: bool = True
+    # The three guards as ticked in Settings.  Quick mode sets the ones above
+    # from its slider, and Advanced mode has to find its own again.  None = from
+    # a version that did not keep them.
+    advanced_dark_protection: "bool | None" = None
+    advanced_use_dual_hash: "bool | None" = None
+    advanced_use_histogram: "bool | None" = None
     hist_min_similarity: float = 0.70
     brightness_max_diff: float = 60.0
     use_rawpy: bool = True                 # compare RAW photos too (off = a RAW only follows the photo of the same name)
@@ -108,6 +114,8 @@ class Settings:
     custom_main_folder: str = ""            # Custom Scan: reference folder (never modified)
     custom_check_folder: str = ""           # Custom Scan: folder to search for duplicates
     custom_out_folder: str = ""             # Custom Scan: output/trash folder
+    last_results_folder: str = ""           # where the results on the Scan tab are saved
+    custom_last_results_folder: str = ""    # the same for Compare Scan
     # ── Video duplicate detection ──────────────────────────────────────────────
     # Default ON so videos are no longer silently skipped (issue #300).
     # Identical files are always found.  With video_match_content on, converted,
