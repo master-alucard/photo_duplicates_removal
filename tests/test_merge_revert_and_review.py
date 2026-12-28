@@ -1,5 +1,6 @@
 """Merge and its review: undo over several merges, missing drives and files,
 what the user has unticked, and folders the user calls "trash"."""
+import os
 import sys
 import threading
 import time
@@ -277,14 +278,128 @@ def test_the_users_own_photo_stays_when_the_merged_one_was_edited(tab):
     assert (tab.phone / "new0.jpg").read_bytes() == edited
 
 
-def test_a_photo_put_back_by_hand_and_edited_can_be_reverted(tab):
+def test_a_photo_put_back_by_hand_and_edited_stays_and_is_named(tab):
+    """Nothing tells it from a photo of the user's own with that name."""
     _merge(tab, tab.phone)
     _organize(tab.main)
     next(tab.main.glob("2*/new0.jpg")).rename(tab.main / "new0.jpg")
     with open(tab.main / "new0.jpg", "ab") as f:
         f.write(b"rotated")
+    left = mover.merge_moves(tab.main)
+    assert (left.places, left.elsewhere) == ([], 3)       # two are still sorted
     tab._merge_revert()
-    assert (tab.phone / "new0.jpg").read_bytes().endswith(b"rotated")
+    assert (tab.main / "new0.jpg").read_bytes().endswith(b"rotated")
+
+
+def _revert_everything(tab):
+    for _ in range(4):
+        _revert_last_run(tab)
+        tab._merge_revert()
+
+
+def test_the_users_own_photo_stays_after_two_organize_runs(tab):
+    _merge(tab, tab.phone)
+    merged = (tab.main / "new0.jpg").read_bytes()
+    _organize(tab.main)
+    _organize(tab.main, fmt="%Y-%m")
+    own = _photo(tab.main / "new0.jpg", 95).read_bytes()
+    tab._merge_revert()                             # out of turn
+    assert (tab.main / "new0.jpg").read_bytes() == own
+    _revert_everything(tab)
+    assert (tab.phone / "new0.jpg").read_bytes() == merged
+    assert (tab.main / "new0.jpg").read_bytes() == own
+
+
+def test_a_photo_sorted_after_the_merged_one_is_not_taken_for_it(tab):
+    _merge(tab, tab.phone)
+    merged = (tab.main / "new0.jpg").read_bytes()
+    _organize(tab.main)
+    first = _photo(tab.main / "new0.jpg", 95).read_bytes()
+    _organize(tab.main)
+    second = _photo(tab.main / "new0.jpg", 96).read_bytes()
+    _revert_everything(tab)
+    assert (tab.phone / "new0.jpg").read_bytes() == merged
+    main = [p.read_bytes() for p in tab.main.rglob("*.jpg")]
+    assert first in main and second in main
+
+
+def test_the_users_own_photo_stays_when_the_merged_one_was_deleted(tab):
+    _merge(tab, tab.phone)
+    _organize(tab.main)
+    next(tab.main.glob("2*/new0.jpg")).unlink()
+    own = _photo(tab.main / "new0.jpg", 95).read_bytes()
+    tab._merge_revert()
+    assert (tab.main / "new0.jpg").read_bytes() == own
+
+
+def test_a_photo_in_use_does_not_mix_up_two_others(tab, monkeypatch):
+    """Sorted in place: 2023/x goes to 2025, then 2024/x takes its name."""
+    a, b = (_photo(tab.main / year / "x.jpg", n) for year, n in (("2023", 60), ("2024", 61)))
+    first, second = a.read_bytes(), b.read_bytes()
+    os.utime(a, (1_750_000_000,) * 2)
+    os.utime(b, (1_686_000_000,) * 2)
+    _organize(tab.main)
+    assert (tab.main / "2023" / "x.jpg").read_bytes() == second
+    real = mover.shutil.move
+
+    def move(source, *rest, **more):
+        if Path(source).read_bytes() == second:
+            raise PermissionError(13, "in use")
+        return real(source, *rest, **more)
+    with monkeypatch.context() as m:
+        m.setattr(mover.shutil, "move", move)
+        _revert_last_run(tab)
+    _revert_everything(tab)
+    assert (tab.main / "2024" / "x.jpg").read_bytes() == second
+    assert first in [p.read_bytes() for p in (tab.main / "2023").glob("x*.jpg")]
+
+
+def test_edits_follow_their_photo_through_two_reverts(tab):
+    (tab.phone / "new0.xmp").write_bytes(b"edits")
+    _merge(tab, tab.phone)
+    merged = (tab.main / "new0.jpg").read_bytes()
+    _organize(tab.main)
+    _photo(tab.main / "new0.jpg", 95)
+    _revert_everything(tab)
+    assert (tab.phone / "new0.jpg").read_bytes() == merged
+    assert (tab.phone / "new0.xmp").read_bytes() == b"edits"
+
+
+def test_edits_wait_with_their_photo(tab):
+    """A later run has taken another photo from the old place: until that one
+    is back, neither the photo nor its edit file goes."""
+    (tab.phone / "new0.xmp").write_bytes(b"edits")
+    _merge(tab, tab.phone)
+    _photo(tab.phone / "new0.jpg", 95)
+    _organize(tab.phone, tab.main)
+    names = {p.name for p in mover.merge_moves(tab.main).places}
+    assert not names & {"new0.jpg", "new0.xmp"}
+
+
+def test_two_photos_for_one_old_name_keep_their_edits(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    log = mover.OpsLog(tmp_path)
+    for folder in ("a", "b"):
+        for suffix, kind in ((".jpg", "organize"), (".xmp", "organize_sidecar")):
+            old = tmp_path / f"x{suffix}"
+            if folder == "b" and suffix == ".xmp":
+                old.write_bytes(b"edits of b")
+            elif suffix == ".jpg":
+                old.write_bytes(folder.encode())
+            else:
+                continue
+            new = tmp_path / folder / old.name
+            log.run({"type": kind, "from": str(old), "to": str(new)},
+                    lambda old=old, new=new: old.rename(new))
+    (tmp_path / "x.jpg").write_bytes(b"own")
+    (tmp_path / "x.xmp").write_bytes(b"own edits")
+    (tmp_path / "x_1.jpg").write_bytes(b"own too")
+    log.save()
+    assert mover.revert_operations(log.path) == (3, 0)
+    assert (tmp_path / "x_2.jpg").read_bytes() == b"b"
+    assert (tmp_path / "x_2.xmp").read_bytes() == b"edits of b"
+    assert (tmp_path / "x_3.jpg").read_bytes() == b"a"
 
 
 def test_an_older_scan_does_not_block_a_merge(tab):
