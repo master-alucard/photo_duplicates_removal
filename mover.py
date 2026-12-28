@@ -870,6 +870,7 @@ def _revert(log: "OpsLog", history: "_History", group_ids=None, paths=None,
         reverted += 1
         op["status"] = "reverted"
         history.went_back(op, dest)
+        log.note_revert(len(log.operations) - 1 - n)
         if restored_out is not None:
             restored_out.append((dst, src, dest))
         if is_edits:
@@ -971,7 +972,7 @@ def _moves_left(folder: Path, kind: str, newest_of_any_kind: bool,
                 copied = sum(1 for op in ops if op.get("status") == "copied")
             places = [Path(op["to"]) for op in free]
             left = MovesLeft(log.path, places, copied, log.path != newest,
-                             len(moved) - len(free))
+                             sum(1 for op in moved if history.counts(op)) - len(free))
             if any(p not in failed and _safe_exists(p) for p in places):
                 return left
             if second is None or not second.places and (
@@ -980,12 +981,19 @@ def _moves_left(folder: Path, kind: str, newest_of_any_kind: bool,
     return second or MovesLeft(ops_log_path(folder), [], 0, False, 0)
 
 
+def _same_stem(op: dict, other: dict) -> bool:
+    return all(o.get("to") for o in (op, other)) and _norm(
+        Path(op["to"]).with_suffix("")) == _norm(Path(other["to"]).with_suffix(""))
+
+
 class _Trail:
     """One file that was moved or copied: the moves that still count, oldest
-    first, where that leaves it, and how it looked after the last one."""
+    first, and where each has left it; where it is now, and how it looked
+    after the last move."""
 
     def __init__(self) -> None:
         self.moves: "list[dict]" = []
+        self.left_at: "list[str]" = []
         self.place = ""
         self.looks: "Optional[list]" = None
 
@@ -1000,28 +1008,35 @@ class _History:
     """
 
     def __init__(self, folder: Path) -> None:
-        self.logs = [OpsLog(folder, append=True, name=name)     # newest first
-                     for name in _log_names(folder)]
+        logs = [OpsLog(folder, append=True, name=name) for name in _log_names(folder)]
+        # Newest first.  The names have the local time, which can jump back.
+        self.logs = logs[:1] + sorted(logs[1:], reverse=True, key=lambda log: max(
+            (op.get("at", 0.0) for op in log.operations), default=0.0))
+        self._was: "dict[str, list[_Trail]]" = {}   # place -> files that have been there
+        self._photo_of: "dict[int, dict]" = {}      # id of an edit file's entry -> photo's
         self._here: "dict[str, _Trail]" = {}        # place -> the file that is there
         self._of: "dict[int, _Trail]" = {}          # id of an entry -> its file
         self._log_of: "dict[int, int]" = {}
         self._changed: "set[int]" = set()
         self._took: "dict[str, list[dict]]" = {}    # place -> moves away from it
         events: "list[tuple[float, dict, bool]]" = []
-        at = 0.0
         for number in range(len(self.logs) - 1, -1, -1):
+            photo = None
             for op in self.logs[number].operations:
                 self._log_of[id(op)] = number
+                if not str(op.get("type", "")).endswith("sidecar"):
+                    photo = op
+                elif photo is not None and _same_stem(op, photo):
+                    self._photo_of[id(op)] = photo
                 status = op.get("status")
-                at = max(at, op.get("at", 0.0))     # up to 1.4.4 there was no time
                 undone = status == "reverted" and "undone" in op
-                if op.get("os_trash") or not (
-                        undone or status in ("moved", "copied") or status == "moving"
+                if not (undone or status in ("moved", "copied") or status == "moving"
                         and not _safe_exists(Path(op.get("from", "")))):
                     continue
-                events.append((at, op, False))
+                # Up to 1.4.4 there was no time: these come first, in their order.
+                events.append((op.get("at", 0.0), op, False))
                 if undone:
-                    events.append((max(at, op["undone"]), op, True))
+                    events.append((op["undone"], op, True))
         for _at, op, undone in sorted(events, key=lambda event: event[0]):
             if undone:
                 self._back(op, op["back"])
@@ -1030,44 +1045,73 @@ class _History:
 
     def _moved(self, op: dict) -> None:
         start, place = _norm(op.get("from", "")), _norm(op.get("put") or op.get("to", ""))
+        if op.get("os_trash"):
+            place = ""                          # out of reach for the app
         if op["status"] == "copied":
             trail = _Trail()
         else:
-            trail = self._here.pop(start, None) or _Trail()
+            trail = self._here.pop(start, None) or self._put_back(op, start) or _Trail()
             self._took.setdefault(start, []).append(op)
         trail.moves.append(op)
+        trail.left_at.append(place)
         trail.looks = op.get("is") or trail.looks
         self._of[id(op)] = trail
         self._settle(trail, place)
+
+    def _put_back(self, op: dict, start: str) -> "Optional[_Trail]":
+        """No run has left a file at *start*, but one that looks the same has
+        been there: the user has put it back by hand.  The moves that had taken
+        it away do not count any more."""
+        looks = (op.get("is") or [])[:2]
+        for trail in reversed(self._was.get(start, ())):
+            if looks and trail.looks and trail.looks[:2] == looks and start in trail.left_at:
+                n = len(trail.left_at) - trail.left_at[::-1].index(start)
+                del trail.moves[n:], trail.left_at[n:]
+                self._settle(trail, start)
+                return trail
+        return None
 
     def _settle(self, trail: _Trail, place: str) -> None:
         if self._here.get(trail.place) is trail:
             del self._here[trail.place]
         trail.place = place
-        self._here[place] = trail
+        if place:
+            self._here[place] = trail
+            self._was.setdefault(place, []).append(trail)
 
     def _back(self, op: dict, dest: "str | Path") -> None:
         trail = self._of[id(op)]
         for n, move in enumerate(trail.moves):
             if move is op:
-                del trail.moves[n:]
+                del trail.moves[n:], trail.left_at[n:]
+                if n:
+                    trail.left_at[-1] = _norm(dest)
+                    self._now_at(trail.moves[-1], dest)
                 break
         self._settle(trail, _norm(dest))
 
     def went_back(self, op: dict, dest: Path) -> None:
         """Note that the file of *op* is at *dest* again.  The move before that
         one has to find it there, also when its old name was taken."""
-        op["undone"], op["back"] = time.time(), str(dest)
+        self.logs[0].last = max(log.last for log in self.logs)
+        op["undone"], op["back"] = self.logs[0].next_moment(), str(dest)
+        trail = self._of[id(op)]
         self._back(op, dest)
-        before = self._of[id(op)].moves[-1:]
-        if before and _norm(before[0]["to"]) != _norm(dest):
-            before[0].setdefault("put", before[0]["to"])
-            before[0]["to"] = str(dest)
-            self._changed.add(self._log_of[id(before[0])])
+        if trail.moves:                         # again, when the edits get a new name
+            trail.left_at[-1] = trail.place
+            self._now_at(trail.moves[-1], dest)
+
+    def _now_at(self, op: dict, dest: "str | Path") -> None:
+        if _norm(op["to"]) != _norm(dest):
+            op.setdefault("put", op["to"])
+            op["to"] = str(dest)
+            self._changed.add(self._log_of[id(op)])
 
     def save(self, log: "OpsLog") -> None:
         """*log*, and the others in which a place has changed."""
         log.save()
+        if _safe_exists(self.logs[0].path):
+            self._changed.add(0)                # the next run asks it for the time
         for number in self._changed:
             if self.logs[number] is not log and not self.logs[number]._damaged:
                 self.logs[number].save()
@@ -1080,7 +1124,7 @@ class _History:
     def has_its_file(self, op: dict) -> bool:
         """True when the file at ``op["to"]`` is the one that *op* put there."""
         trail = self._of.get(id(op))
-        if trail is None or not any(move is op for move in trail.moves):
+        if trail is None or not self.counts(op):
             return False
         there = self._here.get(_norm(op["to"]))
         last = trail.moves[-1]
@@ -1088,9 +1132,18 @@ class _History:
             return there is trail
         # A later run has moved it on.  It can still be here, when the user has
         # put it back by hand: then it is gone there, and looks the same.
+        if there is not None or not last.get("os_trash") and _safe_exists(Path(last["to"])):
+            return False
+        photo = self._photo_of.get(id(op))
+        if photo is not None and self.has_its_file(photo):
+            return True                         # edits go with their photo
         now = _identity(Path(op["to"]))
-        return (there is None and bool(now and trail.looks) and now[:2] == trail.looks[:2]
-                and not _safe_exists(Path(last["to"])))
+        return bool(now and trail.looks) and now[:2] == trail.looks[:2]
+
+    def counts(self, op: dict) -> bool:
+        """False when the user has undone the move of *op* by hand."""
+        trail = self._of.get(id(op))
+        return trail is not None and any(move is op for move in trail.moves)
 
     def can_go_back(self, moves: "list[dict]") -> "list[dict]":
         """Those of *moves*, one run in its order, whose file is still there
@@ -1104,7 +1157,7 @@ class _History:
                 for later in self._took.get(_norm(op["from"]), ()))
             if not is_edits:
                 photo_stays = Path(op["to"]).with_suffix("") if stays else None
-            elif photo_stays == Path(op["to"]).with_suffix(""):
+            elif photo_stays is not None and photo_stays == Path(op["to"]).with_suffix(""):
                 stays = True                # an edit file stays with its photo
             if not stays:
                 free.append(op)
@@ -1114,7 +1167,7 @@ class _History:
         """The file that *op* took is still away, and a button can bring it
         back.  What a scan has moved is not waited for."""
         trail = self._of[id(op)]
-        if not any(move is op for move in trail.moves):
+        if not self.counts(op):
             return False
         last = trail.moves[-1]
         return (str(last.get("type", "")).startswith(("merge_", "organize"))
@@ -1210,6 +1263,8 @@ class OpsLog:
         self.operations: list[dict] = data.get("operations", [])
         # Set when a newer scan has started; reverting is still possible.
         self.finished = bool(data.get("finished"))
+        self.last = max([data.get("last", 0.0), *(
+            op.get(key, 0.0) for op in self.operations for key in ("at", "undone"))])
         if not append and self.path.exists() and (
                 new_run or self.finished or self._damaged):
             self._set_aside()
@@ -1268,7 +1323,7 @@ class OpsLog:
         disk for example, UndoLogBusy is raised and nothing is moved.
         """
         before, after = _STATUS[kind]
-        op["status"], op["at"] = before, time.time()
+        op["status"], op["at"] = before, self.next_moment()
         self.operations.append(op)
         number = len(self.operations) - 1
         try:
@@ -1293,6 +1348,19 @@ class OpsLog:
         finally:
             self._note(number)
 
+    def next_moment(self) -> float:
+        """The time, but always later than everything noted before, also when
+        the clock was set back: the order of the moves must not change."""
+        if not self.last:                   # a new log; the older ones know it
+            for name in _log_names(self.path.parent):
+                try:
+                    self.last = max(self.last, OpsLog(
+                        self.path.parent, append=True, name=name).last)
+                except OSError:
+                    pass
+        self.last = max(time.time(), self.last + 1e-4)
+        return self.last
+
     def add(self, op: dict) -> None:
         """Record something that needs no undo, or has already happened."""
         self.operations.append(op)
@@ -1313,6 +1381,15 @@ class OpsLog:
         except (OSError, ValueError):
             pass
 
+    def note_revert(self, number: int) -> None:
+        """At once, in case the program is closed before the log is saved."""
+        try:
+            if self._journal is None:
+                self._journal = open(self._journal_path, "a", encoding="utf-8")
+        except OSError:
+            return
+        self._note(number)
+
     def _close_journal(self) -> None:
         journal, self._journal = self._journal, None
         if journal is not None:
@@ -1328,6 +1405,7 @@ class OpsLog:
             "version": OPS_LOG_VERSION,
             "timestamp": datetime.now().isoformat(),
             "finished": self.finished,
+            "last": self.last,
             "operations": self.operations,
         }, indent=2), encoding="utf-8")
         os.replace(temp, place or self.path)

@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -363,6 +364,107 @@ def test_edits_follow_their_photo_through_two_reverts(tab):
     _revert_everything(tab)
     assert (tab.phone / "new0.jpg").read_bytes() == merged
     assert (tab.phone / "new0.xmp").read_bytes() == b"edits"
+
+
+def _own_photo_stays_and_all_goes_home(tab, merged):
+    own = _photo(tab.main / "new0.jpg", 95).read_bytes()
+    tab._merge_revert()                             # out of turn
+    assert (tab.main / "new0.jpg").read_bytes() == own
+    _revert_everything(tab)
+    assert (tab.phone / "new0.jpg").read_bytes() == merged
+    assert (tab.main / "new0.jpg").read_bytes() == own
+
+
+def test_a_change_of_the_time_zone_does_not_mix_up_the_runs(tab, monkeypatch):
+    """The names of older undo lists have the local time."""
+    _merge(tab, tab.phone)
+    merged = (tab.main / "new0.jpg").read_bytes()
+    _organize(tab.main)
+    real = mover.datetime
+
+    class West(real):
+        @classmethod
+        def fromtimestamp(cls, t, tz=None):
+            return real.fromtimestamp(t - 7 * 3600, tz)
+    monkeypatch.setattr(mover, "datetime", West)
+    _organize(tab.main, fmt="%Y-%m")
+    _organize(tab.main, fmt="%Y/%m")
+    _own_photo_stays_and_all_goes_home(tab, merged)
+
+
+def test_a_clock_that_was_fast_does_not_mix_up_the_runs(tab, monkeypatch):
+    fast = [0]
+    clock = SimpleNamespace(sleep=time.sleep, monotonic=time.monotonic,
+                            time=lambda: time.time() + fast[0])
+    monkeypatch.setattr(mover, "time", clock)
+    _merge(tab, tab.phone)
+    merged = (tab.main / "new0.jpg").read_bytes()
+    fast[0] = 86400
+    _organize(tab.main)
+    _revert_last_run(tab)
+    fast[0] = 0
+    _organize(tab.main, fmt="%Y-%m")
+    _own_photo_stays_and_all_goes_home(tab, merged)
+
+
+def test_a_photo_put_back_by_hand_and_sorted_again_goes_home(tab):
+    _merge(tab, tab.phone)
+    merged = (tab.main / "new0.jpg").read_bytes()
+    _organize(tab.main)
+    next(tab.main.glob("2*/new0.jpg")).rename(tab.main / "new0.jpg")
+    _organize(tab.main)
+    _revert_everything(tab)
+    assert (tab.phone / "new0.jpg").read_bytes() == merged
+
+
+def test_changed_edits_go_with_the_photo_that_was_put_back(tab):
+    (tab.phone / "new0.xmp").write_bytes(b"edits")
+    _merge(tab, tab.phone)
+    _organize(tab.main)
+    for name in ("new0.jpg", "new0.xmp"):
+        next(tab.main.glob(f"2*/{name}")).rename(tab.main / name)
+    (tab.main / "new0.xmp").write_bytes(b"more edits")
+    tab._merge_revert()
+    assert (tab.phone / "new0.jpg").exists()
+    assert (tab.phone / "new0.xmp").read_bytes() == b"more edits"
+
+
+def test_the_users_own_photo_stays_when_the_merged_one_is_in_the_recycle_bin(tab, monkeypatch):
+    _merge(tab, tab.phone)
+    monkeypatch.setattr(mover, "has_recycle_bin", lambda _p: True)
+    monkeypatch.setattr(mover, "_send_to_os_trash", lambda p: Path(p).unlink())
+    mover.start_new_run(tab.main)
+    mover.trash_files([tab.main / "new0.jpg"], tab.main / "trash", use_os_trash=True)
+    own = _photo(tab.main / "new0.jpg", 95).read_bytes()
+    tab._merge_revert()
+    assert (tab.main / "new0.jpg").read_bytes() == own
+
+
+def test_a_revert_that_was_cut_off_is_known(tab, monkeypatch):
+    """Killed after the merged photo was back in Main under another name."""
+    class Killed(BaseException):
+        pass
+    _merge(tab, tab.phone)
+    merged = (tab.main / "new0.jpg").read_bytes()
+    _organize(tab.main)
+    own = _photo(tab.main / "new0.jpg", 95).read_bytes()
+    left = mover.organize_moves(tab.main)
+    real = mover._transfer
+
+    def transfer(source, dest, *rest, **more):
+        if not Path(source).exists() or merged not in [
+                p.read_bytes() for p in tab.main.glob("2*/*.jpg")]:
+            raise Killed
+        return real(source, dest, *rest, **more)
+    with monkeypatch.context() as m:
+        m.setattr(mover, "_transfer", transfer)
+        try:
+            mover.revert_operations(left.log, paths=left.places)
+        except Killed:
+            pass
+    _revert_everything(tab)
+    assert (tab.phone / "new0.jpg").read_bytes() == merged
+    assert (tab.main / "new0.jpg").read_bytes() == own
 
 
 def test_edits_wait_with_their_photo(tab):

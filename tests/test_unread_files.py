@@ -143,9 +143,11 @@ def test_unreadable_videos_are_on_the_card(app):
 
 
 @pytest.mark.parametrize("kind", ["scan", "compare"])
-def test_what_was_not_read_is_still_said_after_a_restart(app, tmp_path, kind):
+def test_what_was_not_read_is_still_said_after_a_restart(app, tmp_path, kind, monkeypatch):
     """The saved result only knew unreadable photos."""
     import scan_state
+    for name in ("last_results_folder", "custom_last_results_folder"):
+        monkeypatch.setattr(app.settings, name, "")     # of an earlier test
     unread = dict(lost_folders=[Path("X:/locked")], video_note=NOTE)
     if kind == "scan":
         scan_state.save_results([], [], [], 5, tmp_path, "x", **unread)
