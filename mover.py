@@ -825,6 +825,7 @@ def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None,
     reverted = 0
     errors = 0
     back: "list[Path]" = []
+    renamed: "dict[str, Path]" = {}     # old place that was taken -> place now
     later: "set[str]" = set()
 
     # Newest first: when a name was used twice, the later file has to leave
@@ -869,15 +870,40 @@ def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None,
             op["status"] = "reverted"
             later.discard(place)            # free for the one that was there before
             back.append(dest)
+            if dest != dst:
+                renamed[_norm(dst)] = dest
             if restored_out is not None:
                 restored_out.append((dst, src, dest))
         except Exception:
             errors += 1
 
     if reverted:
+        _follow_renamed(log, renamed)
         log.save()
         _give_up_places(log, {_norm(place) for place in back})
     return reverted, errors
+
+
+def _follow_renamed(log: "OpsLog", renamed: "dict[str, Path]") -> None:
+    """A file came back under another name.  When an earlier run had put it at
+    the old place, that run has to find it under the new one."""
+    folder = log.path.parent
+    names = _log_names(folder)
+    left = dict(renamed)
+    for name in names[names.index(log.path.name):] if log.path.name in names else ():
+        if not left:
+            break
+        older = log if name == log.path.name else OpsLog(folder, append=True, name=name)
+        found = False
+        for op in reversed(older.operations):
+            now = left.get(_norm(op.get("to", "")))
+            if (now is None or op.get("status") != "moved" or op.get("os_trash")
+                    or op.get("is") and op["is"][:2] != (_identity(now) or [])[:2]):
+                continue
+            del left[_norm(op["to"])]
+            op["to"], found = str(now), True
+        if found and older is not log and not older._damaged:
+            older.save()
 
 
 def _give_up_places(log: "OpsLog", places: "set[str]") -> None:
@@ -885,10 +911,13 @@ def _give_up_places(log: "OpsLog", places: "set[str]") -> None:
     another file there does not find it any more, and must not take these."""
     folder = log.path.parent
     names = _log_names(folder)
+    later = _LaterRuns()
     for name in names[:names.index(log.path.name)] if log.path.name in names else ():
         newer = OpsLog(folder, append=True, name=name)
         lost = [op for op in newer.operations if op.get("status") == "moved"
-                and not op.get("os_trash") and _norm(op.get("to", "")) in places]
+                and not op.get("os_trash") and _norm(op.get("to", "")) in places
+                and not later._waits_for(op["to"])]
+        later.add(newer.operations)
         for op in lost:
             op["status"] = "error: the file was gone, another one has its place"
         if lost and not newer._damaged:
@@ -948,47 +977,71 @@ def organize_moves(folder: Path, failed: "Collection[Path]" = ()) -> MovesLeft:
 def _moves_left(folder: Path, kind: str, newest_of_any_kind: bool,
                 failed: "Collection[Path]") -> MovesLeft:
     """The newest undo log with something to bring back.  A run that was
-    reverted, or has only copied, does not hide the ones before it.
-
-    What a later run has done to a place counts, of whatever kind it was: the
-    file there is not the one an earlier log has put there.
-    """
+    reverted, or has only copied, does not hide the ones before it."""
     newest = second = None
     copied = 0
-    taken: "set[str]" = set()           # filled or emptied by a later run
+    later = _LaterRuns()
     with undo_lock(folder):
         for name in _log_names(folder):
             log = OpsLog(folder, append=True, name=name)
             any_kind = newest_of_any_kind and name == ops_log_path(folder).name
-            places: "list[Path]" = []
-            copies = elsewhere = seen = 0
-            for op in reversed(log.operations):
-                status, bin_ = op.get("status"), op.get("os_trash")
-                was, place = op.get("from", ""), op.get("to", "")
-                if not bin_ and (any_kind or str(op.get("type", "")).startswith(kind)):
-                    seen += 1
-                    copies += status == "copied"
-                    if status in ("moved", "moving"):
-                        if _norm(place) in taken:
-                            elsewhere += 1
-                        else:
-                            places.append(Path(place))
-                if not bin_ and (status in ("moved", "copied")
-                                 or status == "moving" and _safe_exists(Path(place))):
-                    taken.add(_norm(place))
-                if status == "moved" or status == "moving" and not _safe_exists(Path(was)):
-                    taken.add(_norm(was))
-            if not seen:
+            ops = [op for op in log.operations if not op.get("os_trash")
+                   and (any_kind or str(op.get("type", "")).startswith(kind))]
+            moved = [op for op in ops if op.get("status") in ("moved", "moving")]
+            free = [op for op in moved if later.can_go_back(op)]
+            later.add(log.operations)
+            if not ops:
                 continue
             if newest is None:
-                newest, copied = log.path, copies
-            left = MovesLeft(log.path, places[::-1], copied, log.path != newest, elsewhere)
+                newest = log.path
+                copied = sum(1 for op in ops if op.get("status") == "copied")
+            places = [Path(op["to"]) for op in free]
+            left = MovesLeft(log.path, places, copied, log.path != newest,
+                             len(moved) - len(free))
             if any(p not in failed and _safe_exists(p) for p in places):
                 return left
             if second is None or not second.places and (
-                    places or elsewhere and not second.elsewhere):
+                    places or left.elsewhere and not second.elsewhere):
                 second = left
     return second or MovesLeft(ops_log_path(folder), [], 0, False, 0)
+
+
+class _LaterRuns:
+    """What newer undo logs did, to tell whose file is at a place now."""
+
+    def __init__(self) -> None:
+        self._filled: "dict[str, list[dict]]" = {}
+        self._emptied: "dict[str, list[dict]]" = {}
+
+    def add(self, ops: "list[dict]") -> None:
+        for op in ops:
+            if op.get("os_trash") or not (
+                    op.get("status") in ("moved", "copied") or op.get("status") == "moving"
+                    and not _safe_exists(Path(op.get("from", "")))):
+                continue
+            self._filled.setdefault(_norm(op.get("to", "")), []).append(op)
+            if op["status"] != "copied":
+                self._emptied.setdefault(_norm(op.get("from", "")), []).append(op)
+
+    def can_go_back(self, op: dict) -> bool:
+        """True when the older *op* can be reverted: its file is where it was
+        put, and no later run waits for the place it goes back to."""
+        return not self._waits_for(op.get("from", "")) and self._has_its_file(op)
+
+    def _waits_for(self, place: str) -> bool:
+        """A later run took a file from *place* and can still bring it back."""
+        return any(_safe_exists(Path(op["to"])) for op in self._emptied.get(_norm(place), ()))
+
+    def _has_its_file(self, op: dict) -> bool:
+        place = op.get("to", "")
+        filled = self._filled.get(_norm(place), ())
+        if not filled and _norm(place) not in self._emptied:
+            return True
+        was, now = op.get("is"), _identity(Path(place))
+        if was and now:             # the same size and time, so it has come back
+            return now[:2] == was[:2] and not any(
+                (other.get("is") or [])[:2] == was[:2] for other in filled)
+        return not filled and not self._waits_for(place)
 
 
 def _log_names(folder: Path) -> "list[str]":

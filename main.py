@@ -2159,6 +2159,7 @@ class App:
         self._date_org_idle_frame.pack_forget()
         self._date_org_active_frame.pack(fill=tk.X, padx=4)
         self._date_org_running = True
+        self._revert_failed = set()
         self._date_org_dry = op_settings["dry_run"]
         self._date_org_stop_flag = [False]
         _mat_enable(self._date_org_stop_btn)
@@ -2450,9 +2451,10 @@ class App:
         """For the question before a revert."""
         if not n:
             return ""
-        return (f"\n\n{count_of(n, 'file')} {'was' if n == 1 else 'were'} moved again or "
-                f"replaced by a later run and {'stays' if n == 1 else 'stay'} there. Revert "
-                "that run first, for example with Revert Last Run in Organize by Date.")
+        return (f"\n\n{count_of(n, 'file')} {'stays' if n == 1 else 'stay'}, because a later "
+                f"run has moved or replaced {'it' if n == 1 else 'them'} or needs the place. "
+                "Revert that run first: with Revert Last Run in Organize by Date, or with "
+                "Revert Merge.")
 
     @staticmethod
     def _replaced_note(n: int) -> str:
@@ -5433,6 +5435,7 @@ class App:
             lib = None
 
         self._merge_applied = False
+        self._revert_failed = set()
         self._merge_begin("Applying merge…", moving=True)
         move_sidecars = self._merge_sidecars_var.get()
 
@@ -5680,7 +5683,8 @@ class App:
             try:
                 self._note_revert(places, restored)
                 then = merge_moves(main, self._revert_failed)
-                older = [p for p in then.places if p not in self._revert_failed]
+                if any(p not in self._revert_failed and p.exists() for p in then.places):
+                    older = then.places
             except OSError:
                 pass                    # the next click says why
             self.root.after(0, lambda: self._on_merge_reverted(

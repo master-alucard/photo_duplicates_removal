@@ -179,6 +179,115 @@ def test_a_file_that_is_back_does_not_belong_to_a_later_run(tmp_path):
     assert mover.organize_moves(first).places == []
 
 
+def _merge(tab, source):
+    tab._merge_source_folders[:] = [str(source)]
+    tab._start_merge_scan()
+    tab._merge_apply()
+
+
+def _revert_last_run(tab):
+    tab.date_org_in_place_var.set(True)
+    tab.date_org_src_var.set(str(tab.main))
+    tab._revert_date_org_run()
+
+
+def _in_use(monkeypatch, name):
+    real = mover.shutil.move
+
+    def move(a, *rest, **more):
+        if Path(a).name == name:
+            raise PermissionError(13, "in use")
+        return real(a, *rest, **more)
+    monkeypatch.setattr(mover.shutil, "move", move)
+
+
+@pytest.mark.parametrize("old_log", [False, True])
+def test_photos_put_back_by_hand_can_be_reverted(tab, old_log):
+    """Up to version 1.4.4 the undo log does not know the size of a file."""
+    before = _tree(tab.phone)
+    _merge(tab, tab.phone)
+    if old_log:
+        log = mover.OpsLog(tab.main, append=True)
+        for op in log.operations:
+            op.pop("is", None)
+        log.save()
+    _organize(tab.main)
+    for p in list(tab.main.glob("2*/*.jpg")):
+        p.rename(tab.main / p.name)
+    tab._merge_revert()
+    assert _tree(tab.phone) == before
+
+
+def test_a_photo_restored_from_the_recycle_bin_can_be_reverted(tab, monkeypatch, tmp_path):
+    before = _tree(tab.phone)
+    _merge(tab, tab.phone)
+    monkeypatch.setattr(mover, "has_recycle_bin", lambda _p: True)
+    monkeypatch.setattr(mover, "os_trash_available", lambda: True)
+    monkeypatch.setattr(mover, "_send_to_os_trash", lambda p: Path(p).rename(tmp_path / "bin.jpg"))
+    mover.trash_files([tab.main / "new0.jpg"], tab.main / "trash", use_os_trash=True)
+    (tmp_path / "bin.jpg").rename(tab.main / "new0.jpg")
+    tab._merge_revert()
+    assert _tree(tab.phone) == before
+
+
+def test_a_photo_in_use_is_tried_again_before_older_runs_need_its_place(
+        tab, monkeypatch, tmp_path):
+    (tab.main / "a.jpg").rename(tab.main / "IMG.jpg")
+    mine = (tab.main / "IMG.jpg").read_bytes()
+    _organize(tab.main, fmt="%Y")
+    other = _photo(tmp_path / "Cam" / "IMG.jpg", 61).read_bytes()
+    _merge(tab, tmp_path / "Cam")
+    _organize(tab.main, fmt="%Y-%m")
+    with monkeypatch.context() as m:
+        _in_use(m, "IMG.jpg")
+        _revert_last_run(tab)
+    for _ in range(2):
+        _revert_last_run(tab)
+        tab._merge_revert()
+    _revert_last_run(tab)
+    assert (tmp_path / "Cam" / "IMG.jpg").read_bytes() == other
+    assert (tab.main / "IMG.jpg").read_bytes() == mine
+
+
+def test_a_photo_that_came_back_under_another_name_is_found(tab, tmp_path):
+    """Cameras use the same names again: the old place is taken by then."""
+    before = _tree(tab.phone)
+    _merge(tab, tab.phone)
+    _organize(tab.main)
+    other = _photo(tmp_path / "Cam" / "new0.jpg", 62).read_bytes()
+    _organize(tmp_path / "Cam", tab.main, fmt=".", op="copy")
+    assert (tab.main / "new0.jpg").read_bytes() == other
+    _revert_last_run(tab)               # the copy stays, the run before goes back
+    assert (tab.main / "new0_1.jpg").exists()
+    tab._merge_revert()
+    assert _tree(tab.phone) == before
+    assert (tab.main / "new0.jpg").read_bytes() == other
+
+
+def test_a_new_merge_forgets_what_could_not_be_reverted_before(tab, monkeypatch, tmp_path):
+    _merge(tab, tab.phone)
+    _photo(tmp_path / "One" / "c.jpg", 70)
+    _merge(tab, tmp_path / "One")
+    with monkeypatch.context() as m:
+        _in_use(m, "c.jpg")
+        tab._merge_revert()
+    (tab.main / "c.jpg").rename(tmp_path / "One" / "c.jpg")
+    _photo(tmp_path / "Two" / "c.jpg", 71)
+    _merge(tab, tmp_path / "Two")
+    tab._merge_revert()
+    assert (tmp_path / "Two" / "c.jpg").exists() and (tab.main / "new0.jpg").exists()
+
+
+def test_an_older_merge_without_files_is_not_offered(tab, tmp_path):
+    _merge(tab, tab.phone)
+    _photo(tmp_path / "One" / "c.jpg", 70)
+    _merge(tab, tmp_path / "One")
+    for p in tab.main.glob("new*.jpg"):
+        p.unlink()
+    tab._merge_revert()
+    assert "again" not in tab._merge_phase_label.get().replace("merge again", "")
+
+
 # ── a drive or a file is missing ─────────────────────────────────────────────
 
 def test_the_review_ends_when_the_drive_of_the_duplicates_is_gone(tab, monkeypatch):
