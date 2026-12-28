@@ -72,13 +72,14 @@ from scan_pipeline import (collect_folder_records, compute_solo_originals,
                           compare_roles, find_video_groups, one_record_per_file, path_through, same_files,
                           reclassify_compare_groups)
 from mover import (
-    MovedFiles, UndoLogBusy, merge_moves, move_groups, ops_log_path, replaced_since,
-    revert_operations, run_counts,
+    MovedFiles, UndoLogBusy, merge_moves, move_groups, ops_log_path, organize_moves,
+    renamed_choices, replaced_since, revert_operations,
     start_new_run, trash_files, undo_log_in_use, uses_recycle_bin,
 )
 from reporter import generate_report
 from report_viewer import (
-    ReportViewer, anything_ticked, follow_restored, restore_splits, ticked_groups)
+    ReportViewer, anything_ticked, follow_restored, rejected_files, restore_splits,
+    ticked_groups)
 from about_tab import build_about_tab
 import dialogs as messagebox
 import false_positives
@@ -1169,6 +1170,7 @@ class App:
         self._merge_drive_modal_open: bool = False
         self._merge_plan = None          # set after scan phase
         self._merge_moves = MovedFiles()    # duplicates of this merge that were moved
+        self._merge_selection_cache: "dict | None" = None   # ticks of its review
         self._merge_left: dict = {}         # files it does not touch, by kind
         self._merge_applied = False         # Apply was pressed for this plan
         self._merge_card_title: "tk.Label | None" = None
@@ -2256,7 +2258,7 @@ class App:
             self._set_date_org_result("Run cancelled by user.")
             return
 
-        op_word = self.date_org_op_var.get() or "move"
+        op_word = result["operation"]       # the switch can be another by now
         done = "copied" if op_word == "copy" else "moved"
         action_count = result.get(done, 0)
         entries = [e for e in result.get("operations", []) if e.get("type") == "organize"]
@@ -2361,8 +2363,7 @@ class App:
                                  "The undo log is stored there.", parent=self.root)
             return
         base = Path(self._normalize_folder_path(base_str))
-        log = ops_log_path(base)
-        if not log.exists():
+        if not ops_log_path(base).exists():
             messagebox.showinfo("No log found",
                                 f"No operations_log.json was found in:\n\n{base}\n\n"
                                 "Either no run has been performed, the destination has changed, "
@@ -2373,21 +2374,22 @@ class App:
         if self._folder_is_busy(base):
             return
         try:
-            others = self._replaced_note(replaced_since(log))
-            n_back, n_copies = run_counts(log)
+            log, places, n_copies, earlier = organize_moves(base)
+            others = self._replaced_note(replaced_since(log, places)) if places else ""
         except OSError as exc:
             messagebox.showerror("Revert failed", str(exc), parent=self.root)
             return
         copies = (f"{count_of(n_copies, 'copied file')} will stay in\n{base}\n"
                   "The originals were never moved.") if n_copies else ""
-        if not n_back:
+        if not places:
             messagebox.showinfo("Nothing to move back",
                                 copies or f"The last run in\n{base}\nhas nothing left to move back.",
                                 parent=self.root)
             return
         if not messagebox.askyesno(
             "Revert last run?",
-            f"This will move {count_of(n_back, 'file')} back to the original location."
+            f"This will move {count_of(len(places), 'file')} "
+            f"{'of an earlier run ' if earlier else ''}back to the original location."
             f"{others}" + (f"\n\n{copies}" if copies else "") + f"\n\nLog: {log}\n\nProceed?",
             parent=self.root,
         ):
@@ -2408,7 +2410,7 @@ class App:
             problem = ""
             try:
                 reverted, errors = revert_operations(
-                    log, restored_out=restored,
+                    log, paths=places, restored_out=restored,
                     progress_cb=lambda done, total: self._date_org_progress_cb(
                         f"{done:,} of {total:,}", done, total, "Reverting…"))
             except Exception as exc:
@@ -4650,7 +4652,8 @@ class App:
     def _keep_review_choices(self) -> None:
         """Remember the ticks of a review that is about to be destroyed."""
         for host, attr in (("_results_viewer_host", "_scan_selection_cache"),
-                           ("_custom_results_viewer_host", "_custom_selection_cache")):
+                           ("_custom_results_viewer_host", "_custom_selection_cache"),
+                           ("_merge_viewer_host", "_merge_selection_cache")):
             frame = getattr(self, host, None)
             for w in (frame.winfo_children() if frame is not None else ()):
                 if isinstance(w, ReportViewer):
@@ -5224,6 +5227,8 @@ class App:
         self._merge_end("Scan complete.")
         self._merge_plan = plan
         self._merge_moves = MovedFiles()
+        self._merge_selection_cache = None
+        self._merge_applied = False
         self._merge_left = left or {}
         self._merge_library_cache = library_cache
         self._merge_groups = groups
@@ -5333,14 +5338,19 @@ class App:
     def _on_merge_scan_stopped(self) -> None:
         self._merge_end("Merge scan stopped. Nothing was changed.", 0)
 
-    def _merge_duplicates_left(self) -> int:
-        """How many files "Move Duplicates to Trash" would take."""
+    def _merge_duplicates_left(self) -> "tuple[list[Path], int]":
+        """What "Move Duplicates to Trash" would take, and how many others stay
+        because the user has unticked them in the report."""
+        if not self._merge_plan:
+            return [], 0
         went = self._merge_moves.everything()
-        return sum(src not in went for src, _folder in self._merge_plan.duplicates()
-                   ) if self._merge_plan else 0
+        left = [src for src, _folder in self._merge_plan.duplicates() if src not in went]
+        no = rejected_files(self._merge_groups, self._merge_selection_cache)
+        todo = [src for src in left if src not in no]
+        return todo, len(left) - len(todo)
 
     def _refresh_merge_trash_btn(self) -> None:
-        ready = self._merge_applied and self._merge_duplicates_left()
+        ready = self._merge_applied and self._merge_duplicates_left()[0]
         (_mat_enable if ready else _mat_disable)(self._merge_trash_btn)
 
     def _left_text(self, before: str = "") -> str:
@@ -5471,8 +5481,7 @@ class App:
         problems = f"  ({count_of(len(errs), 'problem')})" if errs else ""
         self._merge_applied = True
         # The review and the report look for the photos where they are now.
-        follow_restored(self._merge_groups, [],
-                        [(src, src, dest) for src, dest in result["moved"]])
+        self._merge_follow([(src, src, dest) for src, dest in result["moved"]])
         self._merge_report_path = None
         if result["stopped"]:
             self._merge_end(f"Stopped: {n:,} of {count_of(total, 'file')} {word}. "
@@ -5499,6 +5508,13 @@ class App:
                 f"{self._left_text()}",
                 [str(p) for files in self._merge_left.values() for p in files])
 
+    def _merge_follow(self, went: "list[tuple[Path, Path, Path]]") -> None:
+        """Files of the groups have another place now, see follow_restored()."""
+        follow_restored(self._merge_groups, [], list(went))
+        if self._merge_selection_cache:
+            self._merge_selection_cache = renamed_choices(
+                self._merge_selection_cache, {str(was): str(now) for _old, was, now in went})
+
     # ── Merge trash ───────────────────────────────────────────────────────────
 
     def _merge_trash(self) -> None:
@@ -5507,7 +5523,7 @@ class App:
         if self._scanning or self._merging:
             return
         plan = self._merge_plan
-        trash_count = self._merge_duplicates_left()
+        todo, stay = self._merge_duplicates_left()
         if plan.mode == "destructive":
             mode_desc = "duplicates left in source folders"
             where = "next to each source file"
@@ -5516,8 +5532,11 @@ class App:
             where = "inside each source folder"
         confirm = messagebox.askyesno(
             "Move Duplicates to Trash",
-            f"This will move {count_of(trash_count, 'file')} — {mode_desc} — to a 'trash'\n"
-            f"folder {where}.\n\nProceed?",
+            f"This will move {count_of(len(todo), 'file')} — {mode_desc} — to a 'trash'\n"
+            f"folder {where}.\n\n"
+            + (f"{count_of(stay, 'file')} that you kept in the report "
+               f"{'stays' if stay == 1 else 'stay'} in the source folders.\n\n" if stay else "")
+            + "Proceed?",
             parent=self.root,
         )
         if not confirm:
@@ -5544,7 +5563,7 @@ class App:
                     progress_cb=self._on_merge_progress,
                 )
                 try:
-                    result = executor.trash_duplicates(moved_out=went)
+                    result = executor.trash_duplicates(only=todo, moved_out=went)
                 finally:
                     moves.add(went, plan.main_folder)
                 self.root.after(0, lambda r=result: self._on_merge_trash_done(r))
@@ -5564,7 +5583,11 @@ class App:
             self._merge_end(f"Stopped: {n:,} of {count_of(total, 'duplicate')} moved to trash.{problems}",
                             n / max(total, 1) * 100)
         else:
-            self._merge_end(f"Trash complete: {count_of(n, 'file')} moved to trash.{problems}")
+            stay = self._merge_duplicates_left()[1]
+            self._merge_end(
+                f"Trash complete: {count_of(n, 'file')} moved to trash.{problems}"
+                + (f" Left in the source folders: {count_of(stay, 'file')} that you kept "
+                   "in the report." if stay else ""))
         self._refresh_merge_trash_btn()
         self._show_merge_problems(
             "Not everything was moved to trash", "This did not work, the files are where they were:", errs)
@@ -5588,7 +5611,7 @@ class App:
         if self._folder_is_busy(main):
             return
         try:
-            log, places, copied = merge_moves(main)
+            log, places, copied, earlier = merge_moves(main)
             others = self._replaced_note(replaced_since(log, places)) if places else ""
         except OSError as exc:
             error_handler.show_error(self.root, "Revert Failed", str(exc))
@@ -5603,7 +5626,8 @@ class App:
             return
         if not messagebox.askyesno(
             "Revert Merge",
-            f"Move {count_of(len(places), 'file')} of the last merge back to where "
+            f"Move {count_of(len(places), 'file')} of "
+            f"{'an earlier' if earlier else 'the last'} merge back to where "
             f"they came from?{others}\n\nMain folder:\n{main}{copies}",
             parent=self.root,
         ):
@@ -5626,20 +5650,24 @@ class App:
                     log, paths=places, restored_out=restored,
                     progress_cb=lambda done, total: self._on_merge_progress(
                         "Reverting the merge…", done, total))
+                older = merge_moves(main)[1] if reverted and not errors else []
             except Exception as exc:
-                problem = str(exc)
+                problem, older = str(exc), []
             self.root.after(0, lambda: self._on_merge_reverted(
-                reverted, errors, problem, enabled, restored))
+                reverted, errors, problem, enabled, restored, len(older)))
 
         threading.Thread(target=_do, daemon=True).start()
 
     def _on_merge_reverted(self, reverted: int, errors: int, problem: str,
-                           enabled: list, restored: list = ()) -> None:
+                           enabled: list, restored: list = (), older: int = 0) -> None:
         for b in enabled:
             _mat_enable(b)
         msg = self._reverted_text(reverted, errors, 0)
+        if older:
+            msg += (f" Click Revert Merge again for the {count_of(older, 'file')} "
+                    "of the merge before.")
         self._merge_moves.came_back(restored)
-        follow_restored(self._merge_groups, [], list(restored))
+        self._merge_follow(restored)
         self._merge_report_path = None if reverted else self._merge_report_path
         if reverted:
             # The plan describes files that are somewhere else now.
@@ -5855,7 +5883,8 @@ class App:
 
         def _trash(paths: list, went: list) -> "tuple[int, list]":
             from merger import MergeExecutor
-            result = MergeExecutor(plan, None).trash_duplicates(only=paths, moved_out=went)
+            result = MergeExecutor(plan, None, wait_for_drives=False).trash_duplicates(
+                only=paths, moved_out=went)
             return result["trashed"], result["errors"]
 
         # Show the merge form and switch tab
@@ -5870,6 +5899,7 @@ class App:
         self._nb.select(self._tab_merge)
 
         def _on_close():
+            self._keep_review_choices()
             self._merge_viewer_host.pack_forget()
             for w in self._merge_viewer_host.winfo_children():
                 w.destroy()
@@ -5887,6 +5917,7 @@ class App:
             on_close_cb=_on_close,
             pagination_mode=pagination_mode,
             folder_groups=folder_groups,
+            selection_cache=self._merge_selection_cache,
             protected=lambda path: path not in extra,
             out_folder=str(plan.main_folder) if plan else None,
             moves=moves,

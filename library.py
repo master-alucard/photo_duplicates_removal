@@ -862,6 +862,8 @@ def update_folder(
 
     folder   = Path(folder_path).resolve()
     path_str = str(folder)
+    if not folder.is_dir():     # an unplugged drive: its hashes are still good
+        raise FileNotFoundError(f"The folder was not found. Is the drive connected?\n{folder}")
     cache    = library.load_cache(path_str)
 
     # Collect candidate image files (JPEG/PNG/… always; RAW only if enabled)
@@ -871,11 +873,8 @@ def update_folder(
         getattr(settings, "raw_use_embedded_thumb", True))
     exts_wanted = IMAGE_EXTENSIONS | (RAW_EXTENSIONS if want_raw else set())
 
-    try:
-        all_files = [path for _folder, path in walk_files(
-            folder, exts_wanted, getattr(settings, "recursive", True))]
-    except (PermissionError, OSError):
-        all_files = []
+    all_files = [path for _folder, path in walk_files(
+        folder, exts_wanted, getattr(settings, "recursive", True))]
 
     all_files.sort()
     new_cache: dict[str, FileRecord] = {}

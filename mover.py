@@ -650,6 +650,7 @@ def _organize(src_folder, out_folder, in_place, operation, date_format, use_exif
         return {
             "scanned": 0, "moved": 0, "copied": 0, "skipped": 0,
             "errors": 0, "no_date": 0, "operations": [], "dry_run": dry_run,
+            "operation": operation,
             "dest_root": str(dest_root), "problem": "",
             "lost_folders": [str(p) for p in lost],
         }
@@ -757,8 +758,11 @@ def _organize(src_folder, out_folder, in_place, operation, date_format, use_exif
                     raise
                 problem = str(exc)
                 break
-            except Exception:
-                errors += 1                 # the log has the reason
+            except Exception as exc:
+                errors += 1
+                if "status" not in op:      # it did not get as far as the move
+                    op["status"] = f"error: {exc}"
+                    log.add(op)
 
     if log is not None and operations:
         log.save()
@@ -776,6 +780,7 @@ def _organize(src_folder, out_folder, in_place, operation, date_format, use_exif
         "sidecars": sidecar_count,
         "left_overs": left_overs,
         "sidecar_errors": sidecar_errors,
+        "operation": operation,
         "operations": operations,
         "dry_run": dry_run,
         "dest_root": str(dest_root),
@@ -898,31 +903,44 @@ def replaced_since(ops_log_path: Path, paths: "Optional[Iterable[Path]]" = None)
     return count
 
 
-def run_counts(ops_log_path: Path) -> "tuple[int, int]":
-    """(files a revert would move back, copies it leaves alone) in a log."""
-    with undo_lock(ops_log_path.parent):
-        log = OpsLog(ops_log_path.parent, append=True, name=ops_log_path.name)
-    status = [op.get("status") for op in log.operations if not op.get("os_trash")]
-    return sum(s in ("moved", "moving") for s in status), status.count("copied")
-
-
-def merge_moves(main_folder: Path) -> "tuple[Path, list[Path], int]":
+def merge_moves(main_folder: Path) -> "tuple[Path, list[Path], int, bool]":
     """What the last merge into *main_folder* left to bring back.
 
-    Returns (its undo log, places of the moved files, number of files that were
-    only copied).  A later scan or Organize run has put that log aside.
+    Returns (its undo log, places of the moved files, number of files that the
+    newest merge only copied, whether this is an earlier merge than that).
     """
-    with undo_lock(main_folder):
-        for name in _log_names(main_folder):
-            log = OpsLog(main_folder, append=True, name=name)
-            merged = [op for op in log.operations
-                      if str(op.get("type", "")).startswith("merge_")]
-            if merged:
-                return (log.path,
-                        [Path(op["to"]) for op in merged
-                         if op.get("status") in ("moved", "moving")],
-                        sum(1 for op in merged if op.get("status") == "copied"))
-    return ops_log_path(main_folder), [], 0
+    return _moves_left(main_folder, "merge_", newest_of_any_kind=False)
+
+
+def organize_moves(folder: Path) -> "tuple[Path, list[Path], int, bool]":
+    """The same for "Revert Last Run": the last run in *folder*, whatever it
+    was, and before that the runs of Organize by Date."""
+    return _moves_left(folder, "organize", newest_of_any_kind=True)
+
+
+def _moves_left(folder: Path, kind: str,
+                newest_of_any_kind: bool) -> "tuple[Path, list[Path], int, bool]":
+    """The newest undo log with something to bring back.  A run that was
+    reverted, or has only copied, does not hide the ones before it."""
+    newest = missing = None
+    copied = 0
+    with undo_lock(folder):
+        for name in _log_names(folder):
+            log = OpsLog(folder, append=True, name=name)
+            any_kind = newest_of_any_kind and name == ops_log_path(folder).name
+            ops = [op for op in log.operations if not op.get("os_trash")
+                   and (any_kind or str(op.get("type", "")).startswith(kind))]
+            if not ops:
+                continue
+            places = [Path(op["to"]) for op in ops if op.get("status") in ("moved", "moving")]
+            if newest is None:
+                newest = log.path
+                copied = sum(1 for op in ops if op.get("status") == "copied")
+            if any(_safe_exists(p) for p in places):
+                return log.path, places, copied, log.path != newest
+            if places and missing is None:      # they are somewhere else by now
+                missing = log.path, places, copied, log.path != newest
+    return missing or (newest or ops_log_path(folder), [], copied, False)
 
 
 def _log_names(folder: Path) -> "list[str]":
@@ -1350,7 +1368,7 @@ class MovedFiles:
         """*choices* is ``ReportViewer.export_selection_cache()``."""
         with self._guard:
             was = {str(dest): str(src) for src, dest in self.in_trash().items()}
-            choices = _renamed(choices, was)
+            choices = renamed_choices(choices, was)
             if choices == self.review:
                 return
             self.review = choices
@@ -1399,7 +1417,7 @@ class MovedFiles:
                 self._places[trash] = now
                 if old != now:
                     self._places[old] = now
-            self.review = _renamed(self.review, {
+            self.review = renamed_choices(self.review, {
                 str(old): str(now) for old, _trash, now in restored if old != now})
         self._save()
 
@@ -1437,7 +1455,7 @@ class MovedFiles:
 _lists: "dict[str, MovedFiles]" = {}
 
 
-def _renamed(choices: dict, names: "dict[str, str]") -> dict:
+def renamed_choices(choices: dict, names: "dict[str, str]") -> dict:
     """The review's selection cache with other names for some files."""
     return {part: {idx: [[names.get(p, p) for p in side] for side in sides]
                    for idx, sides in ticks.items()} if part in ("splits", "pristine") else ticks

@@ -221,7 +221,9 @@ def left_in_sources(main_folder: Path, source_folders: "List[Path]", records: li
     """Files in the source folders that a merge does not touch, by kind: videos,
     RAW photos when these are switched off, photos below the smallest size and
     those that could not be read.  Somebody may delete an "emptied" folder."""
-    from media_formats import IMAGE_EXTENSIONS, RAW_EXTENSIONS, VIDEO_EXTENSIONS, walk_files
+    from media_formats import (
+        IMAGE_EXTENSIONS, RAW_EXTENSIONS, VIDEO_EXTENSIONS, RemovedFolders, walk_files,
+    )
     seen = {os.path.normcase(os.path.normpath(str(r.path))) for r in records}
     left: "dict[str, list[Path]]" = {}
     for folder in source_folders:
@@ -240,6 +242,11 @@ def left_in_sources(main_folder: Path, source_folders: "List[Path]", records: li
                     "RAW photo" if ext in RAW_EXTENSIONS and not settings.use_rawpy else
                     "small or unreadable photo")
             left.setdefault(kind, []).append(path)
+        if not recursive:               # not opened, so nobody knows what is in them
+            removed = RemovedFolders()
+            for path in sorted(p for p in folder.iterdir() if p.is_dir()):
+                if not removed.holds(folder, path.name) and not _is_in_folder(path, main_folder):
+                    left.setdefault("subfolder", []).append(path)
     return left
 
 
@@ -511,8 +518,12 @@ class MergeExecutor:
         drive_disconnect_paths: "Optional[list]" = None,
         progress_cb: "Optional[Callable]" = None,
         move_sidecars: bool = True,
+        # False where nobody could stop the waiting: files on a missing drive
+        # are reported instead.
+        wait_for_drives: bool = True,
     ) -> None:
         self._plan          = plan
+        self._wait          = wait_for_drives
         self._library       = library
         self._dry_run       = dry_run
         self._stop_flag     = stop_flag if stop_flag is not None else [False]
@@ -617,12 +628,22 @@ class MergeExecutor:
                 for path, size, written in kept
                 for place in {path, now_at.get(str(path), path)})
 
+        if todo and not self._dry_run:
+            try:                        # the undo list is in it, also before a merge
+                plan.main_folder.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass                    # the undo list says so below
+
         for i, (src, trash_dir) in enumerate(todo):
+            if not self._wait and not self._drive_ok(src):
+                errors.append(f"{src}: the drive is not connected")
+                continue
             if not self._may_go_on(src):
                 break
             if self._progress_cb:
                 self._progress_cb(f"Moving duplicate {i + 1:,} of {len(todo):,}…", i, len(todo))
             if not src.exists():
+                errors.append(f"{src}: is not there any more")
                 continue
             if self._dry_run:
                 trashed += 1
@@ -632,6 +653,7 @@ class MergeExecutor:
                               "is gone or was changed")
                 continue
             try:
+                trash_dir = self._trash_place(trash_dir)
                 trash_dir.mkdir(parents=True, exist_ok=True)
                 self._mark_trash(trash_dir)
                 dest = _unique_path(trash_dir / src.name)
@@ -651,6 +673,16 @@ class MergeExecutor:
                 "stopped": self._stop_flag[0], "dry_run": self._dry_run}
 
     # ---- Helpers -----------------------------------------------------------
+
+    @staticmethod
+    def _trash_place(wanted: Path) -> Path:
+        """*wanted*, or "trash_1" next to it when the user has a folder "trash"
+        of their own there: scans leave out what the note below is in."""
+        place, n = wanted, 0
+        while place.exists() and not (place / TRASH_NOTE).exists():
+            n += 1
+            place = wanted.with_name(f"{wanted.name}_{n}")
+        return place
 
     def _mark_trash(self, trash_dir: Path) -> None:
         """Say whose folder this is.  The undo log is in the main folder, and a

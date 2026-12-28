@@ -130,3 +130,38 @@ def test_a_copy_run_does_not_promise_to_move_files_back(tab):
     title, text = tab.notes[-1]
     assert title == "Nothing to move back" and str(tab.dest) in text
     assert len(_files(tab.dest)) == len(_files(tab.src)) == 3
+
+
+def test_the_result_names_what_the_run_did_not_the_switch(tab, monkeypatch):
+    real = mover.shutil.move
+
+    def move(*a, **k):
+        tab.date_org_op_var.set("copy")
+        return real(*a, **k)
+    monkeypatch.setattr(mover.shutil, "move", move)
+    tab._start_date_org()
+    assert "Moved: 3" in _result(tab)
+
+
+def test_the_run_before_can_be_reverted_after_the_last_one(tab, monkeypatch):
+    real = mover.shutil.move
+    with monkeypatch.context() as m:
+        def move(*a, **k):
+            tab._stop_date_org()
+            return real(*a, **k)
+        m.setattr(mover.shutil, "move", move)
+        tab._start_date_org()
+    tab._start_date_org()
+    tab._revert_date_org_run()
+    tab._revert_date_org_run()
+    assert len(_files(tab.src)) == 3
+
+
+def test_a_date_folder_that_cannot_be_made_names_the_file(tab):
+    tab.dest.mkdir()
+    for name in ("2024-02-15", "2024-02"):
+        (tab.dest / name).write_bytes(b"x")
+    tab._start_date_org()
+    assert _files(tab.src) == ["p2.jpg"]
+    assert "p2.jpg" in _result(tab) and "Not every file was organized" in str(tab.notes)
+    assert "into date subfolders" not in str(tab.notes)

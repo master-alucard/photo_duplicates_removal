@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Collection, Iterable, Optional
 
@@ -201,11 +202,11 @@ class RemovedFolders:
         low = name.lower()
         if low in _BIN_FOLDERS or low.startswith(".trash-"):
             return True
-        if low != TRASH_FOLDER:
+        if not re.fullmatch(TRASH_FOLDER + r"(_\d+)?", low):
             return False
         try:
             return (os.path.exists(os.path.join(parent, name, TRASH_NOTE))
-                    or any(_logs_trash(Path(parent, n)) for n in os.listdir(parent)
+                    or low == TRASH_FOLDER and any(_logs_trash(Path(parent, n)) for n in os.listdir(parent)
                            if n.lower().startswith(UNDO_LOG)))
         except OSError:
             return False

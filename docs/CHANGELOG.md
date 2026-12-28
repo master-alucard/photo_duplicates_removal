@@ -5,7 +5,7 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
-## v1.4.5 (not released yet)
+## v1.4.5 (2026-12-28)
 
 This version fixes a case in which Merge could move a photo out of your main
 folder. Please update.
@@ -23,7 +23,9 @@ folder. Please update.
   back together with its undo list.
 - **Compare Scan** has its own **Revert All** button.
 - **Merge** has a **Revert Merge** button. It moves the files of the last merge
-  back to where they were. Files that were copied stay in both places.
+  back to where they were. Files that were copied stay in both places. Click it again
+  for the merge before, for example when you stopped a merge and started it again.
+- **Revert Last Run** in Organize by Date can go back further in the same way.
 - **Revert All** also knows the files of a move that was cut short, for example
   because the app was closed or a drive was disconnected.
 - What you have unticked in the review stays unticked after you reopen the app, so
@@ -52,6 +54,12 @@ folder. Please update.
 - The question before a merge shows the real size, and **Move Duplicates to Trash** is
   only active when there are duplicates.
 - Moving to the trash and **Revert Merge** show their progress.
+- **Move Duplicates to Trash** leaves out what you have unticked or marked as "not a
+  duplicate" in the report, and says how many files that are.
+- A duplicate that is not there any more is named instead of skipped.
+- When you have a folder of your own called "trash" in a source folder, duplicates go to
+  "trash_1" next to it. Before, later scans left your own photos in it out.
+- With subfolders switched off, the subfolders that were not opened are named.
 - Write-protected files can be moved to another drive.
 
 ### Organize by Date
@@ -92,6 +100,8 @@ folder. Please update.
   the progress line of the Library.
 - **Update** and **Update All** in the Library count in the background and have a **Stop**
   button. What was read before you stop is kept.
+- Updating a Library folder on a drive that is not connected no longer empties its saved
+  results.
 
 ### Results and look
 - Videos that could not be read are named, in the result and in the review.

@@ -124,6 +124,15 @@ def _ticked(groups: list, cache: "Optional[dict]") -> "Iterator[tuple]":
                         if image_ticks.get(str((idx, "prev", i)), sure)]
 
 
+def rejected_files(groups: list, cache: "Optional[dict]") -> "set[Path]":
+    """Files the user has looked at in the review and does not want moved.
+    Empty when there was no review (*cache* is None)."""
+    if cache is None:
+        return set()
+    chosen = {r.path for _g, files in _ticked(groups, cache) for r in files}
+    return {r.path for g in groups for r in [*g.originals, *g.previews]} - chosen
+
+
 def anything_ticked(groups: list, cache: "Optional[dict]", gone: "Iterable[Path]") -> bool:
     """Whether Move Duplicates has something to do.  Asks the disk nothing."""
     gone = set(gone)
