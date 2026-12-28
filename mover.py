@@ -798,6 +798,7 @@ def revert_operations(
     group_ids: Optional[list[str]] = None,
     paths: "Optional[Iterable[Path]]" = None,
     restored_out: Optional[list] = None,
+    progress_cb: "Optional[Callable[[int, int], None]]" = None,
 ) -> tuple[int, int]:
     """
     Move files recorded in operations_log.json back.
@@ -806,13 +807,15 @@ def revert_operations(
     limits it to these files, given by their old or their present location.
     Returns (reverted_count, error_count).  *restored_out* receives
     ``(old location, location in the trash, where it is now)`` per file.
+    *progress_cb* is called with (entries done, all entries).
     """
     with undo_lock(ops_log_path.parent):
         return _revert(OpsLog(ops_log_path.parent, append=True, name=ops_log_path.name),
-                       group_ids, paths, restored_out)
+                       group_ids, paths, restored_out, progress_cb)
 
 
-def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None) -> "tuple[int, int]":
+def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None,
+            progress_cb=None) -> "tuple[int, int]":
     wanted = None if paths is None else {_norm(p) for p in paths}
     reverted = 0
     errors = 0
@@ -820,7 +823,9 @@ def _revert(log: "OpsLog", group_ids=None, paths=None, restored_out=None) -> "tu
 
     # Newest first: when a name was used twice, the later file has to leave
     # before the earlier one can have its place back.
-    for op in reversed(log.operations):
+    for n, op in enumerate(reversed(log.operations)):
+        if progress_cb and n % 10 == 0:
+            progress_cb(n, len(log.operations))
         if op.get("status") not in ("moved", "moving"):
             continue
         place = _norm(op.get("to", ""))
@@ -891,6 +896,14 @@ def replaced_since(ops_log_path: Path, paths: "Optional[Iterable[Path]]" = None)
         now = _identity(Path(place)) if before and (wanted is None or place in wanted) else None
         count += now is not None and all(a != b for a, b in zip(now, before))
     return count
+
+
+def run_counts(ops_log_path: Path) -> "tuple[int, int]":
+    """(files a revert would move back, copies it leaves alone) in a log."""
+    with undo_lock(ops_log_path.parent):
+        log = OpsLog(ops_log_path.parent, append=True, name=ops_log_path.name)
+    status = [op.get("status") for op in log.operations if not op.get("os_trash")]
+    return sum(s in ("moved", "moving") for s in status), status.count("copied")
 
 
 def merge_moves(main_folder: Path) -> "tuple[Path, list[Path], int]":

@@ -721,6 +721,31 @@ def _clamp_popup_x(x: int, menu_width: int, screen_width: int) -> int:
 
 # ── main viewer ───────────────────────────────────────────────────────────────
 
+def _fill_rows(grid: tk.Frame) -> None:
+    """Put as many tiles in a row of *grid* as its width has room for, now and
+    whenever the window is resized.  A tile beyond the edge cannot be reached:
+    the review only scrolls up and down."""
+    tiles = sorted(grid.grid_slaves(),
+                   key=lambda t: (int(t.grid_info()["row"]), int(t.grid_info()["column"])))
+    laid_out = [0]
+
+    def _lay_out(_event=None) -> None:
+        width = grid.winfo_width()
+        if width <= 1 or not tiles:
+            return
+        # 8 = the space between two tiles
+        per_row = max(1, width // (max(t.winfo_reqwidth() for t in tiles) + 8))
+        if per_row == laid_out[0]:
+            return
+        laid_out[0] = per_row
+        for n, tile in enumerate(tiles):
+            tile.grid_configure(row=n // per_row, column=n % per_row)
+
+    grid.bind("<Configure>", _lay_out)
+    for tile in tiles:
+        tile.bind("<Configure>", _lay_out, add="+")
+
+
 class ReportViewer(tk.Frame):
     """Material-style in-app report viewer with confirmation, calibration-from-review."""
 
@@ -741,6 +766,10 @@ class ReportViewer(tk.Frame):
         folder_groups: "Optional[dict]" = None,
         out_folder: Optional[str] = None,
         folder_setting: str = "out_folder",
+        folder_cb=None,             # gets the folder chosen with "Change Folder"
+        threshold_cb=None,          # gets the threshold found by the calibration here
+        trash_cb: "Optional[Callable[[list, list], tuple[int, list]]]" = None,
+        trash_text: str = "",
     ) -> None:
         """Create the viewer.
 
@@ -761,6 +790,11 @@ class ReportViewer(tk.Frame):
             label) to the list of ``DuplicateGroup`` objects for that folder.
             The ``groups`` positional argument should be the flat union of all
             groups in this dict (needed for ``_ensure_group_vars`` bookkeeping).
+
+        trash_cb, trash_text
+            For a merge, which has trash folders of its own: moves the files of
+            the first list, adds ``(from, to)`` to the second one and returns
+            (moved, errors).  The text says where they go.
         """
         super().__init__(parent, bg=_M_BG)
 
@@ -775,6 +809,8 @@ class ReportViewer(tk.Frame):
         self._broken_files    = broken_files or []
         self._settings        = settings
         self._on_close_cb     = on_close_cb
+        self._trash_cb        = trash_cb
+        self._trash_text      = trash_text
         self._selection_cache = selection_cache  # restored selection state (or None)
         # Compare Scan: files of the main folder never go to the trash side.
         self._is_protected: Callable[[Path], bool] = protected or (lambda _path: False)
@@ -787,6 +823,8 @@ class ReportViewer(tk.Frame):
         # after the scan never redirect moves; only the in-viewer
         # "Change Folder" action updates this value.
         self._folder_setting = folder_setting       # what "Change Folder" changes
+        self._folder_cb      = folder_cb
+        self._threshold_cb   = threshold_cb
         self._out_folder: str = (
             out_folder.strip() if out_folder is not None
             else (settings.out_folder.strip() if settings else "")
@@ -960,6 +998,8 @@ class ReportViewer(tk.Frame):
             hdr, "📁  Change Folder", self._on_change_folder,
             _RV_HEADER_BG, fg=_RV_HEADER_STATS, font_size=9)
         self._change_folder_btn.pack(side=tk.RIGHT, padx=(0, 4), pady=8)
+        if self._trash_cb is not None:
+            _mat_disable(self._change_folder_btn)
         # Left of the buttons, or every message would push them aside.
         self._status_lbl.pack(side=tk.RIGHT, padx=12)
 
@@ -1018,7 +1058,7 @@ class ReportViewer(tk.Frame):
 
         # Jump-to-unique / back-to-groups toggle button
         self._saved_groups_page: int = 0       # page to restore when leaving unique
-        self._saved_groups_scroll: float = 0.0 # scroll position (yview fraction)
+        self._saved_groups_scroll: float = 0.0 # scroll position in pixels
         self._on_unique_page: bool = False      # toggle state
         if self._solo_originals:
             self._unique_btn = _mat_btn(
@@ -1359,6 +1399,7 @@ class ReportViewer(tk.Frame):
                                           bg=_M_SUCCESS_TINT, show_checkbox=False, group_idx=idx,
                                    # kept here, but moved through another group
                                    trashed=rec.path in self._trashed_paths)
+        _fill_rows(orig_grid)
 
         _tkframe(body, bg=_M_DIVIDER, width=1).grid(row=0, column=1, sticky="ns")
 
@@ -1402,6 +1443,7 @@ class ReportViewer(tk.Frame):
             # Same picture size as the original, so the two can be compared
             self._build_image_tile(prev_grid, rec, v, img_idx % 3, img_idx // 3,
                                    bg=tile_bg, trashed=trashed, group_idx=idx)
+        _fill_rows(prev_grid)
 
     # ── per-folder page (Mode B in-app report) ────────────────────────────────
 
@@ -1418,9 +1460,12 @@ class ReportViewer(tk.Frame):
     # ── solo & broken sections ────────────────────────────────────────────────
 
     def _build_solo_section(self) -> None:
-        visible = [r for r in self._solo_originals if r.path not in self._manual_used_paths]
+        # (number in the list, file); the numbers belong to the ticks
+        visible = self._visible_unique()
         if not visible:
             return
+        first = (self._current_page - self._unique_page_index()) * self._page_size
+        shown = visible[first:first + self._page_size]
 
         outer = _tkframe(self._inner_frame, bg=_M_BG, pady=5, padx=12)
         outer.pack(fill=tk.X)
@@ -1436,7 +1481,9 @@ class ReportViewer(tk.Frame):
         head.pack(fill=tk.X)
         _tklabel(
             head, bg=_M_SOLO_TINT, fg=_M_SOLO_BORDER,
-            text=f"Unique images — no duplicates found  ({count_of(len(visible), 'file')})",
+            text=f"Unique images — no duplicates found  ({count_of(len(visible), 'file')}"
+                 + (f", {first + 1}–{first + len(shown)} on this page)"
+                    if len(shown) < len(visible) else ")"),
             font=("Segoe UI", 9, "bold"),
         ).pack(side=tk.LEFT, padx=12, pady=8)
         _tklabel(
@@ -1445,8 +1492,8 @@ class ReportViewer(tk.Frame):
             font=("Segoe UI", 8),
         ).pack(side=tk.LEFT, padx=2)
         # "All"/"None" acts only on the visible (non-manual-grouped) subset
-        visible_idxs = [i for i, r in enumerate(self._solo_originals)
-                        if r.path not in self._manual_used_paths]
+        # and covers every page of it, as the count in the headline does.
+        visible_idxs = [i for i, _rec in visible]
         _mat_btn(head, "None",
                  lambda vi=visible_idxs: [self._solo_vars[i].set(False) for i in vi],
                  _M_SOLO_TINT, fg=_M_SOLO_BORDER, font_size=8
@@ -1458,26 +1505,21 @@ class ReportViewer(tk.Frame):
 
         grid_frame = _tkframe(card, bg=_M_SOLO_TINT, padx=10, pady=8)
         grid_frame.pack(fill=tk.X)
-        # Rebuild tile frame dict and ordered path list for shift-click selection
+        # Tiles of this page, and the files of all pages: a Shift-click range
+        # can start on another page.
         self._manual_tile_frames = {}
-        self._solo_visible_paths = []
-        col = 0
-        row = 0
+        self._solo_visible_paths = [rec.path for _i, rec in visible]
         _trashed_originals = {item["original"] for item in self._manual_trashed_items}
-        for img_idx, rec in enumerate(self._solo_originals):
-            if rec.path in self._manual_used_paths:
-                continue
-            self._solo_visible_paths.append(rec.path)
+        for n, (img_idx, rec) in enumerate(shown):
             v = self._solo_vars[img_idx]
-            tile = self._build_image_tile(grid_frame, rec, v, col, row, bg=_M_SOLO_TINT)
+            tile = self._build_image_tile(grid_frame, rec, v, n % 5, n // 5, bg=_M_SOLO_TINT)
             self._manual_tile_frames[rec.path] = tile
             if rec.path not in _trashed_originals:
                 self._manual_trash_tile_frames[rec.path] = tile
                 self._bind_trash_select(tile, rec.path)
-            col += 1
-            if col >= 5:
-                col = 0
-                row += 1
+                if rec.path in self._manual_trash_selected:
+                    tile.configure(highlightbackground=_M_ERROR, highlightthickness=3)
+        _fill_rows(grid_frame)
         # Reset anchor if it left the visible set
         if self._last_solo_click_path not in self._solo_visible_paths:
             self._last_solo_click_path = None
@@ -1924,9 +1966,7 @@ class ReportViewer(tk.Frame):
 
     def _refresh_page_keep_scroll(self) -> None:
         """Re-render the current page while preserving scroll position."""
-        scroll_pos = self._canvas.yview()[0]
         self._render_page(self._current_page)
-        self._canvas.after(10, lambda: self._canvas.yview_moveto(scroll_pos))
 
     # ── selection helpers ─────────────────────────────────────────────────────
 
@@ -2321,9 +2361,11 @@ class ReportViewer(tk.Frame):
     def _to_bin(self) -> bool:
         """True when files go to the Windows Recycle Bin."""
         from mover import uses_recycle_bin
-        return uses_recycle_bin(self._settings)
+        return self._trash_cb is None and uses_recycle_bin(self._settings)
 
     def _destination_text(self) -> str:
+        if self._trash_text:
+            return self._trash_text
         return ("Files go to the Windows Recycle Bin" if self._to_bin()
                 else f"Trash folder: {self._trash_folder()}")
 
@@ -2362,10 +2404,9 @@ class ReportViewer(tk.Frame):
         self._out_folder = new_folder
         if self._settings:
             setattr(self._settings, self._folder_setting, new_folder)
-            try:
-                self._settings.save()
-            except Exception:
-                pass
+            self._save_settings()
+        if self._folder_cb:
+            self._folder_cb(new_folder)
         if hasattr(self, "_trash_folder_lbl"):
             self._show_trash_folder()
 
@@ -2452,9 +2493,10 @@ class ReportViewer(tk.Frame):
             ready, stay = safe_to_remove(self._groups, paths_to_trash)
             with self._moves.moving(ready, trash_dir.parent) as went:
                 try:
-                    moved, errors = trash_files(
-                        ready, trash_dir, dry_run=dry,
-                        use_os_trash=_use_os_trash, moved_out=went)
+                    moved, errors = (
+                        self._trash_cb(ready, went) if self._trash_cb else trash_files(
+                            ready, trash_dir, dry_run=dry,
+                            use_os_trash=_use_os_trash, moved_out=went))
                 except Exception as exc:
                     moved, errors = len(went), [str(exc)]
             kept = max(0, len(ready) - moved - len(errors))
@@ -2624,7 +2666,8 @@ class ReportViewer(tk.Frame):
             _stat_row("Would move:" if dry else "Moved to trash:",
                       count_of(in_folder, "file"), fg=good)
         if trash_dir:
-            _stat_row("Trash folder:", str(trash_dir), fg=_M_TEXT2)
+            _stat_row("Trash folder:", self._trash_text.partition(": ")[2] or str(trash_dir),
+                      fg=_M_TEXT2)
         if asked_for_bin and in_folder:
             _stat_row("Why not the Recycle Bin:",
                       "Windows would have deleted these for good", fg=_M_TEXT2)
@@ -3186,11 +3229,9 @@ class ReportViewer(tk.Frame):
                 def _apply_and_close():
                     if self._settings:
                         self._settings.threshold = suggested
-                        try:
-                            from config import save_settings, user_data_path
-                            save_settings(self._settings, user_data_path("settings.json"))
-                        except Exception:
-                            pass
+                        self._save_settings()
+                    if self._threshold_cb:
+                        self._threshold_cb(suggested)
                     self._fp_calib_groups.clear()
                     self._update_fp_calib_btn()
                     w.destroy()
@@ -3768,12 +3809,19 @@ class ReportViewer(tk.Frame):
             return max(1, len(self._folder_labels))
         import math
         group_pages = max(1, math.ceil(len(self._groups) / self._page_size)) if self._groups else 1
-        # Unique images get their own dedicated page when present
-        extra = 1 if self._solo_originals else 0
+        # Unique images get their own pages when present
+        extra = (max(1, math.ceil(len(self._visible_unique()) / self._page_size))
+                 if self._solo_originals else 0)
         return group_pages + extra
 
+    def _visible_unique(self) -> "list[tuple[int, ImageRecord]]":
+        """The unique files not used in a group made by hand, each with its
+        number in the list."""
+        return [(i, r) for i, r in enumerate(self._solo_originals)
+                if r.path not in self._manual_used_paths]
+
     def _unique_page_index(self) -> int:
-        """Return the page index of the dedicated Unique Images page, or -1."""
+        """Return the index of the first page with unique images, or -1."""
         if self._pagination_mode == "per_folder":
             return -1  # no unique page in per_folder mode
         if not self._solo_originals:
@@ -3784,10 +3832,17 @@ class ReportViewer(tk.Frame):
     def _is_unique_page(self, page: int) -> bool:
         if self._pagination_mode == "per_folder":
             return False
-        return self._solo_originals and page == self._unique_page_index()
+        return bool(self._solo_originals) and page >= self._unique_page_index()
 
-    def _render_page(self, page: int) -> None:
-        """Destroy current page widgets and build the requested page."""
+    def _render_page(self, page: int, scroll: "float | None" = None) -> None:
+        """Destroy current page widgets and build the requested page.
+
+        *scroll* is where to start, in pixels.  Without it a page that is only
+        drawn again stays where it is and another one starts at the top.
+        """
+        if scroll is None:
+            same = page == self._current_page and self._inner_frame.winfo_children()
+            scroll = self._canvas.canvasy(0) if same else 0.0
         # Cancel pending thumbnails
         self._thumb_batch_id += 1
         self._pending_thumbs.clear()
@@ -3810,6 +3865,8 @@ class ReportViewer(tk.Frame):
         self._manual_trash_tile_frames.clear()
 
         self._current_page = max(0, min(page, self._total_pages() - 1))
+        # Also after a page was reached with the arrows or got empty
+        self._on_unique_page = self._is_unique_page(self._current_page)
 
         # Update nav bar immediately so the user sees page info change at once.
         # NOTE: do NOT call update_idletasks() here — that would flush geometry
@@ -3881,7 +3938,7 @@ class ReportViewer(tk.Frame):
             bbox = self._canvas.bbox("all")
             if bbox:
                 self._canvas.configure(scrollregion=bbox)
-            self._canvas.yview_moveto(0)
+                self._canvas.yview_moveto(scroll / max(1, bbox[3]))
 
         # after_idle runs after all current events are processed (including
         # any <Configure> events triggered while packing group cards above).
@@ -3948,8 +4005,10 @@ class ReportViewer(tk.Frame):
                 f"Unique Images  ·  {count_of(len(self._solo_originals), 'file')}  ·  page {page + 1} of {total}")
         elif n > 0:
             end = min((page + 1) * self._page_size, n)
-            unique = (f"  ·  unique files on page {self._unique_page_index() + 1}"
-                      if self._solo_originals else "")
+            first = self._unique_page_index() + 1
+            unique = ("" if not self._solo_originals else
+                      f"  ·  unique files on page {first}" if first == total else
+                      f"  ·  unique files on pages {first}–{total}")
             self._page_info_var.set(
                 f"Page {page + 1} of {total}  ·  groups {start}–{end} of {n}{unique}")
         else:
@@ -3961,40 +4020,28 @@ class ReportViewer(tk.Frame):
             return
         if self._on_unique_page:
             # Returning to groups — restore saved page + scroll
-            self._on_unique_page = False
-            self._render_page(self._saved_groups_page)
-            # Restore scroll after layout settles
-            self._canvas.after(50, lambda: self._canvas.yview_moveto(self._saved_groups_scroll))
+            self._render_page(self._saved_groups_page, self._saved_groups_scroll)
         else:
             # Going to unique — save current page + scroll
             self._saved_groups_page = self._current_page
-            try:
-                self._saved_groups_scroll = self._canvas.yview()[0]
-            except Exception:
-                self._saved_groups_scroll = 0.0
-            self._on_unique_page = True
+            self._saved_groups_scroll = self._canvas.canvasy(0)
             self._render_page(self._unique_page_index())
 
     def _first_page(self) -> None:
         if self._current_page > 0:
-            self._on_unique_page = False
             self._render_page(0)
 
     def _prev_page(self) -> None:
         if self._current_page > 0:
-            self._on_unique_page = self._is_unique_page(self._current_page - 1)
             self._render_page(self._current_page - 1)
 
     def _next_page(self) -> None:
         if self._current_page < self._total_pages() - 1:
-            nxt = self._current_page + 1
-            self._on_unique_page = self._is_unique_page(nxt)
-            self._render_page(nxt)
+            self._render_page(self._current_page + 1)
 
     def _last_page(self) -> None:
         last = self._total_pages() - 1
         if self._current_page < last:
-            self._on_unique_page = self._is_unique_page(last)
             self._render_page(last)
 
     def _on_page_size_change(self, *_) -> None:
@@ -4002,18 +4049,24 @@ class ReportViewer(tk.Frame):
             new_size = max(1, int(self._page_size_var.get()))
         except ValueError:
             return
-        # Keep the first visible group on screen after resize
-        first_group = self._current_page * self._page_size
+        # Keep the first group or unique file of this page on the new page
+        unique = self._is_unique_page(self._current_page)
+        first = (self._current_page - (self._unique_page_index() if unique else 0)
+                 ) * self._page_size
         self._page_size = new_size
-        self._render_page(first_group // new_size)
+        self._render_page((self._unique_page_index() if unique else 0) + first // new_size,
+                          scroll=0.0)
         # Persist the choice for next launch
         if self._settings and hasattr(self._settings, "report_page_size"):
             self._settings.report_page_size = new_size
-            try:
-                from config import save_settings, user_data_path
-                save_settings(self._settings, user_data_path("settings.json"))
-            except Exception:
-                pass
+            self._save_settings()
+
+    def _save_settings(self) -> None:
+        try:
+            from config import save_settings, user_data_path
+            save_settings(self._settings, user_data_path("settings.json"))
+        except Exception as exc:
+            print(f"[review] settings not saved: {exc}", file=sys.stderr)
 
     # ── scroll helpers ────────────────────────────────────────────────────────
 

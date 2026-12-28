@@ -37,7 +37,8 @@ def _threads(monkeypatch, module, start) -> None:
     """*start* gets the work of every thread that *module* itself starts; the
     scanner keeps its real ones."""
     shim = SimpleNamespace(**vars(threading))
-    shim.Thread = lambda target, daemon=True: SimpleNamespace(start=lambda: start(target))
+    shim.Thread = lambda target, args=(), daemon=True: SimpleNamespace(
+        start=lambda: start(lambda: target(*args)))
     monkeypatch.setattr(module, "threading", shim)
 
 

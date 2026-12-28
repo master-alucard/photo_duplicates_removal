@@ -14,7 +14,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 from media_formats import TRASH_NOTE
 from mover import (
@@ -71,6 +71,14 @@ class MergePlan:
     # Set when the undo log is opened: later steps of this merge continue the
     # same log.
     applied: bool = False
+
+    def duplicates(self) -> "list[tuple[Path, Path]]":
+        """(file, its trash folder) for all that "Move Duplicates to Trash" takes."""
+        if self.mode == "destructive":
+            return [(op.src, op.src.parent / "trash") for op in self.ops
+                    if op.role == "duplicate"]
+        return [(src, Path(folder) / "trash")
+                for folder, files in self.source_trash.items() for src in files]
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +214,49 @@ def scan_folders(main_folder: Path, source_folders: "List[Path]", settings,
                      for path in lost]
         problems += [f"{path}: could not be read" for path in failed]
     return records, problems
+
+
+def left_in_sources(main_folder: Path, source_folders: "List[Path]", records: list, settings,
+                    recursive: bool = True) -> "dict[str, list[Path]]":
+    """Files in the source folders that a merge does not touch, by kind: videos,
+    RAW photos when these are switched off, photos below the smallest size and
+    those that could not be read.  Somebody may delete an "emptied" folder."""
+    from media_formats import IMAGE_EXTENSIONS, RAW_EXTENSIONS, VIDEO_EXTENSIONS, walk_files
+    seen = {os.path.normcase(os.path.normpath(str(r.path))) for r in records}
+    left: "dict[str, list[Path]]" = {}
+    for folder in source_folders:
+        try:
+            files = walk_files(folder, {*IMAGE_EXTENSIONS, *RAW_EXTENSIONS, *VIDEO_EXTENSIONS},
+                               recursive, lost=[])
+        except OSError:
+            continue                    # named by scan_folders already
+        for _real, path in files:
+            key = os.path.normcase(os.path.normpath(str(path)))
+            if key in seen or _is_in_folder(path, main_folder):
+                continue
+            seen.add(key)
+            ext = path.suffix.lower()
+            kind = ("video" if ext in VIDEO_EXTENSIONS else
+                    "RAW photo" if ext in RAW_EXTENSIONS and not settings.use_rawpy else
+                    "small or unreadable photo")
+            left.setdefault(kind, []).append(path)
+    return left
+
+
+def groups_as_merged(plan: MergePlan, groups: list) -> list:
+    """The groups with what the plan keeps and what it calls a duplicate.  The
+    scan's own split can offer a photo of the main folder for the trash."""
+    import copy
+    extra = {src for src, _folder in plan.duplicates()}
+    result = []
+    for group in groups:
+        if not getattr(group, "is_ambiguous", False):
+            members = [*(group.originals or []), *(group.previews or [])]
+            group = copy.copy(group)
+            group.originals = [r for r in members if r.path not in extra]
+            group.previews = [r for r in members if r.path in extra]
+        result.append(group)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -384,8 +435,7 @@ def build_merge_plan(
                 action = "move" if mode == "destructive" else "copy"
                 rec = records_by_path.get(str(member))
                 size = getattr(rec, "file_size", 0) if rec else 0
-                if mode == "nondestructive":
-                    space_delta += size
+                space_delta += size
                 plan.ops.append(MergeFileOp(
                     action=action, src=member, dst=dst,
                     group_id=grp.group_id, role="original", renamed=renamed,
@@ -489,32 +539,15 @@ class MergeExecutor:
         move_ops = [op for op in plan.ops if op.role in ("original", "unique")]
         total = len(move_ops)
         errors: list[str] = []
+        went: "list[tuple[Path, Path]]" = []
 
         for i, op in enumerate(move_ops):
-            if self._stop_flag[0]:
+            if not self._may_go_on(op.src, op.dst):
                 break
-
-            # Drive-disconnect pause
-            while self._pause_flag[0]:
-                time.sleep(0.2)
-                if self._stop_flag[0]:
-                    break
-            if self._stop_flag[0]:
-                break
-
             if self._progress_cb:
-                self._progress_cb(f"Moving {i + 1}/{total}…", i, total)
-
-            if not self._drive_ok(op.src) or not self._drive_ok(op.dst):
-                # Auto-pause: wait for the drive(s) to come back instead of
-                # silently skipping the op.  Resumes when both drives return
-                # OR breaks out if stop_flag is set from the UI.
-                if not self._wait_for_drives(op.src, op.dst):
-                    # Stopped before drives returned.
-                    break
-                # Drives back; re-check before executing (file may have been
-                # removed while the drive was offline; the op will then fail
-                # below in the move/copy try-block and surface as an error).
+                self._progress_cb(
+                    f"{'Copying' if op.action == 'copy' else 'Moving'} {i + 1:,} of {total:,}…",
+                    i, total)
 
             if not self._dry_run:
                 try:
@@ -531,6 +564,8 @@ class MergeExecutor:
                         "renamed": op.renamed,
                     }, lambda: _transfer(op.src, op.dst, op.action), op.action)
                     self._relocated.append((str(op.src), str(op.dst), op.action == "copy"))
+                    if op.action == "move":
+                        went.append((op.src, op.dst))
                     if self._move_sidecars:
                         self._handle_sidecars(op, errors)
                     self._completed_ops += 1
@@ -550,25 +585,30 @@ class MergeExecutor:
             "completed": self._completed_ops,
             "total":     total,
             "errors":    errors,
+            "stopped":   self._stop_flag[0] and self._completed_ops < total,
+            "moved":     went,          # (from, to)
             "dry_run":   self._dry_run,
         }
 
-    def trash_duplicates(self) -> dict:
-        """Execute the trash phase (step 2 after Apply Merge).
-
-        Mode A: trash source files that are duplicates (role='duplicate').
-        Mode B: trash intra-folder duplicates from each source folder.
+    def trash_duplicates(self, only: "Optional[Iterable[Path]]" = None,
+                         moved_out: Optional[list] = None) -> dict:
+        """Execute the trash phase: the duplicates of the plan, or *only* these
+        of them, see :meth:`MergePlan.duplicates`.
 
         A duplicate stays when the photo it is a copy of is not there any more.
+        *moved_out* receives ``(from, to)`` for every file that was moved.
         """
         with undo_lock(self._plan.main_folder):
-            return self._trash_duplicates()
+            return self._trash_duplicates(only, moved_out if moved_out is not None else [])
 
-    def _trash_duplicates(self) -> dict:
+    def _trash_duplicates(self, only, went: list) -> dict:
         plan    = self._plan
         errors: list[str] = []
         trashed = 0
         now_at = {str(op.src): op.dst for op in plan.ops if op.role != "duplicate"}
+        only = None if only is None else set(only)
+        todo = [(src, folder) for src, folder in plan.duplicates()
+                if only is None or src in only]
 
         def _copy_exists(src: Path) -> bool:
             kept = plan.copies_of.get(str(src))
@@ -577,15 +617,20 @@ class MergeExecutor:
                 for path, size, written in kept
                 for place in {path, now_at.get(str(path), path)})
 
-        def _trash(src: Path, trash_dir: Path) -> None:
-            nonlocal trashed
+        for i, (src, trash_dir) in enumerate(todo):
+            if not self._may_go_on(src):
+                break
+            if self._progress_cb:
+                self._progress_cb(f"Moving duplicate {i + 1:,} of {len(todo):,}…", i, len(todo))
+            if not src.exists():
+                continue
             if self._dry_run:
                 trashed += 1
-                return
+                continue
             if not _copy_exists(src):
                 errors.append(f"{src}: stays, because the photo it is a copy of "
                               "is gone or was changed")
-                return
+                continue
             try:
                 trash_dir.mkdir(parents=True, exist_ok=True)
                 self._mark_trash(trash_dir)
@@ -594,55 +639,16 @@ class MergeExecutor:
                     {"type": "merge_trash", "from": str(src), "to": str(dest)},
                     lambda: _transfer(src, dest))
                 trashed += 1
+                went.append((src, dest))
             except UndoLogBusy as exc:
                 errors.append(f"The other duplicates were left where they are. {exc}")
-                self._stop_flag[0] = True
+                break
             except Exception as exc:
                 errors.append(f"{src.name}: {exc}")
 
-        if plan.mode == "destructive":
-            dup_ops = [op for op in plan.ops if op.role == "duplicate"]
-            for op in dup_ops:
-                if self._stop_flag[0]:
-                    break
-                while self._pause_flag[0]:
-                    time.sleep(0.2)
-                    if self._stop_flag[0]:
-                        break
-                if self._stop_flag[0]:
-                    break
-
-                src = op.src
-                # Drive-disconnect check matches apply() semantics — pause and
-                # wait rather than silently dropping the trash op on the floor.
-                if not self._drive_ok(src):
-                    if not self._wait_for_drives(src):
-                        break
-                if not src.exists():
-                    continue
-                _trash(src, src.parent / "trash")
-
-        else:  # nondestructive
-            for sf_str, trash_paths in plan.source_trash.items():
-                for src in trash_paths:
-                    if self._stop_flag[0]:
-                        break
-                    while self._pause_flag[0]:
-                        time.sleep(0.2)
-                        if self._stop_flag[0]:
-                            break
-                    if self._stop_flag[0]:
-                        break
-
-                    if not self._drive_ok(src):
-                        if not self._wait_for_drives(src):
-                            break
-                    if not src.exists():
-                        continue
-                    _trash(src, Path(sf_str) / "trash")
-
         self._close_log()
-        return {"trashed": trashed, "errors": errors, "dry_run": self._dry_run}
+        return {"trashed": trashed, "total": len(todo), "errors": errors,
+                "stopped": self._stop_flag[0], "dry_run": self._dry_run}
 
     # ---- Helpers -----------------------------------------------------------
 
@@ -661,37 +667,33 @@ class MergeExecutor:
         from mover import _drive_available
         return _drive_available(path)
 
+    def _may_go_on(self, *paths: Path) -> bool:
+        """Before each file: wait while paused or while a drive is missing,
+        instead of skipping the file.  False when the user stopped the run."""
+        while self._pause_flag[0] and not self._stop_flag[0]:
+            time.sleep(0.2)
+        if self._stop_flag[0]:
+            return False
+        return all(self._drive_ok(p) for p in paths) or self._wait_for_drives(*paths)
+
     def _wait_for_drives(self, *paths) -> bool:
         """Block until every path's drive is available again, or stop is set.
 
-        Used when a drive vanishes mid-merge.  Sets pause_flag + records the
-        unreachable paths so the UI can show the reconnect modal; auto-resumes
-        when the drive returns.
-
-        Returns True when drives are back, False when stop_flag was set.
+        Records the unreachable paths and reports once, so that the window can
+        say which drive is missing.  "Resume" does not help without the drive.
         """
-        # Tell the UI which drives are missing (first one is enough; modal
-        # will show the drive letter from the path).
-        for p in paths:
-            try:
-                self._drive_disconnect_paths.append(p)
-            except Exception:
-                pass
+        missing = [p for p in paths if not self._drive_ok(p)]
+        self._drive_disconnect_paths.extend(missing)
         self._pause_flag[0] = True
-        while self._pause_flag[0]:
-            if self._stop_flag[0]:
-                return False
+        if self._progress_cb:
+            self._progress_cb("Waiting for the drive to be connected again…", 0, 0)
+        while not self._stop_flag[0]:
             if all(self._drive_ok(p) for p in paths):
-                # Drives are back — auto-resume (don't wait for UI).
                 self._pause_flag[0] = False
-                # Drain any echoes the UI hasn't consumed yet.
-                try:
-                    self._drive_disconnect_paths.clear()
-                except Exception:
-                    pass
+                self._drive_disconnect_paths.clear()
                 return True
             time.sleep(0.5)
-        return not self._stop_flag[0]
+        return False
 
     def _update_library(self) -> None:
         """Take the cached hashes along; without them the files are read again."""

@@ -74,7 +74,7 @@ INFO_TEXTS: dict[str, tuple[str, str]] = {
         "Example: threshold=10, factor=2.0 → same-size images are compared at "
         "threshold=20 for grouping purposes.\n\n"
         "Lower values are safer (fewer grouping false-positives).\n"
-        "Recommended: 1.5–2.5."
+        "Default: 1.0. Recommended: 1.0–2.5."
     ),
     "ar_tolerance_pct": (
         "Aspect Ratio Tolerance",

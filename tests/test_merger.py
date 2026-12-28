@@ -21,7 +21,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path.insert(0, str(Path(__file__).parent))
 
+from test_revert_and_recycle_bin import app, window                     # noqa: F401
 from merger import (
     MergeExecutor,
     MergeFileOp,
@@ -837,38 +839,29 @@ class TestStopMidMerge:
 # ---------------------------------------------------------------------------
 
 class TestStaleProgressRace:
-    """A late progress update must not overwrite the "done" state.  The real
-    handlers of the window, on a stand-in for the window."""
-
-    @staticmethod
-    def _app(**more):
-        from types import SimpleNamespace
-        return SimpleNamespace(
-            root=MagicMock(), _merging=True,
-            _merge_pending_progress=("late", 50, 100), _merge_progress_tick_after_id=99,
-            _merge_progress_bar=MagicMock(), _merge_pulse_dot=MagicMock(),
-            _merge_active_frame=MagicMock(), _merge_idle_frame=MagicMock(),
-            _merge_phase_label=MagicMock(), _library_ctrl=MagicMock(),
-            _merge_apply_btn=MagicMock(), _merge_trash_btn=MagicMock(),
-            _merge_inapp_btn=MagicMock(), _merge_browser_btn=MagicMock(),
-            _merge_show_results_card=MagicMock(), _show_merge_problems=MagicMock(),
-            _merge_plan=MagicMock(mode="destructive"), **more)
+    """A late progress update must not overwrite the "done" state."""
 
     @pytest.mark.parametrize("step", ["scan", "apply", "trash", "error"])
-    def test_every_way_to_finish_stops_the_updates(self, step, monkeypatch):
+    def test_every_way_to_finish_stops_the_updates(self, step, app, monkeypatch):
         import main as window
         monkeypatch.setattr(window, "_set_sleep_prevention", lambda on: None)
-        monkeypatch.setattr(window.error_handler, "show_error", MagicMock())
-        app, plan = self._app(), MagicMock(n_to_main=1, n_groups=0)
-        {"scan": lambda: window.App._on_merge_scan_done(app, plan, [], [], {}),
-         "apply": lambda: window.App._on_merge_apply_done(app, {"completed": 1, "errors": []}),
-         "trash": lambda: window.App._on_merge_trash_done(app, {"trashed": 1, "errors": []}),
-         "error": lambda: window.App._on_merge_error(app, "no")}[step]()
-        app.root.after_cancel.assert_called_once_with(99)
+        plan = MergePlan(mode="destructive", main_folder=Path("x"), source_folders=[])
+        plan.n_to_main = 1
+        app._merge_plan, app._merge_groups = plan, []
+        app._merge_begin("Working…", moving=True)
+        cancelled = []
+        monkeypatch.setattr(app.root, "after_cancel", cancelled.append)
+        app._merge_pending_progress, app._merge_progress_tick_after_id = ("late", 50, 100), 99
+        {"scan": lambda: app._on_merge_scan_done(plan, [], [], {}),
+         "apply": lambda: app._on_merge_apply_done(
+             {"completed": 1, "total": 1, "errors": [], "stopped": False, "moved": []}),
+         "trash": lambda: app._on_merge_trash_done(
+             {"trashed": 1, "total": 1, "errors": [], "stopped": False}),
+         "error": lambda: app._on_merge_error("no")}[step]()
+        assert 99 in cancelled
         assert app._merge_pending_progress is None and app._merge_progress_tick_after_id is None
-        assert not app._merging
-        if step == "scan":
-            assert app._merge_plan is plan
+        assert not app._merging and app._merge_phase_label.get() not in ("late", "Working…")
+        app._merge_plan = None
 
 
 # ---------------------------------------------------------------------------

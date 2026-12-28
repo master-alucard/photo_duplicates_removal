@@ -962,6 +962,14 @@ def update_folder(
             except Exception:
                 pass
 
+    if stop_flag and stop_flag[0]:
+        # Not every file was reached.  What is known about the others stays; it
+        # is only used while time and size of the file are still the same.
+        for file_path in all_files:
+            known = cache.get(str(file_path))
+            if known is not None:
+                new_cache.setdefault(str(file_path), known)
+
     library.save_cache(path_str, new_cache)
 
     fingerprint = compute_folder_fingerprint(folder)

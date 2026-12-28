@@ -147,9 +147,11 @@ def _isolated_library(tmp_path, monkeypatch):
     """Point the hash library at a throwaway dir so tests never read or write
     the real user library (the workers load it unconditionally)."""
     import library
+    import library_tab
     lib_dir = tmp_path / "_library"
     lib_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(library, "get_library_dir", lambda: lib_dir)
+    monkeypatch.setattr(library_tab, "get_library_dir", lambda: lib_dir)
     return lib_dir
 
 
