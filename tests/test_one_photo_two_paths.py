@@ -128,8 +128,7 @@ def test_compare_scan_with_one_folder_inside_the_other(tmp_path, check_inside):
             for g in cross] == [([main / "twice.jpg"], [check / "twice.jpg"])]
 
 
-def test_both_scans_use_it():
-    """The two workers live in the window class; make sure they call it."""
+def test_merge_uses_it():
+    """The worker lives in the window class; make sure it calls it."""
     src = (Path(__file__).parent.parent / "main.py").read_text(encoding="utf-8")
-    assert "one_record_per_file(main_records + check_records)" in src
     assert "only_new_files(all_records, main_folder)" in src

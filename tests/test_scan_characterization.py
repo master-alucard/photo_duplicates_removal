@@ -41,6 +41,7 @@ from PIL import Image, ImageDraw
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from scan_request import ScanRequest
+from config import Settings
 from mover import MovedFiles
 
 
@@ -87,7 +88,9 @@ class _WorkerStub:
         self.scan_groups: list = []
         self._solo_originals: list = []
         self._broken_files: list = []
+        self._unread_videos: list = []
         self.report_path = None
+        self.settings = Settings()
         self._paused_state = None
         self._last_scan_out_folder = None
         self._moves = MovedFiles()
@@ -96,9 +99,14 @@ class _WorkerStub:
         self._custom_stop_flag = [False]
         self._custom_pause_flag = [False]
         self._custom_groups: list = []
+        self._custom_moves = MovedFiles()
         self._custom_broken: list = []
+        self._custom_unread_videos: list = []
         self._custom_report_path = None
         self._custom_paused_state = None
+
+    def _schedule_settings_save(self):
+        pass
 
     # progress callbacks
     def _progress_cb(self, msg, done, total, phase):

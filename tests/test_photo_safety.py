@@ -72,13 +72,13 @@ def test_a_deleted_photo_is_not_a_copy(tmp_path, folder):
     assert done["scanned"] == 1
 
 
-def _merge(main: Path, source: Path) -> dict:
+def _merge(main: Path, source: Path, mode: str = "destructive") -> dict:
     s = Settings()
     records, _problems = scan_folders(main, [source], s)
     records = only_new_files(records, main)
     groups, _ = find_groups(records, s)
     run = MergeExecutor(build_merge_plan(
-        records, groups, main, [source], "destructive", False, "pixels"), None)
+        records, groups, main, [source], mode, False, "pixels"), None)
     run.apply()
     return run.trash_duplicates()
 

@@ -108,6 +108,8 @@ class Settings:
     custom_main_folder: str = ""            # Custom Scan: reference folder (never modified)
     custom_check_folder: str = ""           # Custom Scan: folder to search for duplicates
     custom_out_folder: str = ""             # Custom Scan: output/trash folder
+    last_results_folder: str = ""           # where the results on the Scan tab are saved
+    custom_last_results_folder: str = ""    # the same for Compare Scan
     # ── Video duplicate detection ──────────────────────────────────────────────
     # Default ON so videos are no longer silently skipped (issue #300).
     # Identical files are always found.  With video_match_content on, converted,

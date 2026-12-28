@@ -63,11 +63,11 @@ LIGHT = {
     "PURPLE":        "#7c3aed",
     "NOT_INSTALLED": "#e03030",
     # disabled button text
-    "DISABLED_FG":   "#5A5A5E",
+    "DISABLED_FG":   "#4F4F53",
     "OPTION_OFF":    "#76767A",   # switched-off check boxes and radio buttons
     # slider canvas
     "SLIDER_REC_BAND": "#c8e6c9",   # green recommended zone
-    "SLIDER_TRACK":    "#bdbdbd",   # track line
+    "SLIDER_TRACK":    "#8A9099",   # track line
     "SLIDER_THUMB":    "#1565C0",   # thumb knob fill
     "SLIDER_THUMB_OL": "#FFFFFF",   # thumb outline
     # about hero card
@@ -140,11 +140,11 @@ DARK = {
     "PURPLE":        "#B388FF",
     "NOT_INSTALLED": "#EF5350",
     # disabled button text
-    "DISABLED_FG":   "#A09CA6",
+    "DISABLED_FG":   "#B9B4BF",
     "OPTION_OFF":    "#7E7A84",
     # slider canvas
     "SLIDER_REC_BAND": "#1B3A1B",   # dark green recommended zone
-    "SLIDER_TRACK":    "#49454F",   # track line
+    "SLIDER_TRACK":    "#6A6A72",   # track line
     "SLIDER_THUMB":    "#90CAF9",   # thumb knob fill (light blue)
     "SLIDER_THUMB_OL": "#161618",   # thumb outline (card surface)
     # about hero card
@@ -161,6 +161,17 @@ DARK = {
     "RV_SELECT_FG":    "#90CAF9",   # select all/none fg
     "RV_HEADER_STATS": "#7BAAD4",   # header stats text
 }
+
+
+def bg_of(widget) -> str:
+    """Background colour of a tk or ttk widget."""
+    import tkinter as tk
+    from tkinter import ttk
+    try:
+        return str(widget.cget("bg"))
+    except tk.TclError:                     # ttk widgets keep it in their style
+        style = str(widget.cget("style")) or widget.winfo_class()
+        return str(ttk.Style().lookup(style, "background")) or "#FFFFFF"
 
 
 def on_colour(bg: str) -> str:
@@ -225,9 +236,9 @@ def adapt_ttkbootstrap() -> None:
             primary=p["BTN_PRIMARY"], secondary=p["BTN_SECONDARY"],
             bg=p["CARD_BG"], fg=p["TEXT1"])
         if dark:
-            STANDARD_THEMES[name]["colors"]["border"] = p["DIVIDER"]
+            STANDARD_THEMES[name]["colors"]["border"] = "#6A6A72"
         else:       # scroll handles, field borders, slider tracks: were near white
-            STANDARD_THEMES[name]["colors"].update(border="#BCC2CA", light=p["SURFACE3"])
+            STANDARD_THEMES[name]["colors"].update(border="#8A9099", light=p["SURFACE3"])
 
     blend = Colors.make_transparent
     if not getattr(blend, "_strong_outlines", False):

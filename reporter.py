@@ -8,8 +8,7 @@ from __future__ import annotations
 import base64
 import html
 import io
-import time as _time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutTimeout, wait as _wait, FIRST_COMPLETED as _FIRST_COMPLETED
+from concurrent.futures import ThreadPoolExecutor, wait as _wait, FIRST_COMPLETED as _FIRST_COMPLETED
 from pathlib import Path
 from typing import List, Optional
 

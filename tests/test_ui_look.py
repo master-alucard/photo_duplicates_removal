@@ -155,7 +155,8 @@ def test_the_review_screen_follows_the_theme():
 def test_the_chosen_half_of_a_switch_has_white_text(root):
     import main
     var = tk.StringVar(root, value="a")
-    a, b = (main._segment_btn(root, t, var, t, lambda: None, 8) for t in "ab")
+    a, b = (main._segment_btn(root, t, var, t, lambda: None, 8).winfo_children()[0]
+            for t in "ab")
     assert str(a.cget("fg")) == "#FFFFFF" != str(b.cget("fg"))
     var.set("b")
     assert str(b.cget("fg")) == "#FFFFFF" != str(a.cget("fg"))

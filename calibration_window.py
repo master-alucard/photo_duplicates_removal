@@ -81,7 +81,11 @@ def _mat_btn(parent, text: str, command, bg: str, fg: str = "#FFFFFF",
     )
     # Apply colors after creation (ttkbootstrap patches tk.Button constructor)
     btn.configure(bg=bg, fg=fg, activebackground=_darken_color(bg),
-                  activeforeground=fg, padx=12, pady=5)
+                  activeforeground=fg, padx=15, pady=5)
+    from theme import bg_of, on_colour
+    around = bg_of(parent)                 # which button the keyboard is on
+    btn.configure(highlightthickness=2, highlightbackground=around,
+                  highlightcolor=on_colour(around))
     btn._mat_bg = bg
     btn._mat_fg = fg
 

@@ -474,6 +474,7 @@ class MergeExecutor:
         self._move_sidecars = move_sidecars
         self._log = None            # mover.OpsLog, opened with the first entry
         self._completed_ops: int = 0
+        self._relocated: "list[tuple[str, str, bool]]" = []     # for the library
 
     # ---- Public API --------------------------------------------------------
 
@@ -529,7 +530,7 @@ class MergeExecutor:
                         "group_id": op.group_id, "role": op.role,
                         "renamed": op.renamed,
                     }, lambda: _transfer(op.src, op.dst, op.action), op.action)
-                    self._update_library(op)
+                    self._relocated.append((str(op.src), str(op.dst), op.action == "copy"))
                     if self._move_sidecars:
                         self._handle_sidecars(op, errors)
                     self._completed_ops += 1
@@ -544,6 +545,7 @@ class MergeExecutor:
                 self._completed_ops += 1
 
         self._close_log()
+        self._update_library()
         return {
             "completed": self._completed_ops,
             "total":     total,
@@ -691,15 +693,15 @@ class MergeExecutor:
             time.sleep(0.5)
         return not self._stop_flag[0]
 
-    def _update_library(self, op: MergeFileOp) -> None:
-        """Take the cached hash along; without it the file is only read again."""
-        if not self._library:
+    def _update_library(self) -> None:
+        """Take the cached hashes along; without them the files are read again."""
+        moves, self._relocated = self._relocated, []
+        if not self._library or not moves:
             return
-        update = self._library.relocate if op.action == "move" else self._library.duplicate_entry
         try:
-            update(str(op.src), str(op.dst))
+            self._library.follow(moves)
         except Exception as exc:
-            print(f"[merger] library not updated for {op.dst.name}: {exc}", file=sys.stderr)
+            print(f"[merger] library not updated: {exc}", file=sys.stderr)
 
     def _handle_sidecars(self, op: MergeFileOp, errors: "list[str]") -> None:
         for ext in SIDECAR_EXTENSIONS:

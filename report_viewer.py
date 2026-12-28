@@ -13,7 +13,7 @@ import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Callable, Iterable, List, Optional
+from typing import Callable, Iterable, Iterator, List, Optional
 
 # Limit simultaneous thumbnail-decode threads so we don't spawn hundreds at once
 _THUMB_SEMAPHORE = threading.Semaphore(12)
@@ -113,6 +113,23 @@ def _moved_away(path: Path) -> bool:
     return not os.path.exists(path) and os.path.isdir(os.path.dirname(path))
 
 
+def _ticked(groups: list, cache: "Optional[dict]") -> "Iterator[tuple]":
+    """(group, its ticked duplicates) for every group that is ticked."""
+    group_ticks = (cache or {}).get("groups", {})
+    image_ticks = (cache or {}).get("images", {})
+    for idx, grp in enumerate(groups):
+        sure = not getattr(grp, "is_ambiguous", False)
+        if group_ticks.get(idx, sure):
+            yield grp, [r for i, r in enumerate(grp.previews)
+                        if image_ticks.get(str((idx, "prev", i)), sure)]
+
+
+def anything_ticked(groups: list, cache: "Optional[dict]", gone: "Iterable[Path]") -> bool:
+    """Whether Move Duplicates has something to do.  Asks the disk nothing."""
+    gone = set(gone)
+    return any(r.path not in gone for _g, files in _ticked(groups, cache) for r in files)
+
+
 def ticked_groups(groups: list, cache: "Optional[dict]",
                   protected: "Optional[Callable[[Path], bool]]" = None,
                   in_trash: "Iterable[Path]" = ()) -> list:
@@ -126,16 +143,8 @@ def ticked_groups(groups: list, cache: "Optional[dict]",
     """
     in_trash = set(in_trash)
     restore_splits(groups, cache)
-    group_ticks = (cache or {}).get("groups", {})
-    image_ticks = (cache or {}).get("images", {})
-    picked = []
-    for idx, grp in enumerate(groups):
-        sure = not getattr(grp, "is_ambiguous", False)
-        if group_ticks.get(idx, sure):
-            picked.append((grp, [
-                r for i, r in enumerate(grp.previews)
-                if image_ticks.get(str((idx, "prev", i)), sure)
-                and not (protected and protected(r.path))]))
+    picked = [(grp, [r for r in files if not (protected and protected(r.path))])
+              for grp, files in _ticked(groups, cache)]
     chosen = set(_spare_last_copies(groups, [r.path for _g, files in picked for r in files]))
     result = []
     for grp, files in picked:
@@ -217,6 +226,7 @@ _M_DIVIDER      = "#DDE1E6"
 _M_TEXT1        = "#1B1B1F"
 _M_TEXT2        = "#49454F"
 _M_TEXT3        = "#79747E"
+_M_DISABLED_FG  = "#4F4F53"
 _M_SOLO_TINT    = "#E1F5FE"
 _M_SOLO_BORDER  = "#01579B"
 _M_BROKEN_TINT  = "#FCE4EC"
@@ -232,7 +242,7 @@ def _apply_theme(dark: bool = False) -> None:
     global _M_BG, _M_SURFACE, _M_PRIMARY, _M_PRIMARY_DARK, _M_PRIMARY_TINT
     global _M_SUCCESS, _M_SUCCESS_TINT, _M_ERROR, _M_ERROR_TINT
     global _M_WARNING, _M_WARNING_TINT, _M_PURPLE, _M_UNSURE_TINT, _M_UNSURE_FG
-    global _M_DIVIDER, _M_TEXT1, _M_TEXT2, _M_TEXT3, _M_TRASHED_BG, _M_TRASHED_TILE
+    global _M_DIVIDER, _M_TEXT1, _M_TEXT2, _M_TEXT3, _M_DISABLED_FG, _M_TRASHED_BG, _M_TRASHED_TILE
     global _M_SOLO_TINT, _M_SOLO_BORDER, _M_BROKEN_TINT, _M_BROKEN_BDR
     global _M_MANUAL, _M_MANUAL_TINT, _M_MANUAL_HDR, _M_MANUAL_DARK
     global _RV_REVERT_BG, _RV_CALIB_BG, _RV_SELECT_BG, _RV_SELECT_FG
@@ -260,6 +270,7 @@ def _apply_theme(dark: bool = False) -> None:
     _M_TEXT1        = p["TEXT1"]
     _M_TEXT2        = p["TEXT2"]
     _M_TEXT3        = p["TEXT3"]
+    _M_DISABLED_FG  = p["DISABLED_FG"]
     # Report-specific semantic colours — keep readable in both themes
     if dark:
         _M_PURPLE       = "#CE93D8"   # Purple 200
@@ -385,6 +396,7 @@ def _show_info(parent: tk.Widget, key: str) -> None:
     txt.config(state=tk.DISABLED)
     txt.pack(fill=tk.BOTH, expand=True, padx=4)
     _mat_btn(win, "Close", win.destroy, _RV_BTN_PRIMARY).pack(pady=10)
+    win.bind("<Escape>", lambda _e: win.destroy())
 
 
 def _tkframe(parent, bg, **kw) -> tk.Frame:
@@ -458,8 +470,8 @@ def _mat_enable(btn: tk.Button) -> None:
 
 
 def _mat_disable(btn: tk.Button) -> None:
-    btn.configure(state=tk.DISABLED, bg=_M_DIVIDER, fg=_M_TEXT3,
-                  disabledforeground=_M_TEXT3, cursor="")
+    btn.configure(state=tk.DISABLED, bg=_M_DIVIDER, fg=_M_DISABLED_FG,
+                  disabledforeground=_M_DISABLED_FG, cursor="")
 
 
 def _darken_color(hex_color: str) -> str:
@@ -728,6 +740,7 @@ class ReportViewer(tk.Frame):
         pagination_mode: str = "groups",
         folder_groups: "Optional[dict]" = None,
         out_folder: Optional[str] = None,
+        folder_setting: str = "out_folder",
     ) -> None:
         """Create the viewer.
 
@@ -773,6 +786,7 @@ class ReportViewer(tk.Frame):
         # out folder, e.g. the merge viewer). Edits to the settings FIELD
         # after the scan never redirect moves; only the in-viewer
         # "Change Folder" action updates this value.
+        self._folder_setting = folder_setting       # what "Change Folder" changes
         self._out_folder: str = (
             out_folder.strip() if out_folder is not None
             else (settings.out_folder.strip() if settings else "")
@@ -1360,7 +1374,7 @@ class ReportViewer(tk.Frame):
         _goal = "Recycle Bin" if self._to_bin() else "trash/"
         if apply_state == "full":
             prev_lbl_text = f"{_dup_kind} trashed ✓  →  {_goal}"
-            prev_lbl_fg   = _M_SUCCESS
+            prev_lbl_fg   = _M_TEXT2
         elif apply_state == "partial":
             prev_lbl_text = f"{_dup_kind} — {n_trashed}/{n_checked} trashed  →  {_goal}"
             prev_lbl_fg   = _M_WARNING
@@ -1427,7 +1441,7 @@ class ReportViewer(tk.Frame):
         ).pack(side=tk.LEFT, padx=12, pady=8)
         _tklabel(
             head, bg=_M_SOLO_TINT, fg=_M_TEXT3,
-            text="Check images to copy to results/",
+            text="The ticks here are only used by Calibrate from Review.",
             font=("Segoe UI", 8),
         ).pack(side=tk.LEFT, padx=2)
         # "All"/"None" acts only on the visible (non-manual-grouped) subset
@@ -2347,7 +2361,7 @@ class ReportViewer(tk.Frame):
             return
         self._out_folder = new_folder
         if self._settings:
-            self._settings.out_folder = new_folder
+            setattr(self._settings, self._folder_setting, new_folder)
             try:
                 self._settings.save()
             except Exception:
@@ -2408,7 +2422,7 @@ class ReportViewer(tk.Frame):
 
         if not paths_to_trash:
             self._show_results_panel(0, 0, [],
-                note="Files were already moved to trash during the scan.\n"
+                note="These files were already moved.\n"
                      "Nothing left to move.")
             return
 
@@ -2428,22 +2442,21 @@ class ReportViewer(tk.Frame):
         _use_os_trash = self._to_bin()
 
         _mat_disable(self._apply_btn)
+        self.keep_choices()
         self._status_lbl.configure(
             text="Moving to the Recycle Bin…" if _use_os_trash else "Moving to trash…")
         self.update_idletasks()
 
         def _do() -> None:
             from mover import safe_to_remove, trash_files
-            went: "list[tuple[Path, Optional[Path]]]" = []
             ready, stay = safe_to_remove(self._groups, paths_to_trash)
-            try:
-                moved, errors = trash_files(
-                    ready, trash_dir, dry_run=dry,
-                    use_os_trash=_use_os_trash, moved_out=went)
-            except Exception as exc:
-                moved, errors = len(went), [str(exc)]
-            finally:
-                self._moves.add(went, trash_dir.parent)
+            with self._moves.moving(ready, trash_dir.parent) as went:
+                try:
+                    moved, errors = trash_files(
+                        ready, trash_dir, dry_run=dry,
+                        use_os_trash=_use_os_trash, moved_out=went)
+                except Exception as exc:
+                    moved, errors = len(went), [str(exc)]
             kept = max(0, len(ready) - moved - len(errors))
             errors = stay + errors
             newly_trashed = {src for src, _dest in went}
@@ -2756,27 +2769,17 @@ class ReportViewer(tk.Frame):
                                    "Move all files back to their original locations?",
                                    parent=self):
             return
-        # Without a list of its own: everything in the log of this folder.
-        self._do_revert(None if not self._moves.in_trash()
-                        else list(self._moves.in_trash()))
+        self._do_revert(list(self._moves.in_trash()))
 
-    def _do_revert(self, paths: "Optional[list[Path]]") -> None:
+    def _do_revert(self, paths: "list[Path]") -> None:
         self._status_lbl.config(text="Reverting…")
         self.update_idletasks()
 
         def _worker() -> None:
-            from mover import revert_operations
             restored: "list[tuple[Path, Path, Path]]" = []
-            try:
-                if self._moves.in_trash():
-                    reverted, errors, problem = self._moves.revert(paths, restored)
-                    if problem and not reverted:
-                        raise OSError(problem)
-                else:
-                    reverted, errors = revert_operations(
-                        self._ops_log_path, paths=paths, restored_out=restored)
-            except OSError as exc:          # the undo log is in use
-                self._tell_window(lambda m=str(exc): self._on_revert_failed(m))
+            reverted, errors, problem = self._moves.revert(paths, restored)
+            if problem and not reverted:    # the undo log is in use
+                self._tell_window(lambda: self._on_revert_failed(problem))
                 return
             msg = f"Reverted {count_of(reverted, 'file')}."
             if errors:
@@ -2791,7 +2794,7 @@ class ReportViewer(tk.Frame):
 
     def _note_restored(self, restored: "list[tuple[Path, Path, Path]]") -> None:
         """Update the review for files that left the trash again."""
-        self._moves.forget(old for old, _trash, _now in restored)
+        self._moves.came_back(restored)
         for old, trash, now in restored:
             self._trashed_paths -= {old, trash}
             self._manual_trashed_items = [
@@ -3287,7 +3290,7 @@ class ReportViewer(tk.Frame):
                     font=("Segoe UI", 8),
                 ).pack()
             # Per-image remove button → sends image to Unsorted
-            _mat_btn(tile, "↩ Unsorted",
+            _mat_btn(tile, "↩  Unsorted",
                      lambda p=path, gi=mg_idx: self._remove_image_from_manual_group(gi, p),
                      bg=_M_WARNING_TINT, fg=_M_WARNING, font_size=7).pack(pady=(2, 0))
 
@@ -3414,7 +3417,7 @@ class ReportViewer(tk.Frame):
                 font=("Segoe UI", 8),
             ).pack()
 
-            _mat_btn(cell, "↩ Return to Unique",
+            _mat_btn(cell, "↩  Return to Unique",
                      lambda p=path: self._return_unsorted_to_solo(p),
                      bg=_M_SOLO_TINT, fg=_M_SOLO_BORDER, font_size=7).pack(pady=(3, 0))
 
@@ -3683,7 +3686,7 @@ class ReportViewer(tk.Frame):
                 _tklabel(cell, bg=_M_ERROR_TINT, fg=_M_TEXT3, text="in the Recycle Bin",
                          font=("Segoe UI", 8)).pack(pady=(3, 0))
                 continue
-            _mat_btn(cell, "↩ Revert",
+            _mat_btn(cell, "↩  Revert",
                      lambda it=item: self._on_revert_manual_item(it),
                      bg=_M_WARNING_TINT, fg=_M_WARNING, font_size=7).pack(pady=(3, 0))
 
@@ -3722,6 +3725,13 @@ class ReportViewer(tk.Frame):
             key = (idx, "prev", img_idx)
             default = img_cached.get(str(key), sure)
             self._image_vars[key] = tk.BooleanVar(value=default)
+
+    def keep_choices(self) -> dict:
+        """Keep ticks and splits with the list of moved files, for the next
+        start: what the user has rejected must not be offered as a duplicate."""
+        choices = self.export_selection_cache()
+        self._moves.keep_review(choices)
+        return choices
 
     def export_selection_cache(self) -> dict:
         """Export current checkbox states so they can be restored later."""
@@ -3938,8 +3948,10 @@ class ReportViewer(tk.Frame):
                 f"Unique Images  ·  {count_of(len(self._solo_originals), 'file')}  ·  page {page + 1} of {total}")
         elif n > 0:
             end = min((page + 1) * self._page_size, n)
+            unique = (f"  ·  unique files on page {self._unique_page_index() + 1}"
+                      if self._solo_originals else "")
             self._page_info_var.set(
-                f"Page {page + 1} of {total}  ·  groups {start}–{end} of {n}")
+                f"Page {page + 1} of {total}  ·  groups {start}–{end} of {n}{unique}")
         else:
             self._page_info_var.set("")
 

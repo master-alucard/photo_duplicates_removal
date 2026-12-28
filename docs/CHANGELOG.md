@@ -5,6 +5,47 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
+## v1.4.5 (not released yet)
+
+### Undo
+- **Revert All** still works after you close and reopen the app: the result comes
+  back together with its undo list.
+- **Compare Scan** has its own **Revert All** button.
+- **Merge** has a **Revert Merge** button. It moves the files of the last merge
+  back to where they were. Files that were copied stay in both places.
+- **Revert All** also knows the files of a move that was cut short, for example
+  because the app was closed or a drive was disconnected.
+- What you have unticked in the review stays unticked after you reopen the app, so
+  **Move Duplicates** does not take it.
+- After **Revert Last Run** in Organize by Date, the scan result on screen is up to
+  date and its files can be moved again.
+- When files were edited or replaced since a merge or an Organize run, the question
+  before the revert says how many.
+- The result of a move or a revert is shown at once, before the HTML report is
+  written again.
+
+### Merge
+- The two modes are now called **Move** and **Copy**. They were "Destructive" and
+  "Non-destructive" and do the same as before.
+- The help text says what Copy mode does with duplicates: they go to the trash
+  folder in this mode too.
+- After a merge, saved scan results are updated in one step, which is faster with
+  many files.
+- Write-protected files can be moved to another drive.
+
+### Results and look
+- Videos that could not be read are named, in the result and in the review.
+- Choices next to each other, such as the scan mode, have a visible outline and
+  show which one the keyboard is on.
+- **Organize by Date** scrolls to its progress when it starts. **Start** is green and
+  **Stop** is on the left, as on the other tabs.
+- All undo buttons have the same arrow and colour.
+- The result of **Compare Scan** names both folders.
+- Outlines, sliders and disabled buttons are easier to see in light and dark mode.
+- Help windows are larger and close with Escape.
+- Several texts are corrected, for example which files a merge moves and what the
+  ticks in the review are for.
+
 ## v1.4.4 (2026-12-27)
 
 This version fixes cases in which a photo could be lost. Please update.
