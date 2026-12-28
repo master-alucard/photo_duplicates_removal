@@ -285,6 +285,22 @@ def test_the_folder_picker_has_its_buttons(app, shown, monkeypatch):
     assert seen == {"Select": True, "Cancel": True}
 
 
+@pytest.mark.parametrize("size", ["1000x700", "800x560"])
+def test_library_progress_and_stop_are_visible(app, shown, size):
+    top = shown(tk.Toplevel(_get_root()), size)
+    frame = ttk.Frame(top)
+    frame.pack(fill=tk.BOTH, expand=True)
+    owner = SimpleNamespace(settings=Settings())
+    library_tab.build_library_tab(frame, owner)
+    tab = owner._library_ctrl
+    tab._set_busy(True)
+    tab._show_stop()
+    for _ in range(5):
+        top.update()
+    assert _inside(tab._btn_stop, top) and tab._status_lbl.winfo_ismapped()
+    assert tab._tree.winfo_height() > 80
+
+
 @pytest.fixture
 def lib(app, _isolated_library, monkeypatch, tmp_path):       # noqa: F811
     """The Library tab with one folder of three photos, not read yet."""
@@ -374,3 +390,10 @@ def test_update_all_asks_once_with_every_folder(lib, tmp_path):
     text, = lib.asked
     assert "2 folders" in text and "4 images" in text
     assert "pics" in text and "more" in text
+
+
+def test_a_short_help_line_does_not_end_in_a_number():
+    from info_texts import INFO_TEXTS
+    for key, (_title, text) in INFO_TEXTS.items():
+        line = app_main._first_sentence(text)
+        assert not line[:-1].endswith(("(0", "(1")), key

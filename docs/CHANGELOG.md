@@ -7,6 +7,17 @@ version, newest first, and write the section before tagging.
 
 ## v1.4.5 (not released yet)
 
+This version fixes a case in which Merge could move a photo out of your main
+folder. Please update.
+
+### Fixed: photos of the main folder in Merge
+- **Move Duplicates** in the report of a merge could move a photo of the main folder
+  to the trash, and **Revert Merge** did not find it. The report now only offers the
+  duplicates in the source folders. They go to the same trash folder as with **Move
+  Duplicates to Trash**, and **Revert Merge** brings them back.
+- **Change Folder** is therefore greyed out in the report of a merge. In the reports
+  of a scan it works as before.
+
 ### Undo
 - **Revert All** still works after you close and reopen the app: the result comes
   back together with its undo list.
@@ -31,7 +42,56 @@ version, newest first, and write the section before tagging.
   folder in this mode too.
 - After a merge, saved scan results are updated in one step, which is faster with
   many files.
+- **Stop** during the merge scan ends it. Before, the tab was blocked until the app was
+  started again. **Pause** has no effect during that scan and is greyed out.
+- A stopped merge says how far it came, for example "Stopped: 3 of 6 files moved".
+- When a drive is missing, the app asks for it while it is missing, also when it moves
+  duplicates to the trash. **Resume** alone no longer skips the files on it.
+- After a merge you see what is left in the source folders: videos, RAW photos when
+  they are switched off, and small or unreadable photos.
+- The question before a merge shows the real size, and **Move Duplicates to Trash** is
+  only active when there are duplicates.
+- Moving to the trash and **Revert Merge** show their progress.
 - Write-protected files can be moved to another drive.
+
+### Organize by Date
+- With all three date sources switched off, a run inside the source folder put every
+  photo into "unknown_date". Now the app asks for a date source first.
+- A stopped run says "Stopped" and how many files were moved.
+- Files that could not be moved are listed with the reason.
+- **Revert Last Run** no longer freezes the window. After a run that copied, it says
+  where the copies are, because there is nothing to move back.
+- The summary shows the whole folder of a date, also when a date is several folders.
+
+### The app
+- Closing the window during a merge or an Organize run asks first and finishes the
+  file it is working on.
+- The Settings tab is closed while files are moved. Night Mode would otherwise build
+  the window again, and **Stop** would no longer reach the work.
+- On some starts, switching Night Mode did not change the window.
+- **Quick mode** no longer switches off Dark Image Protection and the other guards of
+  Advanced mode. If that happened to you, they are on again after this update.
+- **Change Folder** and the values set by **Apply Best** or **Apply & Close** in a
+  calibration are kept. They were lost at the next change in the window.
+- The mouse wheel over a drop-down scrolls the page and does not change the value.
+- With the Tab key, the page follows to the selected control.
+- A paused scan that you discard is not offered again at the next start.
+- When a part of the app is missing at the start, a message names it.
+
+### Review
+- No duplicate is cut off at the right edge: a row has as many pictures as fit.
+- Unique photos have pages with the same "Per page" as the groups. With many hundreds of
+  them, the last ones could not be reached and the page took long to open.
+- The page stays where it was after a move, a revert or **Back to Review**.
+- **HTML Report** says so when the report file was deleted.
+
+### Calibration and Library
+- **Apply Best** applies the best result, also after you sorted the table.
+- Buttons that were outside the window are visible: **Apply Selected**, **Apply Best** and
+  **Next** in the calibration, **Select** and **Cancel** when you pick a Library folder, and
+  the progress line of the Library.
+- **Update** and **Update All** in the Library count in the background and have a **Stop**
+  button. What was read before you stop is kept.
 
 ### Results and look
 - Videos that could not be read are named, in the result and in the review.
@@ -43,6 +103,8 @@ version, newest first, and write the section before tagging.
 - The result of **Compare Scan** names both folders.
 - Outlines, sliders and disabled buttons are easier to see in light and dark mode.
 - Help windows are larger and close with Escape.
+- **Show Advanced Settings** opens its cards in place, above Appearance.
+- "Series Grouping Leniency" goes back to its real default, 1.0.
 - Several texts are corrected, for example which files a merge moves and what the
   ticks in the review are for.
 

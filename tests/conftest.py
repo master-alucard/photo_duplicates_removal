@@ -279,7 +279,7 @@ def pytest_collection_modifyitems(config, items):
 
 
 def pytest_configure(config):
-    """Register custom markers.
+    r"""Register custom markers.
 
     This repo has no pytest.ini / pyproject.toml / setup.cfg, so markers are
     declared here to avoid PytestUnknownMarkWarning.

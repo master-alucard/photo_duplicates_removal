@@ -260,6 +260,25 @@ def test_the_question_before_apply_has_the_size(tab):
     assert "Total size: 0 KB" not in tab.asked[-1]
 
 
+def test_the_card_follows_the_merge(tab, monkeypatch):
+    says = lambda: tab._merge_card_title["text"]                         # noqa: E731
+    tab._start_merge_scan()
+    assert says() == "Scan complete. Review the plan, then click Apply Merge."
+    with monkeypatch.context() as m:
+        _stop_after(m, tab, 1)
+        tab._merge_apply()
+    assert says() == "Merge stopped. Start Merge Scan again for the rest."
+    tab._start_merge_scan()
+    tab._merge_apply()
+    assert says() == "Merge applied."
+    tab._merge_revert()
+    assert says() == "Merge reverted. Start Merge Scan again before the next merge."
+    tab._start_merge_scan()
+    tab._merge_apply()
+    tab._start_merge_scan()
+    assert says() == "Scan complete. There is nothing to merge."
+
+
 def test_trash_is_offered_only_for_duplicates(tab):
     tab._start_merge_scan()
     assert _state(tab._merge_trash_btn) == "disabled"       # as before: after Apply

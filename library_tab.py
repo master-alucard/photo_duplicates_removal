@@ -477,6 +477,21 @@ class _LibraryTabController:
                                      font=("Segoe UI", 9), bg=_SURFACE, fg=_TEXT2)
         self._summary_lbl.pack(side=tk.RIGHT, padx=8)
 
+        # ── Progress / status bar, before the table, which takes the rest ─────────────────────────────────────────
+        pb_outer = tk.Frame(f, bg=_BG)
+        pb_outer.pack(side=tk.BOTTOM, fill=tk.X, padx=20, pady=(6, 14))
+
+        self._prog = ttk.Progressbar(pb_outer, mode="determinate", length=300)
+        self._prog.pack(side=tk.LEFT)
+
+        # Shown while folders are counted or hashed
+        self._btn_stop = _mat_btn(pb_outer, "■  Stop", self._on_stop, _BTN_ERROR)
+
+        self._status_lbl = tk.Label(pb_outer, text="",
+                                    font=("Segoe UI", 9), bg=_BG, fg=_TEXT2,
+                                    anchor=tk.W)
+        self._status_lbl.pack(side=tk.LEFT, padx=10, fill=tk.X, expand=True)
+
         # ── Treeview ──────────────────────────────────────────────────────
         tree_outer = tk.Frame(f, bg=_BG)
         tree_outer.pack(fill=tk.BOTH, expand=True, padx=20, pady=(10, 0))
@@ -518,21 +533,6 @@ class _LibraryTabController:
         self._tree.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
 
         self._tree.bind("<<TreeviewSelect>>", self._on_select)
-
-        # ── Progress / status bar ─────────────────────────────────────────
-        pb_outer = tk.Frame(f, bg=_BG)
-        pb_outer.pack(fill=tk.X, padx=20, pady=(6, 14))
-
-        self._prog = ttk.Progressbar(pb_outer, mode="determinate", length=300)
-        self._prog.pack(side=tk.LEFT)
-
-        # Shown while folders are counted or hashed
-        self._btn_stop = _mat_btn(pb_outer, "■  Stop", self._on_stop, _BTN_ERROR)
-
-        self._status_lbl = tk.Label(pb_outer, text="",
-                                    font=("Segoe UI", 9), bg=_BG, fg=_TEXT2,
-                                    anchor=tk.W)
-        self._status_lbl.pack(side=tk.LEFT, padx=10, fill=tk.X, expand=True)
 
         # ── Initial data load + auto status check ────────────────────────
         self._reload_table()

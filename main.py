@@ -776,9 +776,8 @@ _RAW_OPTION_TEXT = "Scan RAW photos (CR2, CR3, NEF, ARW, DNG…)"
 
 def _first_sentence(text: str) -> str:
     line = text.split("\n")[0].strip()
-    if "." in line:
-        return line[: line.index(".") + 1]
-    return line[:100]
+    end = (line + " ").find(". ")           # not the point in "0.7"
+    return line[:end + 1] if end >= 0 else line[:100]
 
 
 def _scrollable_frame(parent: tk.Widget):
@@ -1172,6 +1171,7 @@ class App:
         self._merge_moves = MovedFiles()    # duplicates of this merge that were moved
         self._merge_left: dict = {}         # files it does not touch, by kind
         self._merge_applied = False         # Apply was pressed for this plan
+        self._merge_card_title: "tk.Label | None" = None
         self._merge_moving = False          # a step that moves files is running
         self._merge_groups: list = []    # groups from last scan
         self._merge_all_records: list = []  # all records from last scan
@@ -5478,7 +5478,9 @@ class App:
             self._merge_end(f"Stopped: {n:,} of {count_of(total, 'file')} {word}. "
                             f"Start Merge Scan again for the rest.{problems}",
                             n / max(total, 1) * 100)
+            self._merge_card_says("Merge stopped. Start Merge Scan again for the rest.")
         else:
+            self._merge_card_says("Merge applied.")
             self._merge_end(f"Apply complete: {count_of(n, 'file')} {word}.{problems}"
                             + (self._left_text("  Left in the source folders: ") if moved else ""))
         self._refresh_merge_trash_btn()
@@ -5642,6 +5644,7 @@ class App:
         if reverted:
             # The plan describes files that are somewhere else now.
             self._merge_plan = None
+            self._merge_card_says("Merge reverted. Start Merge Scan again before the next merge.")
             _mat_disable(self._merge_apply_btn)
             _mat_disable(self._merge_trash_btn)
             msg += " Start a new Merge Scan before you merge again."
@@ -5659,6 +5662,12 @@ class App:
                 "the main folder any more, or in use by another program.")
 
     # ── Merge results card ────────────────────────────────────────────────────
+
+    def _merge_card_says(self, text: str) -> None:
+        """The headline of the results card, once its plan is not next any more."""
+        title = self._merge_card_title
+        if title is not None and title.winfo_exists():
+            title.configure(text=text)
 
     def _merge_show_results_card(self, plan, all_records, groups) -> None:
         """Populate and show the merge results info card (mirrors _update_results_tab_ui)."""
@@ -5683,9 +5692,11 @@ class App:
         # Header
         hdr = tk.Frame(card, bg=_CARD_BG)
         hdr.pack(fill=tk.X, padx=16, pady=(12, 4))
-        title = "Scan complete. Review the plan, then click Apply Merge."
-        tk.Label(hdr, text=title,
-                 font=("Segoe UI", 12, "bold"), bg=_CARD_BG, fg=bar_col).pack(side=tk.LEFT)
+        title = ("Scan complete. Review the plan, then click Apply Merge." if n_to_main else
+                 "Scan complete. There is nothing to merge.")
+        self._merge_card_title = tk.Label(
+            hdr, text=title, font=("Segoe UI", 12, "bold"), bg=_CARD_BG, fg=bar_col)
+        self._merge_card_title.pack(side=tk.LEFT)
 
         # Main folder path
         tk.Label(card,
