@@ -5,7 +5,6 @@ Covers:
   * ReportViewer out_folder ctor param: frozen at construction, immune to
     later settings-field edits, settings fallback when the param is omitted,
     in-viewer Change Folder still redirects (#2149 semantics)
-  * ReportViewer._on_trash_selected missing-folder guard (no move attempted)
   * App._accept_and_move frozen scan-time folder + missing-folder guard
   * App._install_rawpy frozen-build guard (never relaunches the exe)
   * deduper._make_progress_cb throttle (phase change / finished / 1s gate)
@@ -68,18 +67,6 @@ class TestViewerOutFolder(unittest.TestCase):
                    return_value=r"C:\user_choice"):
             viewer._on_change_folder()
         self.assertEqual(viewer._out_folder, r"C:\user_choice")
-        viewer.destroy()
-
-    def test_manual_trash_missing_folder_guard(self):
-        viewer, _ = _make_viewer(self.root,
-                                 out_folder=r"C:\definitely\missing\folder_xyz")
-        viewer._manual_trash_selected = {Path("/fake/img.jpg")}
-        with patch("report_viewer.error_handler.show_warning") as warn, \
-             patch("mover.trash_files") as trash:
-            viewer._on_trash_selected()
-        warn.assert_called_once()
-        self.assertIn("Output Folder Missing", warn.call_args.args)
-        trash.assert_not_called()
         viewer.destroy()
 
 

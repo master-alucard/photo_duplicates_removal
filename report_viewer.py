@@ -894,11 +894,6 @@ class ReportViewer(tk.Frame):
         self._trashed_paths: set[Path] = (
             set(self._moves.everything()) | set(self._moves.in_trash().values()))
 
-        # Manual trash selection (from originals / solo images)
-        self._manual_trash_selected: set[Path] = set()
-        self._manual_trashed_items: list[dict] = []   # {"original": Path, "trash": Path, "rec": Optional[ImageRecord]}
-        self._manual_trash_tile_frames: dict[Path, tk.Frame] = {}  # selectable tile refs
-
         # Per-image: belongs-to-group checkbox  (group_idx, role, img_idx) → BoolVar
         self._image_vars: dict[tuple, tk.BooleanVar] = {}
 
@@ -1518,16 +1513,10 @@ class ReportViewer(tk.Frame):
         # can start on another page.
         self._manual_tile_frames = {}
         self._solo_visible_paths = [rec.path for _i, rec in visible]
-        _trashed_originals = {item["original"] for item in self._manual_trashed_items}
         for n, (img_idx, rec) in enumerate(shown):
             v = self._solo_vars[img_idx]
             tile = self._build_image_tile(grid_frame, rec, v, n % 5, n // 5, bg=_M_SOLO_TINT)
             self._manual_tile_frames[rec.path] = tile
-            if rec.path not in _trashed_originals:
-                self._manual_trash_tile_frames[rec.path] = tile
-                self._bind_trash_select(tile, rec.path)
-                if rec.path in self._manual_trash_selected:
-                    tile.configure(highlightbackground=_M_ERROR, highlightthickness=3)
         _fill_rows(grid_frame)
         # Reset anchor if it left the visible set
         if self._last_solo_click_path not in self._solo_visible_paths:
@@ -2849,8 +2838,6 @@ class ReportViewer(tk.Frame):
         self._moves.came_back(restored)
         for old, trash, now in restored:
             self._trashed_paths -= {old, trash}
-            self._manual_trashed_items = [
-                it for it in self._manual_trashed_items if it["original"] != old]
             # A scan that moved the files itself points the records at the trash.
             for where in (trash, old):
                 rec = self._record_by_path.get(where)
@@ -3496,250 +3483,6 @@ class ReportViewer(tk.Frame):
             self._reinit_manual_vars()
             self._render_page(self._current_page)
 
-    # ── manual trash selection ────────────────────────────────────────────────
-
-    def _bind_trash_select(self, widget: tk.Widget, path: Path) -> None:
-        """Recursively bind <Button-1> for manual trash selection, skipping Checkbutton."""
-        if not isinstance(widget, tk.Checkbutton):
-            widget.bind("<Button-1>", lambda e, p=path: self._manual_trash_toggle_shift(e, p))
-        for child in widget.winfo_children():
-            self._bind_trash_select(child, path)
-
-    def _manual_trash_toggle_shift(self, event: tk.Event, path: Path) -> None:
-        """Handle click with optional Shift for range selection."""
-        shift_held = bool(event.state & 0x0001)
-        if shift_held and self._last_solo_click_path is not None and self._solo_visible_paths:
-            try:
-                i1 = self._solo_visible_paths.index(self._last_solo_click_path)
-                i2 = self._solo_visible_paths.index(path)
-            except ValueError:
-                self._manual_trash_toggle(path)
-                self._last_solo_click_path = path
-                return
-            lo, hi = min(i1, i2), max(i1, i2)
-            for p in self._solo_visible_paths[lo:hi + 1]:
-                if p not in self._manual_trash_selected:
-                    self._manual_trash_selected.add(p)
-                    cell = self._manual_trash_tile_frames.get(p)
-                    if cell and cell.winfo_exists():
-                        cell.configure(highlightbackground=_M_ERROR, highlightthickness=3)
-            self._update_trash_sel_count()
-        else:
-            self._manual_trash_toggle(path)
-            self._last_solo_click_path = path
-
-    def _manual_trash_toggle(self, path: Path) -> None:
-        """Toggle a path's selection state for manual trash."""
-        cell = self._manual_trash_tile_frames.get(path)
-        if path in self._manual_trash_selected:
-            self._manual_trash_selected.discard(path)
-            if cell and cell.winfo_exists():
-                cell.configure(highlightthickness=0)
-        else:
-            self._manual_trash_selected.add(path)
-            if cell and cell.winfo_exists():
-                cell.configure(highlightbackground=_M_ERROR, highlightthickness=3)
-        self._update_trash_sel_count()
-
-    def _update_trash_sel_count(self) -> None:
-        n = len(self._manual_trash_selected)
-        if hasattr(self, "_trash_sel_count_lbl") and self._trash_sel_count_lbl.winfo_exists():
-            self._trash_sel_count_lbl.configure(
-                text=f"{n} selected",
-                fg=_M_ERROR if n > 0 else _M_TEXT3,
-            )
-        if hasattr(self, "_trash_sel_btn") and self._trash_sel_btn.winfo_exists():
-            self._trash_sel_btn.configure(state=tk.NORMAL if n > 0 else tk.DISABLED)
-
-    def _on_trash_selected(self) -> None:
-        """Move manually-selected images (from originals/solo) to trash."""
-        if not self._manual_trash_selected:
-            return
-        paths = list(self._manual_trash_selected)
-
-        # Use the folder that was active when the viewer was opened, not the
-        # current field value (which the user may have edited since scanning).
-        out = self._out_folder
-        if out and not os.path.exists(out):
-            error_handler.show_warning(
-                self, "Output Folder Missing",
-                f"The output folder no longer exists:\n{out}\n\n"
-                "Re-run the scan with a valid output folder.",
-            )
-            return
-        trash_dir = Path(out) / "trash" if out else paths[0].parent / "trash"
-        dry = bool(self._settings.dry_run) if self._settings else False
-        _use_os_trash = self._to_bin()
-
-        self._trash_sel_btn.configure(state=tk.DISABLED)
-        self._status_lbl.configure(text="Moving selected to trash…")
-        self.update_idletasks()
-
-        def _do() -> None:
-            from mover import trash_files
-            went: "list[tuple[Path, Optional[Path]]]" = []
-            try:
-                moved, errors = trash_files(
-                    paths, trash_dir, dry_run=dry, use_os_trash=_use_os_trash,
-                    moved_out=went)
-            except Exception as exc:
-                moved, errors = len(went), [str(exc)]
-            # Build items list for the duplicates card
-            items: list[dict] = [
-                {"original": p, "trash": tp or trash_dir / p.name, "bin": tp is None,
-                 "rec": self._path_to_record(p)}
-                for p, tp in went]
-            if not dry:
-                self._moves.add(went, trash_dir.parent)
-            self._tell_window(lambda: self._on_trash_selected_done(
-                items, moved, errors, trash_dir, dry))
-
-        threading.Thread(target=_do, daemon=True).start()
-
-    def _on_trash_selected_done(
-        self,
-        items: list[dict],
-        moved: int,
-        errors: list,
-        trash_dir: Path,
-        dry: bool,
-    ) -> None:
-        self._manual_trashed_items.extend(items)
-        newly = {it["original"] for it in items}
-        self._manual_trash_selected -= newly
-        self._trashed_paths.update(newly)
-        if trash_dir and not dry and moved > 0:
-            from mover import ops_log_path as _ops_log_path_fn
-            self._ops_log_path = _ops_log_path_fn(trash_dir.parent)
-            if self._revertable():
-                self._show_revert_buttons()
-        where = "the Recycle Bin" if any(it["bin"] for it in items) and not dry else "trash"
-        msg = f"Moved {count_of(moved, 'file')} to {where}."
-        if errors:
-            msg += f"  ({len(errors)} error{'s' if len(errors) != 1 else ''})"
-        if dry:
-            msg = f"Dry run: would move {moved} file{'s' if moved != 1 else ''}."
-        self._status_lbl.configure(text=msg)
-        self._render_page(self._current_page)
-        self._update_trash_sel_count()
-
-    def _on_revert_manual_item(self, item: dict) -> None:
-        """Move a single manually-trashed file back to its original location."""
-        original: Path = item["original"]
-        trash_path: Path = item["trash"]
-        if not trash_path.exists():
-            error_handler.show_warning(
-                self, "Revert",
-                user_msg=f"'{trash_path.name}' could not be found in the trash folder.\nIt may have already been moved or deleted.",
-                detail=f"Expected path: {trash_path}",
-            )
-            return
-        from mover import undo_log_in_use
-        if self._ops_log_path and undo_log_in_use(self._ops_log_path.parent):
-            error_handler.show_warning(
-                self, "Revert", user_msg="Files are being moved right now.\nTry again in a moment.")
-            return
-        try:
-            restored: "list[tuple[Path, Path, Path]]" = []
-            if self._ops_log_path:
-                # Through the log, or "Revert All" would look for it later.
-                from mover import revert_operations
-                revert_operations(self._ops_log_path, paths=[trash_path],
-                                  restored_out=restored)
-            if not restored:
-                from mover import _unique_path
-                original.parent.mkdir(parents=True, exist_ok=True)
-                now = _unique_path(original)        # never over a newer file
-                shutil.move(str(trash_path), str(now))
-                if now != original:
-                    restored.append((original, trash_path, now))
-            self._note_restored(restored)
-            if item in self._manual_trashed_items:
-                self._manual_trashed_items.remove(item)
-            self._trashed_paths.discard(original)
-            self._status_lbl.configure(text=f"Reverted: {original.name}")
-            self._update_move_buttons()
-            self._render_page(self._current_page)
-        except Exception as exc:
-            error_handler.show_error(
-                self, "Revert Failed",
-                user_msg="Could not move the file back to its original location.\nCheck that you have permission to write to the destination folder.",
-                detail=str(exc),
-                exc=exc,
-            )
-
-    def _build_manual_duplicates_section(self) -> None:
-        """Card showing images manually moved to trash, with per-item revert."""
-        if not self._manual_trashed_items:
-            return
-
-        outer = _tkframe(self._inner_frame, bg=_M_BG, pady=5, padx=12)
-        outer.pack(fill=tk.X)
-
-        card_wrap = _tkframe(outer, bg=_M_SURFACE, highlightthickness=0)
-        card_wrap.pack(fill=tk.X)
-
-        _tkframe(card_wrap, bg=_M_ERROR, width=4).pack(side=tk.LEFT, fill=tk.Y)
-        card = _tkframe(card_wrap, bg=_M_SURFACE)
-        card.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
-        head = _tkframe(card, bg=_M_ERROR_TINT, pady=0)
-        head.pack(fill=tk.X)
-        _tklabel(
-            head, bg=_M_ERROR_TINT, fg=_M_ERROR,
-            text=f"Duplicates  ({len(self._manual_trashed_items)} manually trashed)",
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side=tk.LEFT, padx=12, pady=8)
-        _tklabel(
-            head, bg=_M_ERROR_TINT, fg=_M_TEXT3,
-            text=("Images you moved to the Windows Recycle Bin — restore them there"
-                  if all(it.get("bin") for it in self._manual_trashed_items)
-                  else "Images you manually moved to trash — click Revert to restore"),
-            font=("Segoe UI", 8),
-        ).pack(side=tk.LEFT, padx=4)
-
-        grid_frame = _tkframe(card, bg=_M_ERROR_TINT, padx=10, pady=8)
-        grid_frame.pack(fill=tk.X)
-
-        COLS = 5
-        for i, item in enumerate(self._manual_trashed_items):
-            path: Path = item["original"]
-            trash_path: Path = item["trash"]
-            rec: Optional[ImageRecord] = item["rec"]
-
-            cell = _tkframe(grid_frame, bg=_M_ERROR_TINT, padx=4, pady=4)
-            cell.grid(row=i // COLS, column=i % COLS, padx=4, pady=4, sticky=tk.NW)
-
-            thumb_lbl = _tklabel(cell, bg=_M_ERROR_TINT,
-                                 image=self._get_placeholder(_THUMB_SIZE, _M_ERROR_TINT))
-            thumb_lbl.pack()
-            self._load_thumbnail_async(trash_path if trash_path.exists() else path,
-                                       thumb_lbl, _THUMB_SIZE, grayscale=True)
-
-            _tklabel(cell, bg=_M_ERROR_TINT, fg=_M_TEXT2, text="🗑  Trashed",
-                     font=("Segoe UI", 8, "bold"),
-                     ).pack(pady=(2, 0))
-
-            fname = path.name
-            _tklabel(
-                cell, bg=_M_ERROR_TINT, fg=_M_TEXT2,
-                text=(fname[:15] + "…" if len(fname) > 16 else fname),
-                font=("Segoe UI", 8),
-                wraplength=_THUMB_SIZE,
-            ).pack()
-            if rec is not None:
-                _tklabel(cell, bg=_M_ERROR_TINT, fg=_M_TEXT3,
-                         text=f"{rec.width}×{rec.height}  {rec.size_label()}",
-                         font=("Segoe UI", 8)).pack()
-
-            if item.get("bin"):
-                _tklabel(cell, bg=_M_ERROR_TINT, fg=_M_TEXT3, text="in the Recycle Bin",
-                         font=("Segoe UI", 8)).pack(pady=(3, 0))
-                continue
-            _mat_btn(cell, "↩  Revert",
-                     lambda it=item: self._on_revert_manual_item(it),
-                     bg=_M_WARNING_TINT, fg=_M_WARNING, font_size=7).pack(pady=(3, 0))
-
     # ── var initialisation (runs once, preserves state across page changes) ──────
 
     def _init_vars(self) -> None:
@@ -3871,7 +3614,6 @@ class ReportViewer(tk.Frame):
         self._group_border_frames.clear()
         self._group_calib_containers.clear()
         self._group_calib_badges.clear()
-        self._manual_trash_tile_frames.clear()
 
         self._current_page = max(0, min(page, self._total_pages() - 1))
         # Also after a page was reached with the arrows or got empty
@@ -3925,7 +3667,6 @@ class ReportViewer(tk.Frame):
                              if self._solo_originals
                              else self._total_pages() - 1)
             if self._current_page >= last_dup_page:
-                self._build_manual_duplicates_section()
                 for mg_idx in range(len(self._manual_calib_groups)):
                     self._build_manual_group_card(mg_idx)
                 self._build_unsorted_section()

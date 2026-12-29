@@ -442,3 +442,17 @@ def test_nothing_found_does_not_claim_an_empty_folder():
     assert "minimum size" in _nothing_found_text(0, [])
     assert _nothing_found_text(0, ["2 photos"]) == "None of the files could be read"
     assert "that could be read" in _nothing_found_text(5, ["2 photos"])
+
+
+# ── About tab ────────────────────────────────────────────────────────────────
+
+def test_the_about_tab_names_the_real_licence_and_one_address():
+    import about_tab
+    root = Path(__file__).parent.parent
+    assert (root / "LICENSE").read_text(encoding="utf-8").startswith("MIT License")
+    assert "MIT License" in about_tab.APP_COPYRIGHT
+    assert "All rights reserved" not in about_tab.APP_COPYRIGHT
+    assert about_tab.PRIVACY_URL == "https://katador.net/imagededuper/privacy/"
+    assert about_tab.APP_EMAIL in about_tab._PRIVACY_POLICY
+    assert f'"{about_tab.APP_EMAIL}"' in (
+        root / "installer" / "installer.iss").read_text(encoding="utf-8-sig")

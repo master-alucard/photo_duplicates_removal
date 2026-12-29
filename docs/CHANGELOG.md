@@ -5,6 +5,17 @@ takes the GitHub Release body from this file: when tag `vX.Y.Z` is pushed, the
 `## vX.Y.Z` section below becomes the release notes. Keep one section per
 version, newest first, and write the section before tagging.
 
+## v1.4.6 (not released yet)
+
+- **Review:** clicking a unique photo no longer draws a red outline. The outline did
+  nothing: the button it belonged to was taken out in an earlier version. The ticks
+  for **Calibrate from Review** work as before.
+- **About tab:** it now names the licence, MIT, and no longer says "All rights
+  reserved". The privacy link opens the new address,
+  https://katador.net/imagededuper/privacy/.
+- Questions about the app and about privacy now go to one address,
+  support@katador.net.
+
 ## v1.4.5 (2026-12-28)
 
 This version fixes a case in which Merge could move a photo out of your main
