@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 # ── App metadata ─────────────────────────────────────────────────────────────
 
 APP_NAME      = "Image Deduper"
-APP_VERSION   = "1.4.5"
+APP_VERSION   = "1.4.6"
 APP_COPYRIGHT = "© 2026 Katador.net  ·  Free software under the MIT License"
 APP_EMAIL     = "support@katador.net"
 GITHUB_URL    = "https://github.com/master-alucard/photo_duplicates_removal"

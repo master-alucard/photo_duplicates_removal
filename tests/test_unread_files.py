@@ -72,6 +72,7 @@ def _compare_card(app, n_cross, groups, broken=()) -> str:
 
 
 def test_compare_scan_card(app):
+    app._custom_video_note = ""      # a result of another test may be restored
     assert "folders look clean" in _compare_card(app, 0, [])
     inside = _compare_card(app, 0, [object()])
     assert "clean" not in inside and "1 group of similar files inside the check folder" in inside
