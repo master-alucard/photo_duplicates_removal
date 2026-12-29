@@ -4,7 +4,7 @@ Find and safely remove duplicate photos and videos from your library.
 Built with Python + Tkinter — runs entirely offline on your PC.
 
 **Publisher:** [Katador.net](https://katador.net)
-**Contact:** office@katador.net
+**Contact:** support@katador.net
 **License:** MIT
 
 ---
@@ -289,6 +289,6 @@ startup (you can turn this off in the **About** tab) and when you press
 
 | | |
 |---|---|
-| General / support | office@katador.net |
-| Privacy questions | privacy@katador.net |
+| General / support | support@katador.net |
+| Privacy questions | support@katador.net |
 | Bug reports | [GitHub Issues](https://github.com/master-alucard/photo_duplicates_removal/issues) |

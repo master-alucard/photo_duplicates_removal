@@ -4,7 +4,6 @@ from __future__ import annotations
 import sys
 import tkinter as tk
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -136,17 +135,17 @@ def _all(widget):
         yield from _all(child)
 
 
-def test_a_range_can_cross_pages(show):
-    view = show([], solo=[_rec(f"u{n:02}") for n in range(45)])
-    first = view._unique_page_index()
-    view._render_page(first)
-    view._manual_trash_toggle_shift(SimpleNamespace(state=0), _rec("u18").path)
-    view._render_page(first + 1)
-    view._manual_trash_toggle_shift(SimpleNamespace(state=1), _rec("u22").path)
-    assert sorted(p.stem for p in view._manual_trash_selected) == [
-        "u18", "u19", "u20", "u21", "u22"]
-    view._render_page(first)
-    assert int(view._manual_tile_frames[_rec("u19").path]["highlightthickness"]) == 3
+def test_a_click_on_a_unique_file_marks_nothing(show):
+    """It drew a red outline that led to nothing: its button is long gone."""
+    view = show([], solo=[_rec(f"u{n:02}") for n in range(3)])
+    view._render_page(view._unique_page_index())
+    for tile in view._manual_tile_frames.values():
+        for widget in _all(tile):
+            if not isinstance(widget, (tk.Checkbutton, tk.Button)):
+                assert not widget.bind("<Button-1>")
+                widget.event_generate("<Button-1>")
+    view.update()
+    assert all(int(t["highlightthickness"]) == 0 for t in view._manual_tile_frames.values())
 
 
 def test_the_page_size_keeps_the_place(show, monkeypatch):

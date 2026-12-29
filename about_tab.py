@@ -26,13 +26,13 @@ if TYPE_CHECKING:
 # ── App metadata ─────────────────────────────────────────────────────────────
 
 APP_NAME      = "Image Deduper"
-APP_VERSION   = "1.4.5"
-APP_COPYRIGHT = "© 2026 Katador.net  ·  All rights reserved."
-APP_EMAIL     = "office@katador.net"
+APP_VERSION   = "1.4.6"
+APP_COPYRIGHT = "© 2026 Katador.net  ·  Free software under the MIT License"
+APP_EMAIL     = "support@katador.net"
 GITHUB_URL    = "https://github.com/master-alucard/photo_duplicates_removal"
 WEBSITE_URL   = "https://katador.net"
-SUPPORT_URL   = "https://katador.net/support"
-PRIVACY_URL   = "https://katador.net/privacy/imagededuper"
+SUPPORT_URL   = "https://katador.net/support/"
+PRIVACY_URL   = "https://katador.net/imagededuper/privacy/"
 RELEASES_API  = "https://api.github.com/repos/master-alucard/photo_duplicates_removal/releases/latest"
 
 # ── Material Design 3 colour palette (light defaults, overwritten by _apply_theme) ──
@@ -140,7 +140,7 @@ data stays unless you choose Yes. Files in your output folder are never \
 deleted by the uninstaller. Katador.net holds none of your data.
 
 Contact
-  Questions about privacy: privacy@katador.net
+  Questions about privacy: support@katador.net
 
 Last updated: December 2026
 """
